@@ -1,0 +1,550 @@
+# Single source of truth for the ADB final project data model (v2).
+#
+# PostgreSQL (+PostGIS, pgRouting) is the system of record for everything.
+# Neo4j holds a read-only projection used for relationship and scheduling queries.
+# Every projected node keeps the PostgreSQL primary key under the same property name
+# (patient_id, doctor_id, ...), which is the link between the two databases.
+#
+# Run:  python3 model.py <out_dir>
+# Writes: schema_tables.sql, er_diagram.dot, graph_schema.cypher, graph_model.dot, cross_db_mapping.md
+import sys, os
+OUT = sys.argv[1] if len(sys.argv) > 1 else '.'
+
+GROUPS = {
+ 'people':   ('People & resources', '#E3F2FD'),
+ 'spatial':  ('Spatial & routing (PostGIS / pgRouting)', '#FFF3E0'),
+ 'sched':    ('Scheduling & real-time', '#E8F5E9'),
+ 'clinical': ('Remote diagnosis & records compliance', '#FCE4EC'),
+ 'system':   ('System', '#ECEFF1'),
+}
+GRAPH_BORDER = '#2E7D32'   # entities projected to Neo4j get a thick green border in the ER diagram
+
+# column tuple: (name, sql type, key)  key in '', 'PK', 'FK', 'REF'
+#   REF = logical reference without FK constraint (append-only logs must outlive the rows they mention)
+E = {}
+def ent(name, group, cols, extra=None, audit=False, graph=None):
+    """audit=True: append-only, no updated_at column. graph: how the table appears in Neo4j."""
+    E[name] = dict(group=group, cols=cols, extra=extra or [], audit=audit, graph=graph)
+
+N = lambda label: ('node', label)          # table -> node label
+R = lambda rel: ('rel', rel)               # table -> relationship type
+
+# ---------------------------------------------------------------- people & resources
+ent('specialty','people',[('specialty_code','TEXT','PK'),('name','TEXT NOT NULL',''),
+  ('required_equipment_type','TEXT','')], graph=N('Specialty'))
+ent('clinic','people',[('clinic_id','SERIAL','PK'),('name','TEXT NOT NULL',''),('phone','TEXT',''),
+  ('location_id','INT NOT NULL REFERENCES location','FK')], graph=N('Clinic'))
+ent('patient','people',[('patient_id','SERIAL','PK'),('full_name','TEXT NOT NULL',''),('birth_date','DATE NOT NULL',''),
+  ('phone','TEXT',''),('email','TEXT',''),('national_id_hash','TEXT UNIQUE',''),('identity_verified_at','TIMESTAMPTZ',''),
+  ('emergency_contact_name','TEXT',''),('emergency_contact_phone','TEXT',''),('guardian_name','TEXT',''),
+  ('guardian_phone','TEXT','')], graph=N('Patient'))
+ent('doctor','people',[('doctor_id','SERIAL','PK'),('full_name','TEXT NOT NULL',''),('license_no','TEXT UNIQUE NOT NULL',''),
+  ('specialty_code','TEXT NOT NULL REFERENCES specialty','FK'),('phone','TEXT',''),('email','TEXT',''),
+  ('clinic_id','INT NOT NULL REFERENCES clinic','FK'),('practice_area_id','INT REFERENCES area','FK')], graph=N('Doctor'))
+ent('crew_member','people',[('crew_member_id','SERIAL','PK'),('full_name','TEXT NOT NULL',''),
+  ('role',"TEXT NOT NULL CHECK (role IN ('driver','paramedic','nurse'))",''),('license_no','TEXT',''),('phone','TEXT',''),
+  ('status',"TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive'))",'')], graph=N('CrewMember'))
+ent('equipment','people',[('equipment_id','SERIAL','PK'),('name','TEXT NOT NULL',''),
+  ('equipment_type','TEXT NOT NULL',''),('description','TEXT','')], graph=N('Equipment'))
+ent('patrol_car','people',[('patrol_car_id','SERIAL','PK'),('plate_number','TEXT UNIQUE NOT NULL',''),('vehicle_model','TEXT',''),
+  ('status',"TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','en_route','on_visit','unavailable'))",''),
+  ('current_geom','geometry(Point,4326)',''),('last_seen_at','TIMESTAMPTZ',''),
+  ('depot_location_id','INT REFERENCES location','FK')], graph=N('PatrolCar'))
+ent('app_user','people',[('user_id','SERIAL','PK'),('username','TEXT UNIQUE NOT NULL',''),('password_hash','TEXT NOT NULL',''),
+  ('role',"TEXT NOT NULL CHECK (role IN ('patient','doctor','crew','admin','custodian'))",''),
+  ('doctor_id','INT UNIQUE REFERENCES doctor','FK'),('crew_member_id','INT UNIQUE REFERENCES crew_member','FK'),
+  ('patient_id','INT UNIQUE REFERENCES patient','FK'),('is_active','BOOLEAN NOT NULL DEFAULT true','')],
+  extra=["CHECK ((role='doctor') = (doctor_id IS NOT NULL) AND (role='crew') = (crew_member_id IS NOT NULL) "
+         "AND (role='patient') = (patient_id IS NOT NULL))"])
+
+# ---------------------------------------------------------------- spatial & routing
+ent('area','spatial',[('area_id','SERIAL','PK'),('area_name','TEXT NOT NULL',''),
+  ('area_type',"TEXT NOT NULL CHECK (area_type IN ('patrol','practice'))",''),
+  ('required_from','TIME',''),('required_to','TIME',''),
+  ('geom','geometry(MultiPolygon,4326) NOT NULL','')], graph=N('Area'))
+ent('location','spatial',[('location_id','SERIAL','PK'),('address','TEXT',''),
+  ('location_type',"TEXT NOT NULL CHECK (location_type IN ('home','clinic','depot','emergency','other'))",''),
+  ('geom','geometry(Point,4326) NOT NULL','')], graph=N('Location'))
+ent('patient_location','spatial',[('patient_location_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('location_id','INT NOT NULL REFERENCES location','FK'),('label','TEXT',''),('is_primary','BOOLEAN NOT NULL DEFAULT false',''),
+  ('valid_from','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('valid_to','TIMESTAMPTZ','')], graph=R('LIVES_AT'))
+ent('route','spatial',[('route_id','SERIAL','PK'),('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),
+  ('route_date','DATE NOT NULL',''),('version','INT NOT NULL DEFAULT 1',''),('is_active','BOOLEAN NOT NULL DEFAULT true',''),
+  ('reason',"TEXT NOT NULL DEFAULT 'planned' CHECK (reason IN ('planned','traffic','emergency','reassignment'))",''),
+  ('supersedes_route_id','INT REFERENCES route','FK'),
+  ('geom','geometry(LineString,4326)',''),('distance_km','NUMERIC(8,2)',''),('est_minutes','NUMERIC(8,1)',''),
+  ('computed_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')],
+  extra=['UNIQUE (patrol_car_id, route_date, version)'], graph=N('Route'))
+ent('route_stop','spatial',[('route_stop_id','SERIAL','PK'),('route_id','INT NOT NULL REFERENCES route ON DELETE CASCADE','FK'),
+  ('stop_seq','INT NOT NULL',''),('location_id','INT NOT NULL REFERENCES location','FK'),
+  ('appointment_id','INT REFERENCES appointment','FK'),('alert_id','INT REFERENCES emergency_alert','FK'),
+  ('eta','TIMESTAMPTZ',''),('delay_minutes','NUMERIC(6,1)',''),('arrived_at','TIMESTAMPTZ',''),
+  ('reachable','BOOLEAN NOT NULL DEFAULT true','')],
+  extra=['UNIQUE (route_id, stop_seq)','CHECK (num_nonnulls(appointment_id, alert_id) <= 1)'], graph=R('STOP'))
+ent('traffic_event','spatial',[('traffic_event_id','SERIAL','PK'),
+  ('event_type',"TEXT NOT NULL CHECK (event_type IN ('accident','roadblock','construction','congestion','other'))",''),
+  ('severity','SMALLINT CHECK (severity BETWEEN 1 AND 5)',''),('is_blocked','BOOLEAN NOT NULL DEFAULT false',''),
+  ('cost_factor','NUMERIC(5,2) NOT NULL DEFAULT 1.0 CHECK (cost_factor >= 1)',''),
+  ('geom','geometry(Geometry,4326) NOT NULL',''),('starts_at','TIMESTAMPTZ NOT NULL',''),('ends_at','TIMESTAMPTZ',''),
+  ('source',"TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','tdx','simulated'))",''),
+  ('external_id','TEXT',''),('reported_by','INT REFERENCES app_user','FK')], graph=N('TrafficEvent'))
+ent('tdx_section_map','spatial',[('tdx_section_id','TEXT','PK'),('way_gid','BIGINT','PK')])
+ent('live_edge_speed','spatial',[('way_gid','BIGINT','PK'),('speed_kmh','NUMERIC(5,1) NOT NULL',''),
+  ('observed_at','TIMESTAMPTZ NOT NULL',''),
+  ('source',"TEXT NOT NULL DEFAULT 'tdx' CHECK (source IN ('tdx','simulated'))",'')])
+
+# ---------------------------------------------------------------- scheduling & real-time
+ent('doctor_availability','sched',[('availability_id','SERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
+  ('day_of_week','SMALLINT NOT NULL CHECK (day_of_week BETWEEN 0 AND 6)',''),('start_time','TIME NOT NULL',''),('end_time','TIME NOT NULL',''),
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
+  extra=['CHECK (end_time > start_time)'])
+ent('doctor_slot','sched',[('slot_id','BIGSERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
+  ('starts_at','TIMESTAMPTZ NOT NULL',''),('ends_at','TIMESTAMPTZ NOT NULL',''),
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
+  extra=['UNIQUE (doctor_id, starts_at)','CHECK (ends_at > starts_at)'], graph=N('TimeSlot'))
+ent('resource_unavailability','sched',[('unavailability_id','SERIAL','PK'),
+  ('doctor_id','INT REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
+  ('crew_member_id','INT REFERENCES crew_member','FK'),
+  ('starts_at','TIMESTAMPTZ NOT NULL',''),('ends_at','TIMESTAMPTZ NOT NULL',''),('reason','TEXT NOT NULL',''),
+  ('created_by','INT NOT NULL REFERENCES app_user','FK')],
+  extra=['CHECK (num_nonnulls(doctor_id, patrol_car_id, crew_member_id) = 1)','CHECK (ends_at > starts_at)'],
+  graph=N('Unavailability'))
+ent('patrol_schedule','sched',[('patrol_schedule_id','SERIAL','PK'),('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),
+  ('area_id','INT NOT NULL REFERENCES area','FK'),('day_of_week','SMALLINT NOT NULL CHECK (day_of_week BETWEEN 0 AND 6)',''),
+  ('start_time','TIME NOT NULL',''),('end_time','TIME NOT NULL',''),
+  ('coverage_type',"TEXT NOT NULL CHECK (coverage_type IN ('routine','emergency'))",'')],
+  extra=['CHECK (end_time > start_time)'], graph=R('COVERS'))
+ent('car_crew_assignment','sched',[('assignment_id','SERIAL','PK'),('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),
+  ('crew_member_id','INT NOT NULL REFERENCES crew_member','FK'),('shift_start','TIMESTAMPTZ NOT NULL',''),('shift_end','TIMESTAMPTZ NOT NULL','')],
+  extra=['CHECK (shift_end > shift_start)',
+         'EXCLUDE USING gist (crew_member_id WITH =, tstzrange(shift_start, shift_end) WITH &&)'], graph=R('STAFFED_BY'))
+ent('car_equipment','sched',[('car_equipment_id','SERIAL','PK'),('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),
+  ('equipment_id','INT NOT NULL REFERENCES equipment','FK'),('quantity','INT NOT NULL CHECK (quantity >= 0)',''),
+  ('expiration_date','DATE',''),("status","TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','expired','broken'))",'')],
+  extra=['UNIQUE (patrol_car_id, equipment_id)'], graph=R('CARRIES'))
+ent('care_request','sched',[('request_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('location_id','INT NOT NULL REFERENCES location','FK'),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('window_start','TIMESTAMPTZ NOT NULL',''),('window_end','TIMESTAMPTZ NOT NULL',''),
+  ('specialty_code','TEXT REFERENCES specialty','FK'),('preferred_doctor_id','INT REFERENCES doctor','FK'),
+  ('notes','TEXT',''),('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','booked','cancelled'))",''),
+  ('submitted_by','INT NOT NULL REFERENCES app_user','FK'),('submitted_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')],
+  extra=['CHECK (window_end > window_start)'])
+ent('appointment','sched',[('appointment_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
+  ('location_id','INT NOT NULL REFERENCES location','FK'),('slot_id','BIGINT REFERENCES doctor_slot','FK'),
+  ('care_request_id','INT REFERENCES care_request','FK'),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('scheduled_start','TIMESTAMPTZ NOT NULL',''),('scheduled_end','TIMESTAMPTZ NOT NULL',''),
+  ('triage_level','SMALLINT CHECK (triage_level BETWEEN 1 AND 3)',''),
+  ('status',"TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled'))",'')],
+  extra=['CHECK (scheduled_end > scheduled_start)',
+         "EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))",
+         "EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))"],
+  graph=N('Appointment'))
+ent('emergency_alert','sched',[('alert_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('location_id','INT NOT NULL REFERENCES location','FK'),
+  ('urgency_level','SMALLINT NOT NULL CHECK (urgency_level BETWEEN 1 AND 3)',''),('description','TEXT NOT NULL',''),
+  ('raised_by','INT NOT NULL REFERENCES app_user','FK'),('reported_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
+  ('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dispatched','resolved','cancelled'))",''),
+  ('appointment_id','INT REFERENCES appointment','FK')], graph=N('EmergencyAlert'))
+ent('dispatch','sched',[('dispatch_id','SERIAL','PK'),('alert_id','INT NOT NULL REFERENCES emergency_alert','FK'),
+  ('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),('proposal_rank','SMALLINT NOT NULL',''),
+  ('est_minutes','NUMERIC(6,1) NOT NULL',''),
+  ('status',"TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','confirmed','rejected','acknowledged','completed'))",''),
+  ('proposed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('confirmed_by','INT REFERENCES app_user','FK'),
+  ('confirmed_at','TIMESTAMPTZ',''),('acknowledged_at','TIMESTAMPTZ','')], graph=R('DISPATCHED'))
+ent('notification','sched',[('notification_id','BIGSERIAL','PK'),('recipient_user_id','INT NOT NULL REFERENCES app_user','FK'),
+  ('appointment_id','INT REFERENCES appointment','FK'),
+  ('kind',"TEXT NOT NULL CHECK (kind IN ('eta_change','doctor_unavailable','dispatch','reassignment','other'))",''),
+  ('payload','JSONB NOT NULL',''),('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('read_at','TIMESTAMPTZ',''),
+  ('response',"TEXT CHECK (response IN ('accepted','rejected','cancelled'))",'')])
+ent('plan_change_log','sched',[('change_id','BIGSERIAL','PK'),
+  ('trigger_type',"TEXT NOT NULL CHECK (trigger_type IN ('traffic','alert','doctor_unavailable','car_unavailable','manual'))",''),
+  ('trigger_ref','TEXT',''),('old_plan','JSONB',''),('new_plan','JSONB NOT NULL',''),
+  ('approved_by','INT REFERENCES app_user','FK'),('changed_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')], audit=True)
+
+# ---------------------------------------------------------------- remote diagnosis & records compliance
+ent('processing_purpose','clinical',[('purpose_code','TEXT','PK'),('description','TEXT NOT NULL',''),
+  ('lawful_basis','TEXT NOT NULL','')])
+ent('privacy_notice','clinical',[('notice_version','INT','PK'),('body','TEXT NOT NULL',''),
+  ('published_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')])
+ent('notice_ack','clinical',[('ack_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('notice_version','INT NOT NULL REFERENCES privacy_notice','FK'),('acknowledged_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')],
+  extra=['UNIQUE (patient_id, notice_version)'], audit=True)
+ent('retention_rule','clinical',[('rule_id','SERIAL','PK'),
+  ('record_kind',"TEXT NOT NULL CHECK (record_kind IN ('diagnosis','image','video'))",''),
+  ('min_years','INT NOT NULL CHECK (min_years > 0)',''),('years_after_majority','INT NOT NULL DEFAULT 7',''),
+  ('basis','TEXT NOT NULL',''),('effective_from','DATE NOT NULL','')],
+  extra=['UNIQUE (record_kind, effective_from)'])
+ent('consent','clinical',[('consent_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('appointment_id','INT REFERENCES appointment','FK'),
+  ('consent_type',"TEXT NOT NULL CHECK (consent_type IN ('diagnosis','recording','sharing'))",''),
+  ('purpose_code','TEXT NOT NULL REFERENCES processing_purpose','FK'),
+  ('given_by_name','TEXT NOT NULL',''),('relationship',"TEXT NOT NULL CHECK (relationship IN ('self','guardian','agent'))",''),
+  ('method',"TEXT NOT NULL CHECK (method IN ('e_signature','checkbox','verbal_recorded','paper_scanned'))",''),
+  ('given_at','TIMESTAMPTZ NOT NULL',''),('withdrawn_at','TIMESTAMPTZ','')],
+  extra=['CHECK (withdrawn_at IS NULL OR withdrawn_at >= given_at)'])
+ent('diagnosis','clinical',[('diagnosis_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
+  ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('appointment_id','INT REFERENCES appointment','FK'),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),('diagnosed_at','TIMESTAMPTZ NOT NULL',''),
+  ('symptoms','TEXT',''),('icd10_code',"TEXT CHECK (icd10_code ~ '^[A-Z][0-9]{2}(\\.[0-9A-Z]{1,4})?$')",''),
+  ('disease_name','TEXT NOT NULL',''),('summary','TEXT',''),('treatment','TEXT',''),
+  ('status',"TEXT NOT NULL DEFAULT 'current' CHECK (status IN ('current','past'))",''),
+  ('identity_check_method','TEXT NOT NULL',''),('record_hash','CHAR(64)',''),
+  ('signature_type',"TEXT CHECK (signature_type IN ('doctor','institutional'))",''),
+  ('doctor_signature','TEXT',''),('signed_at','TIMESTAMPTZ',''),
+  ('is_human_trial','BOOLEAN NOT NULL DEFAULT false',''),('retention_until','DATE',''),
+  ('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()','')],
+  extra=['CHECK (is_human_trial OR retention_until IS NOT NULL)',
+         'CHECK ((signed_at IS NULL) = (signature_type IS NULL))'],
+  graph=R('TREATED (aggregated)'))
+ent('diagnosis_medication','clinical',[('medication_id','SERIAL','PK'),('diagnosis_id','INT NOT NULL REFERENCES diagnosis ON DELETE CASCADE','FK'),
+  ('drug_name','TEXT NOT NULL',''),('dose','TEXT',''),('frequency','TEXT',''),('duration_days','INT','')])
+ent('diagnosis_update','clinical',[('update_id','SERIAL','PK'),('diagnosis_id','INT NOT NULL REFERENCES diagnosis ON DELETE CASCADE','FK'),
+  ('updated_by','INT NOT NULL REFERENCES app_user','FK'),('changed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
+  ('previous_status','TEXT',''),('new_status','TEXT',''),('notes','TEXT','')], audit=True)
+ent('evidence_file','clinical',[('evidence_id','SERIAL','PK'),('diagnosis_id','INT REFERENCES diagnosis','FK'),
+  ('appointment_id','INT REFERENCES appointment','FK'),('uploaded_by','INT NOT NULL REFERENCES app_user','FK'),
+  ('file_type',"TEXT NOT NULL CHECK (file_type IN ('video','image'))",''),('storage_uri','TEXT NOT NULL',''),
+  ('sha256','CHAR(64) NOT NULL',''),('size_bytes','BIGINT NOT NULL',''),('mime_type','TEXT',''),
+  ('captured_at','TIMESTAMPTZ NOT NULL',''),('stored_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
+  ('encryption_key_id','TEXT NOT NULL',''),
+  ('integrity_status',"TEXT NOT NULL DEFAULT 'ok' CHECK (integrity_status IN ('ok','mismatch','missing'))",''),
+  ('last_verified_at','TIMESTAMPTZ',''),('retention_until','DATE',''),('deleted_at','TIMESTAMPTZ','')],
+  extra=['CHECK (num_nonnulls(diagnosis_id, appointment_id) >= 1)'])
+ent('access_log','clinical',[('log_id','BIGSERIAL','PK'),('user_id','INT REFERENCES app_user','FK'),
+  ('diagnosis_id','INT','REF'),('evidence_id','INT','REF'),
+  ('action',"TEXT NOT NULL CHECK (action IN ('view','edit','upload','download','copy','delete'))",''),
+  ('outcome',"TEXT NOT NULL CHECK (outcome IN ('allowed','denied'))",''),
+  ('purpose_code','TEXT REFERENCES processing_purpose','FK'),
+  ('accessed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('ip_address','INET','')], audit=True)
+ent('destruction_request','clinical',[('request_id','SERIAL','PK'),('diagnosis_id','INT','REF'),('evidence_id','INT','REF'),
+  ('requested_by','INT NOT NULL REFERENCES app_user','FK'),('requested_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
+  ('status',"TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','done'))",''),
+  ('decided_by','INT REFERENCES app_user','FK'),('decided_at','TIMESTAMPTZ','')],
+  extra=['CHECK (num_nonnulls(diagnosis_id, evidence_id) = 1)'])
+ent('destruction_log','clinical',[('destruction_id','SERIAL','PK'),
+  ('record_type',"TEXT NOT NULL CHECK (record_type IN ('diagnosis','evidence'))",''),('record_id','INT NOT NULL','REF'),
+  ('file_sha256','CHAR(64)',''),('destroyed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
+  ('approved_by','INT NOT NULL REFERENCES app_user','FK'),('method','TEXT NOT NULL','')], audit=True)
+
+# ---------------------------------------------------------------- system
+ent('auth_log','system',[('auth_log_id','BIGSERIAL','PK'),('username','TEXT NOT NULL',''),
+  ('user_id','INT REFERENCES app_user','FK'),
+  ('event',"TEXT NOT NULL CHECK (event IN ('login','logout','login_failed'))",''),
+  ('ip_address','INET',''),('at','TIMESTAMPTZ NOT NULL DEFAULT now()','')], audit=True)
+ent('backup_log','system',[('backup_id','SERIAL','PK'),('started_at','TIMESTAMPTZ NOT NULL',''),('finished_at','TIMESTAMPTZ',''),
+  ('target_uri','TEXT NOT NULL',''),('size_bytes','BIGINT',''),('checksum','TEXT',''),
+  ('status',"TEXT NOT NULL CHECK (status IN ('running','ok','failed'))",'')], audit=True)
+ent('graph_sync_outbox','system',[('event_id','BIGSERIAL','PK'),('entity','TEXT NOT NULL',''),('entity_id','TEXT NOT NULL',''),
+  ('op',"TEXT NOT NULL CHECK (op IN ('upsert','delete'))",''),
+  ('status',"TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','failed'))",''),
+  ('attempts','INT NOT NULL DEFAULT 0',''),('last_error','TEXT',''),
+  ('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('processed_at','TIMESTAMPTZ','')], audit=True)
+
+# ---------------------------------------------------------------- relationships for the ER drawing
+# (parent, child, label, child-side cardinality[, dashed]) dashed = logical REF link
+RELS = [
+ ('location','clinic','at','1'),('clinic','doctor','employs','0..*'),('area','doctor','practice area','0..*'),
+ ('specialty','doctor','has','0..*'),('location','patrol_car','depot','0..*'),
+ ('patient','patient_location','has','1..*'),('location','patient_location','','0..*'),
+ ('doctor','app_user','login','0..1'),('crew_member','app_user','login','0..1'),('patient','app_user','login','0..1'),
+ ('app_user','auth_log','','0..*'),
+ ('doctor','doctor_availability','weekly pattern','0..*'),('doctor','doctor_slot','has','0..*'),
+ ('doctor','resource_unavailability','','0..*'),('patrol_car','resource_unavailability','','0..*'),
+ ('crew_member','resource_unavailability','','0..*'),
+ ('patrol_car','patrol_schedule','covers','0..*'),('area','patrol_schedule','','0..*'),
+ ('patrol_car','car_crew_assignment','staffed by','0..*'),('crew_member','car_crew_assignment','','0..*'),
+ ('patrol_car','car_equipment','carries','0..*'),('equipment','car_equipment','','0..*'),
+ ('patient','care_request','submits','0..*'),('location','care_request','','0..*'),('specialty','care_request','','0..*'),
+ ('care_request','appointment','booked as','0..1'),('doctor_slot','appointment','uses','0..1'),
+ ('patient','appointment','books','0..*'),('doctor','appointment','attends','0..*'),
+ ('patrol_car','appointment','visits','0..*'),('location','appointment','held at','0..*'),
+ ('patient','emergency_alert','raises','0..*'),('location','emergency_alert','','0..*'),
+ ('appointment','emergency_alert','resolved by','0..1'),
+ ('emergency_alert','dispatch','proposals','0..*'),('patrol_car','dispatch','','0..*'),
+ ('app_user','notification','receives','0..*'),('app_user','plan_change_log','approves','0..*'),
+ ('patrol_car','route','drives','0..*'),('route','route_stop','ordered stops','1..*'),
+ ('location','route_stop','','0..*'),('appointment','route_stop','serves','0..1'),('emergency_alert','route_stop','serves','0..1'),
+ ('app_user','traffic_event','reports','0..*'),
+ ('patient','diagnosis','history','0..*'),('doctor','diagnosis','makes','0..*'),('appointment','diagnosis','results in','0..1'),
+ ('diagnosis','diagnosis_medication','prescribes','0..*'),
+ ('diagnosis','diagnosis_update','status changes','0..*'),('app_user','diagnosis_update','by','0..*'),
+ ('patient','consent','gives','0..*'),('appointment','consent','scoped to','0..*'),('processing_purpose','consent','purpose','0..*'),
+ ('patient','notice_ack','acknowledges','0..*'),('privacy_notice','notice_ack','','0..*'),
+ ('diagnosis','evidence_file','supported by','0..*'),('appointment','evidence_file','patient upload','0..*'),
+ ('app_user','access_log','who','0..*'),('processing_purpose','access_log','','0..*'),
+ ('diagnosis','access_log','','0..*',True),('evidence_file','access_log','','0..*',True),
+ ('diagnosis','destruction_request','','0..1',True),('evidence_file','destruction_request','','0..1',True),
+ ('app_user','destruction_log','approves','0..*'),
+]
+
+# ---------------------------------------------------------------- graph projection (Neo4j)
+# label -> (source table, key property = PG primary key, properties copied from PG)
+GNODES = {
+ 'Patient':       ('patient', 'patient_id', ['birth_year']),
+ 'Doctor':        ('doctor', 'doctor_id', ['full_name','specialty_code']),
+ 'Specialty':     ('specialty', 'specialty_code', ['name','required_equipment_type']),
+ 'Clinic':        ('clinic', 'clinic_id', ['name']),
+ 'Area':          ('area', 'area_id', ['area_name','area_type']),
+ 'Location':      ('location', 'location_id', ['location_type','point']),
+ 'PatrolCar':     ('patrol_car', 'patrol_car_id', ['plate_number','status']),
+ 'CrewMember':    ('crew_member', 'crew_member_id', ['role','status']),
+ 'Equipment':     ('equipment', 'equipment_id', ['name','equipment_type']),
+ 'TimeSlot':      ('doctor_slot', 'slot_id', ['starts_at','ends_at','slot_type']),
+ 'Unavailability':('resource_unavailability', 'unavailability_id', ['starts_at','ends_at']),
+ 'Appointment':   ('appointment', 'appointment_id', ['scheduled_start','scheduled_end','modality','status','triage_level']),
+ 'EmergencyAlert':('emergency_alert', 'alert_id', ['urgency_level','status','reported_at']),
+ 'Route':         ('route', 'route_id', ['route_date','version','is_active','reason']),
+ 'TrafficEvent':  ('traffic_event', 'traffic_event_id', ['event_type','is_blocked','starts_at','ends_at']),
+}
+# (from, REL, to, source, properties)  source: table/column it comes from, or 'PostGIS' when computed spatially
+GRELS = [
+ ('Patient','LIVES_AT','Location','patient_location',['patient_location_id','is_primary','valid_from','valid_to']),
+ ('Location','IN_AREA','Area','PostGIS: ST_Covers(area.geom, location.geom)',[]),
+ ('Clinic','AT','Location','clinic.location_id',[]),
+ ('Doctor','WORKS_AT','Clinic','doctor.clinic_id',[]),
+ ('Doctor','HAS_SPECIALTY','Specialty','doctor.specialty_code',[]),
+ ('Doctor','PRACTICES_IN','Area','doctor.practice_area_id',[]),
+ ('Doctor','HAS_SLOT','TimeSlot','doctor_slot.doctor_id',[]),
+ ('Doctor','TREATED','Patient','diagnosis (aggregated: ids and dates only)',['first_at','last_at','count']),
+ ('Doctor','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.doctor_id',[]),
+ ('PatrolCar','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.patrol_car_id',[]),
+ ('CrewMember','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.crew_member_id',[]),
+ ('PatrolCar','BASED_AT','Location','patrol_car.depot_location_id',[]),
+ ('PatrolCar','COVERS','Area','patrol_schedule',['patrol_schedule_id','day_of_week','start_time','end_time','coverage_type']),
+ ('PatrolCar','STAFFED_BY','CrewMember','car_crew_assignment',['assignment_id','shift_start','shift_end']),
+ ('PatrolCar','CARRIES','Equipment','car_equipment',['car_equipment_id','quantity','status','expiration_date']),
+ ('Appointment','FOR','Patient','appointment.patient_id',[]),
+ ('Appointment','WITH','Doctor','appointment.doctor_id',[]),
+ ('Appointment','USES','TimeSlot','appointment.slot_id',[]),
+ ('Appointment','SERVED_BY','PatrolCar','appointment.patrol_car_id',[]),
+ ('Appointment','AT','Location','appointment.location_id',[]),
+ ('EmergencyAlert','FOR','Patient','emergency_alert.patient_id',[]),
+ ('EmergencyAlert','AT','Location','emergency_alert.location_id',[]),
+ ('EmergencyAlert','DISPATCHED','PatrolCar','dispatch',['dispatch_id','status','est_minutes']),
+ ('Route','DRIVEN_BY','PatrolCar','route.patrol_car_id',[]),
+ ('Route','STOP','Appointment','route_stop',['route_stop_id','stop_seq','eta']),
+ ('Route','STOP','EmergencyAlert','route_stop',['route_stop_id','stop_seq','eta']),
+ ('TrafficEvent','AFFECTS','Route','PostGIS: ST_Intersects(traffic_event.geom, route.geom)',[]),
+]
+
+# =============================================================== generators
+order = ['specialty','area','location','clinic','patient','doctor','crew_member','equipment','patrol_car','app_user','auth_log',
+ 'patient_location','doctor_availability','doctor_slot','resource_unavailability','patrol_schedule','car_crew_assignment',
+ 'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','plan_change_log',
+ 'route','route_stop','traffic_event','tdx_section_map','live_edge_speed',
+ 'processing_purpose','privacy_notice','notice_ack','retention_rule','consent','diagnosis','diagnosis_medication',
+ 'diagnosis_update','evidence_file','access_log','destruction_request','destruction_log','backup_log','graph_sync_outbox']
+assert set(order) == set(E), set(E) ^ set(order)
+
+def pk_cols(n): return [c for c,t,k in E[n]['cols'] if 'PK' in k]
+
+# ---- DDL
+ddl = ['-- ADB final project schema v2 (PostgreSQL 16 + PostGIS + pgRouting)',
+       '-- Generated by model.py; edit there and regenerate. PostgreSQL is the system of record;',
+       '-- tables marked "-> Neo4j" are projected to the graph through graph_sync_outbox.',
+       '-- Road network tables (ways, ways_vertices_pgr) are created by osm2pgrouting, not here.',
+       'CREATE EXTENSION IF NOT EXISTS postgis;','CREATE EXTENSION IF NOT EXISTS pgrouting;',
+       'CREATE EXTENSION IF NOT EXISTS btree_gist;  -- for EXCLUDE constraints on (id, time range)','']
+for n in order:
+    pks = pk_cols(n); lines = []
+    for c,t,k in E[n]['cols']:
+        if k == 'PK' and len(pks) == 1: t = t + ' PRIMARY KEY'
+        if k == 'REF': t = t + '  -- logical reference, no FK (must survive deletion)'
+        lines.append(f'  {c} {t}')
+    if not E[n]['audit']: lines.append('  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()')
+    if len(pks) > 1: lines.append(f'  PRIMARY KEY ({", ".join(pks)})')
+    lines += ['  ' + x for x in E[n]['extra']]
+    body = []
+    for i, l in enumerate(lines):
+        sep = ',' if i < len(lines) - 1 else ''
+        if '  -- ' in l:
+            code, cm = l.split('  -- ', 1); body.append(f'{code}{sep}  -- {cm}')
+        else: body.append(l + sep)
+    g = E[n]['graph']
+    tag = f'  -- -> Neo4j {g[0]} :{g[1]}' if g else ''
+    ddl.append(f'CREATE TABLE {n} ({tag}\n' + '\n'.join(body) + '\n);\n')
+
+ddl.append('-- ---------------------------------------------------------------- indexes')
+for n in order:
+    for c,t,k in E[n]['cols']:
+        if t.startswith('geometry'): ddl.append(f'CREATE INDEX ON {n} USING gist ({c});')
+ddl += [
+ 'CREATE INDEX ON patient_location (patient_id) WHERE valid_to IS NULL;',
+ 'CREATE INDEX ON appointment (scheduled_start);',
+ 'CREATE INDEX ON appointment (patient_id);',
+ 'CREATE INDEX ON doctor_slot (doctor_id, starts_at);',
+ 'CREATE INDEX ON diagnosis (patient_id, diagnosed_at);',
+ 'CREATE INDEX ON diagnosis (retention_until);',
+ 'CREATE INDEX ON evidence_file (diagnosis_id, captured_at);',
+ 'CREATE INDEX ON evidence_file (retention_until) WHERE deleted_at IS NULL;',
+ 'CREATE INDEX ON access_log (evidence_id, accessed_at);',
+ 'CREATE INDEX ON access_log (diagnosis_id, accessed_at);',
+ 'CREATE INDEX ON graph_sync_outbox (status, event_id);',
+ 'CREATE UNIQUE INDEX one_active_route_per_car_day ON route (patrol_car_id, route_date) WHERE is_active;',
+ '']
+
+ddl.append('''-- ---------------------------------------------------------------- graph sync outbox (GFR-004)
+-- One row per committed change to a projected table. The sync worker reads pending rows,
+-- re-reads the current PostgreSQL row by its id, and MERGEs it into Neo4j.
+CREATE OR REPLACE FUNCTION enqueue_graph_sync() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pk TEXT := TG_ARGV[0]; rec RECORD;
+BEGIN
+  IF TG_OP = 'DELETE' THEN rec := OLD; ELSE rec := NEW; END IF;
+  INSERT INTO graph_sync_outbox (entity, entity_id, op)
+  VALUES (TG_TABLE_NAME, to_jsonb(rec) ->> pk, CASE TG_OP WHEN 'DELETE' THEN 'delete' ELSE 'upsert' END);
+  RETURN NULL;
+END $$;
+''')
+for n in order:
+    if E[n]['graph']:
+        pk = pk_cols(n)[0]
+        ddl.append(f"CREATE TRIGGER {n}_graph_sync AFTER INSERT OR UPDATE OR DELETE ON {n} "
+                   f"FOR EACH ROW EXECUTE FUNCTION enqueue_graph_sync('{pk}');")
+ddl.append('''
+-- ---------------------------------------------------------------- retention (DM-001, DM-012)
+CREATE OR REPLACE FUNCTION retention_date(kind TEXT, created DATE, birth DATE) RETURNS DATE LANGUAGE sql STABLE AS $$
+  SELECT GREATEST(created + make_interval(years => r.min_years),
+                  birth + make_interval(years => 18 + r.years_after_majority))::date
+  FROM retention_rule r
+  WHERE r.record_kind = kind AND r.effective_from <= created
+  ORDER BY r.effective_from DESC LIMIT 1
+$$;
+
+CREATE OR REPLACE FUNCTION set_diagnosis_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.is_human_trial THEN NEW.retention_until := NULL;
+  ELSE NEW.retention_until := retention_date('diagnosis', NEW.diagnosed_at::date,
+         (SELECT birth_date FROM patient WHERE patient_id = NEW.patient_id));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER diagnosis_retention BEFORE INSERT OR UPDATE OF diagnosed_at, is_human_trial ON diagnosis
+  FOR EACH ROW EXECUTE FUNCTION set_diagnosis_retention();
+
+-- ---------------------------------------------------------------- deletion guard (DM-003)
+CREATE OR REPLACE FUNCTION block_early_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.retention_until IS NULL OR OLD.retention_until > current_date THEN
+    RAISE EXCEPTION '% is under retention until %', TG_TABLE_NAME, coalesce(OLD.retention_until::text, 'forever');
+  END IF;
+  RETURN OLD;
+END $$;
+CREATE TRIGGER diagnosis_no_early_delete BEFORE DELETE ON diagnosis FOR EACH ROW EXECUTE FUNCTION block_early_delete();
+CREATE TRIGGER evidence_no_early_delete BEFORE DELETE ON evidence_file FOR EACH ROW EXECUTE FUNCTION block_early_delete();
+''')
+open(os.path.join(OUT, 'schema_tables.sql'), 'w').write('\n'.join(ddl))
+
+# ---- ER diagram (DOT)
+def esc(s): return s.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')
+def short_type(t):
+    tt = t.split(' ')[0]
+    if t.startswith('TEXT') and 'CHECK' in t and 'IN (' in t:
+        inside = t[t.index('IN (')+4:t.rindex(')')-1]
+        return 'TEXT {' + inside.replace("'",'').replace(' ','') + '}'
+    return tt
+dot = ['digraph ER {',
+ 'graph [rankdir=LR, splines=polyline, nodesep=0.45, ranksep=1.4, fontname="Helvetica", fontsize=24, pad=0.4, newrank=true,',
+ f' label="Home-care system ER model v2 ({len(E)} tables, PostgreSQL/PostGIS = system of record)\\n'
+ f'Thick green border = also projected to Neo4j (see header)   PK/FK = keys   REF = logical id, no FK   dashed edge = REF link", labelloc=t];',
+ 'node [shape=plain, fontname="Helvetica", fontsize=11];',
+ 'edge [color="#607D8B", fontname="Helvetica", fontsize=9, arrowsize=0.7];']
+for g,(lab,col) in GROUPS.items():
+    dot.append(f'subgraph cluster_{g} {{ label="{lab}"; style="rounded"; color="#9E9E9E"; fontsize=18;')
+    for n in order:
+        if E[n]['group'] != g: continue
+        gr = E[n]['graph']
+        border = f' border="3" color="{GRAPH_BORDER}"' if gr else ' border="0"'
+        head = f'<b>{n.upper()}</b>' + (f'<br/><font point-size="9" color="{GRAPH_BORDER}">Neo4j {gr[0]} :{esc(gr[1])}</font>' if gr else '')
+        rows = [f'<tr><td bgcolor="{col}" colspan="2">{head}</td></tr>']
+        for c,t,k in E[n]['cols']:
+            kk = f'<b>{k}</b>' if k else ''
+            name = f'<u>{esc(c)}</u>' if 'PK' in k else esc(c)
+            rows.append(f'<tr><td align="left">{kk} {name}</td><td align="left"><font color="#757575">{esc(short_type(t))}</font></td></tr>')
+        dot.append(f'{n} [label=<<table{border} cellborder="1" cellspacing="0" cellpadding="3">{"".join(rows)}</table>>];')
+    dot.append('}')
+for r in RELS:
+    p,c,l,card = r[:4]; dashed = len(r) > 4 and r[4]
+    st = ', style=dashed' if dashed else ''
+    dot.append(f'{p} -> {c} [xlabel="{l}", headlabel="{card}", taillabel="1", labeldistance=1.6{st}];')
+dot.append('}')
+open(os.path.join(OUT, 'er_diagram.dot'), 'w').write('\n'.join(dot))
+
+# ---- Neo4j schema (Cypher)
+cy = ['// Neo4j graph schema v2, generated by model.py.',
+      '// The graph is a read-only projection of PostgreSQL. Each node keeps the PostgreSQL primary key',
+      '// under the same property name (e.g. :Patient {patient_id}), which is the cross-database link.',
+      '// No clinical content (diagnoses, evidence, consent) and no patient names are stored here.','']
+for lab,(tbl,key,props) in GNODES.items():
+    cy.append(f'CREATE CONSTRAINT {lab.lower()}_key IF NOT EXISTS FOR (n:{lab}) REQUIRE n.{key} IS UNIQUE;')
+cy += ['', 'CREATE INDEX timeslot_start IF NOT EXISTS FOR (s:TimeSlot) ON (s.starts_at);',
+       'CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled_start);', '',
+       '// ---- node and relationship catalogue (for reference; the sync worker creates them)']
+for lab,(tbl,key,props) in GNODES.items():
+    cy.append(f'// (:{lab} {{{key}, {", ".join(props)}}})   <- {tbl}')
+for a,rel,b,src,props in GRELS:
+    pr = f' {{{", ".join(props)}}}' if props else ''
+    cy.append(f'// (:{a})-[:{rel}{pr}]->(:{b})   <- {src}')
+cy.append('''
+// ---- sync worker pattern: idempotent upsert keyed on the PostgreSQL id (GFR-003)
+// MERGE (p:Patient {patient_id: $patient_id}) SET p.birth_year = $birth_year, p.synced_at = datetime();
+// MATCH (p:Patient {patient_id: $patient_id}), (l:Location {location_id: $location_id})
+// MERGE (p)-[r:LIVES_AT {patient_location_id: $patient_location_id}]->(l)
+//   SET r.is_primary = $is_primary, r.valid_from = $valid_from, r.valid_to = $valid_to;
+
+// ---- GFR-010: all options for a new request, with alternatives (sketch)
+// params: $patient_id, $from, $to (requested window), $specialty, $modality, $alt_days (e.g. 3)
+// MATCH (p:Patient {patient_id: $patient_id})-[lv:LIVES_AT]->(:Location)-[:IN_AREA]->(a:Area)
+// WHERE lv.valid_to IS NULL AND lv.is_primary
+// MATCH (d:Doctor)-[:PRACTICES_IN]->(a), (d)-[:HAS_SPECIALTY]->(sp:Specialty {specialty_code: $specialty})
+// MATCH (d)-[:HAS_SLOT]->(s:TimeSlot)
+// WHERE s.starts_at >= $from - duration({days: $alt_days}) AND s.ends_at <= $to + duration({days: $alt_days})
+//   AND NOT EXISTS { MATCH (s)<-[:USES]-(x:Appointment) WHERE x.status IN ['requested','confirmed'] }
+//   AND NOT EXISTS { MATCH (d)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
+// OPTIONAL MATCH (car:PatrolCar)-[cv:COVERS]->(a)
+// WHERE $modality = 'Offline' AND cv.day_of_week = s.starts_at.dayOfWeek % 7
+//   AND cv.start_time <= time(s.starts_at) AND cv.end_time >= time(s.ends_at)
+//   AND (sp.required_equipment_type IS NULL
+//        OR EXISTS { MATCH (car)-[:CARRIES]->(:Equipment {equipment_type: sp.required_equipment_type}) })
+//   AND EXISTS { MATCH (car)-[st:STAFFED_BY]->() WHERE st.shift_start <= s.starts_at AND st.shift_end >= s.ends_at }
+//   AND NOT EXISTS { MATCH (car)<-[:SERVED_BY]-(x:Appointment) WHERE x.status IN ['requested','confirmed']
+//                    AND x.scheduled_start < s.ends_at AND x.scheduled_end > s.starts_at }
+//   AND NOT EXISTS { MATCH (car)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
+// WITH p, d, s, car, (s.starts_at >= $from AND s.ends_at <= $to) AS as_requested
+// WHERE $modality = 'Remote' OR car IS NOT NULL
+// RETURN d.doctor_id, d.full_name, s.slot_id, s.starts_at, car.patrol_car_id,
+//        CASE WHEN as_requested THEN 'as requested' ELSE 'alternative' END AS option_kind,
+//        EXISTS { (d)-[:TREATED]->(p) } AS previous_doctor
+// ORDER BY as_requested DESC, previous_doctor DESC, s.starts_at
+// LIMIT 50;
+
+// ---- GFR-012: explore around a record, 2 hops, max 50 nodes
+// MATCH path = (n:Patient {patient_id: $id})-[*1..2]-(m) RETURN path LIMIT 50;
+''')
+open(os.path.join(OUT, 'graph_schema.cypher'), 'w').write('\n'.join(cy))
+
+# ---- graph model diagram
+gd = ['digraph G {','graph [rankdir=LR, fontname="Helvetica", fontsize=20, pad=0.4, nodesep=0.5, ranksep=1.2,',
+      ' label="Neo4j graph model v2 (projection of PostgreSQL; key property = PostgreSQL primary key)\\n'
+      'dashed edge = computed in PostGIS during sync", labelloc=t];',
+      'node [shape=box, style="rounded,filled", fillcolor="#E8F5E9", color="#2E7D32", fontname="Helvetica", fontsize=12];',
+      'edge [fontname="Helvetica", fontsize=10, color="#546E7A"];']
+for lab,(tbl,key,props) in GNODES.items():
+    gd.append(f'{lab} [label=<<b>:{lab}</b><br/><font point-size="10">{key}</font><br/><font point-size="9" color="#616161">{", ".join(props)}</font>>];')
+for a,rel,b,src,props in GRELS:
+    st = ', style=dashed' if src.startswith('PostGIS') else ''
+    gd.append(f'{a} -> {b} [label="{rel}"{st}];')
+gd.append('}')
+open(os.path.join(OUT, 'graph_model.dot'), 'w').write('\n'.join(gd))
+
+# ---- cross-database mapping table (markdown)
+md = ['| PostgreSQL source | Shared ID (PG primary key = Neo4j key property) | In Neo4j as |','| --- | --- | --- |']
+for lab,(tbl,key,props) in GNODES.items():
+    md.append(f'| `{tbl}` | `{key}` | node `:{lab}` |')
+for a,rel,b,src,props in GRELS:
+    keys = f'`{props[0]}`' if props and props[0].endswith('_id') else 'endpoint ids'
+    md.append(f'| `{src}` | {keys} | `(:{a})-[:{rel}]->(:{b})` |')
+open(os.path.join(OUT, 'cross_db_mapping.md'), 'w').write('\n'.join(md) + '\n')
+print('ok', len(E), 'tables,', len(RELS), 'ER links,', len(GNODES), 'graph labels,', len(GRELS), 'graph relationships')

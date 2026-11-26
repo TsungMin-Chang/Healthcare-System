@@ -1,0 +1,179 @@
+"""Records management controller (DM-001 ... DM-012): retention, destruction, signatures,
+purposes, privacy notices, backups and integrity checks."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Query, status
+
+from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
+from app.core.errors import NotImplementedYet, problem_responses
+from app.schemas.common import Page, PageQuery, PathId
+from app.schemas.records import (
+    BackupRead,
+    DestructionDecision,
+    DestructionLogRead,
+    DestructionRequestCreate,
+    DestructionRequestFilter,
+    DestructionRequestRead,
+    ExpiringRecord,
+    ExpiringRecordQuery,
+    IntegrityCheckRead,
+    NoticeAckCreate,
+    NoticeAckRead,
+    PrivacyNoticeCreate,
+    PrivacyNoticeRead,
+    ProcessingPurposeCreate,
+    ProcessingPurposeRead,
+    RetentionRuleCreate,
+    RetentionRuleRead,
+    SignatureCreate,
+    SignatureRead,
+    UnsignedDiagnosis,
+    UnsignedDiagnosisQuery,
+)
+
+router = APIRouter(tags=["Records management"], responses=PROTECTED_RESPONSES)
+public = APIRouter(tags=["Records management"], responses=problem_responses(422, 501))
+
+
+# ---------------------------------------------------------------- retention
+@router.get("/expiring-records", dependencies=[allow(R)])
+def list_expiring_records(query: Annotated[ExpiringRecordQuery, Query()]) -> list[ExpiringRecord]:
+    """Diagnosis records and evidence files whose retention ends within N days (default 30). (DM-002, DM-001)"""
+    raise NotImplementedYet()
+
+
+@router.get("/retention-rules", dependencies=[allow(R, A)])
+def list_retention_rules() -> list[RetentionRuleRead]:
+    """Retention rules per record kind (diagnosis, image, video) with their legal basis. (DM-012, DM-001)"""
+    raise NotImplementedYet()
+
+
+@router.post("/retention-rules", status_code=status.HTTP_201_CREATED, dependencies=[allow(R)], responses=problem_responses(409))
+def create_retention_rule(body: RetentionRuleCreate) -> RetentionRuleRead:
+    """Add a retention rule effective from a date, e.g. when MOHW finalizes the video rule. (DM-012)
+
+    Rules are versioned by `effective_from`, never edited, so past decisions stay explainable.
+    """
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- destruction
+@router.get("/destruction-requests", dependencies=[allow(R)])
+def list_destruction_requests(filters: Annotated[DestructionRequestFilter, Query()]) -> Page[DestructionRequestRead]:
+    """List destruction requests by status. (DM-003)"""
+    raise NotImplementedYet()
+
+
+@router.post(
+    "/destruction-requests", status_code=status.HTTP_201_CREATED, dependencies=[allow(R)], responses=NOT_FOUND_OR_CONFLICT
+)
+def create_destruction_request(body: DestructionRequestCreate) -> DestructionRequestRead:
+    """Request destruction of a record whose retention has ended; 409 `under_retention` otherwise. (DM-003)"""
+    raise NotImplementedYet()
+
+
+@router.get("/destruction-requests/{request_id}", dependencies=[allow(R)], responses=NOT_FOUND)
+def get_destruction_request(request_id: PathId) -> DestructionRequestRead:
+    """Get one destruction request. (DM-003)"""
+    raise NotImplementedYet()
+
+
+@router.patch("/destruction-requests/{request_id}", dependencies=[allow(R)], responses=NOT_FOUND_OR_CONFLICT)
+def decide_destruction_request(request_id: PathId, body: DestructionDecision) -> DestructionRequestRead:
+    """Approve or reject a destruction request; approval destroys the record. (DM-003, DM-004)
+
+    Approval deletes the stored file and the rows and writes `destruction_log` (IDs, hash,
+    method, approver; no clinical content) in one transaction.
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/destruction-logs", dependencies=[allow(R)])
+def list_destruction_logs(page: Annotated[PageQuery, Query()]) -> Page[DestructionLogRead]:
+    """The append-only record of destroyed records. (DM-004)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- signatures
+@router.post(
+    "/diagnoses/{diagnosis_id}/signatures",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[allow(D, A)],
+    responses=NOT_FOUND_OR_CONFLICT,
+)
+def sign_diagnosis(diagnosis_id: PathId, body: SignatureCreate) -> SignatureRead:
+    """Sign a diagnosis (doctor), or apply a temporary institutional signature. (DM-005)
+
+    Computes `record_hash` over the record; a doctor signature replaces an institutional one.
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/unsigned-diagnoses", dependencies=[allow(D, A)])
+def list_unsigned_diagnoses(query: Annotated[UnsignedDiagnosisQuery, Query()]) -> list[UnsignedDiagnosis]:
+    """Records not yet signed by the doctor; `overdue` after 24 hours. Metadata only. (DM-005)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- processing purposes
+@router.get("/processing-purposes", dependencies=[allow()])
+def list_processing_purposes() -> list[ProcessingPurposeRead]:
+    """Processing purposes with their lawful basis. (DM-006)"""
+    raise NotImplementedYet()
+
+
+@router.post("/processing-purposes", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)], responses=problem_responses(409))
+def create_processing_purpose(body: ProcessingPurposeCreate) -> ProcessingPurposeRead:
+    """Register a purpose of sensitive data processing and its lawful basis. (DM-006)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- privacy notices
+@public.get("/privacy-notices")
+def list_privacy_notices() -> list[PrivacyNoticeRead]:
+    """Published privacy notices, newest first. Public: shown before any data is collected. (DM-008)"""
+    raise NotImplementedYet()
+
+
+@public.get("/privacy-notices/{notice_version}", responses=problem_responses(404))
+def get_privacy_notice(notice_version: PathId) -> PrivacyNoticeRead:
+    """One privacy notice version. Public. (DM-008)"""
+    raise NotImplementedYet()
+
+
+@router.post("/privacy-notices", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)])
+def publish_privacy_notice(body: PrivacyNoticeCreate) -> PrivacyNoticeRead:
+    """Publish a new privacy notice version. (DM-008)"""
+    raise NotImplementedYet()
+
+
+@router.post(
+    "/patients/{patient_id}/notice-acknowledgements",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[allow(P, A)],
+    responses=NOT_FOUND_OR_CONFLICT,
+)
+def acknowledge_privacy_notice(patient_id: PathId, body: NoticeAckCreate) -> NoticeAckRead:
+    """Record that the patient saw a notice version, and when (database time). (DM-008)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- backups
+@router.get("/backups", dependencies=[allow(A, R)])
+def list_backups(page: Annotated[PageQuery, Query()]) -> Page[BackupRead]:
+    """Backup history: time, size, checksum and status. (DM-009)"""
+    raise NotImplementedYet()
+
+
+@router.post("/backups", status_code=status.HTTP_202_ACCEPTED, dependencies=[allow(A)], responses=problem_responses(409))
+def start_backup() -> BackupRead:
+    """Start a backup of the database and the evidence store now (the daily job runs it automatically). (DM-009)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- integrity
+@router.post("/evidence-files/{evidence_id}/integrity-checks", dependencies=[allow(R, A, D)], responses=NOT_FOUND)
+def check_evidence_integrity(evidence_id: PathId) -> IntegrityCheckRead:
+    """Re-hash a stored evidence file and compare it with the SHA-256 taken at upload. (DM-010)"""
+    raise NotImplementedYet()

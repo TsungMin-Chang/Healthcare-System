@@ -1,0 +1,142 @@
+"""Graph & scheduling controller: care requests (PAT-002), options (GFR-007..010), booking (GFR-011),
+appointments (ADM-001) and doctor slots."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Query, status
+
+from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
+from app.core.errors import NotImplementedYet
+from app.schemas.common import Page, PathId
+from app.schemas.scheduling import (
+    AlternativesQuery,
+    AppointmentCreate,
+    AppointmentFilter,
+    AppointmentRead,
+    AppointmentUpdate,
+    BookingOptionList,
+    CareRequestCreate,
+    CareRequestFilter,
+    CareRequestRead,
+    CareRequestUpdate,
+    DoctorCandidateList,
+    PatrolCarCandidateList,
+    PatrolCarCandidateQuery,
+    SlotFilter,
+    SlotRead,
+)
+
+router = APIRouter(tags=["Graph & scheduling"], responses=PROTECTED_RESPONSES)
+
+
+# ---------------------------------------------------------------- care requests
+@router.post("/care-requests", status_code=status.HTTP_201_CREATED, dependencies=[allow(P, A)], responses=NOT_FOUND)
+def create_care_request(body: CareRequestCreate) -> CareRequestRead:
+    """Submit a care request: patient, time window, modality, location, optional specialty or doctor. (PAT-002)
+
+    Urgent needs use emergency alerts (RT-005) instead.
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/care-requests", dependencies=[allow(P, A)])
+def list_care_requests(filters: Annotated[CareRequestFilter, Query()]) -> Page[CareRequestRead]:
+    """List care requests (patients see only their own). (PAT-002)"""
+    raise NotImplementedYet()
+
+
+@router.get("/care-requests/{request_id}", dependencies=[allow(P, A)], responses=NOT_FOUND)
+def get_care_request(request_id: PathId) -> CareRequestRead:
+    """Get one care request. (PAT-002)"""
+    raise NotImplementedYet()
+
+
+@router.patch("/care-requests/{request_id}", dependencies=[allow(P, A)], responses=NOT_FOUND_OR_CONFLICT)
+def update_care_request(request_id: PathId, body: CareRequestUpdate) -> CareRequestRead:
+    """Cancel an open care request or edit its notes. (PAT-002)"""
+    raise NotImplementedYet()
+
+
+@router.get("/care-requests/{request_id}/doctor-candidates", dependencies=[allow(P, A)], responses=NOT_FOUND)
+def list_doctor_candidates(request_id: PathId) -> DoctorCandidateList:
+    """Doctors with the specialty, practising in the patient's area, with a free slot in the window. (GFR-007, GFR-009, GFR-005)
+
+    Cypher: Patient -LIVES_AT-> Location -IN_AREA-> Area <-PRACTICES_IN- Doctor -HAS_SLOT->
+    free TimeSlot; busy and unavailable doctors are excluded (GFR-009). Ranked by fit to the
+    requested time, then by a previous TREATED relationship.
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/care-requests/{request_id}/patrol-car-candidates", dependencies=[allow(A)], responses=NOT_FOUND)
+def list_patrol_car_candidates(
+    request_id: PathId, query: Annotated[PatrolCarCandidateQuery, Query()]
+) -> PatrolCarCandidateList:
+    """Patrol cars eligible for a home visit in a candidate slot. (GFR-008, GFR-009)
+
+    PatrolCar -COVERS-> the patient's Area at the slot time, STAFFED_BY crew on shift,
+    CARRIES the specialty's required equipment, not busy and not unavailable (RT-009).
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/care-requests/{request_id}/options", dependencies=[allow(P, A)], responses=NOT_FOUND)
+def list_booking_options(request_id: PathId) -> BookingOptionList:
+    """All feasible doctor + slot (+ car) combinations, with alternatives. (GFR-010, GFR-007, GFR-008, GFR-009, GFR-005)
+
+    Options are labelled `as_requested` or `alternative` (nearest other times with the
+    same doctor, other qualified doctors at the requested time). This is the main graph
+    query of the demo.
+    """
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- appointments
+@router.post("/appointments", status_code=status.HTTP_201_CREATED, dependencies=[allow(P, A)], responses=NOT_FOUND_OR_CONFLICT)
+def book_appointment(body: AppointmentCreate) -> AppointmentRead:
+    """Book an option as an appointment in PostgreSQL, re-checking conflicts. (GFR-011)
+
+    One transaction; the EXCLUDE constraints on `appointment` turn a double booking into
+    409 `booking_conflict`. The graph picks the booking up through the outbox (GFR-004).
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/appointments", dependencies=[allow(A, D, C, P)])
+def list_appointments(filters: Annotated[AppointmentFilter, Query()]) -> Page[AppointmentRead]:
+    """Visits of a day with the patrol car, crew and doctor assigned to each. (ADM-001)
+
+    Patients see their own, doctors theirs, crew their car's (SY-002).
+    """
+    raise NotImplementedYet()
+
+
+@router.get("/appointments/{appointment_id}", dependencies=[allow(A, D, C, P)], responses=NOT_FOUND)
+def get_appointment(appointment_id: PathId) -> AppointmentRead:
+    """Get one appointment with doctor, car and crew. (ADM-001)"""
+    raise NotImplementedYet()
+
+
+@router.patch("/appointments/{appointment_id}", dependencies=[allow(A, D, P)], responses=NOT_FOUND_OR_CONFLICT)
+def update_appointment(appointment_id: PathId, body: AppointmentUpdate) -> AppointmentRead:
+    """Confirm, cancel, complete or re-triage an appointment. (GFR-011, RT-012)"""
+    raise NotImplementedYet()
+
+
+@router.get("/appointments/{appointment_id}/alternatives", dependencies=[allow(P, A)], responses=NOT_FOUND)
+def list_appointment_alternatives(
+    appointment_id: PathId, query: Annotated[AlternativesQuery, Query()]
+) -> BookingOptionList:
+    """Alternative options for an existing appointment, e.g. after the doctor became unavailable. (GFR-010, RT-008, RT-012)"""
+    raise NotImplementedYet()
+
+
+# ---------------------------------------------------------------- slots
+@router.get("/doctors/{doctor_id}/slots", dependencies=[allow()], responses=NOT_FOUND)
+def list_doctor_slots(doctor_id: PathId, filters: Annotated[SlotFilter, Query()]) -> list[SlotRead]:
+    """A doctor's generated time slots, optionally only free ones. (GFR-007, RT-008)
+
+    Slots are generated for the next 14 days from `doctor_availability` by a worker job;
+    they are the source of the graph's TimeSlot nodes (GFR-001).
+    """
+    raise NotImplementedYet()

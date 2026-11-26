@@ -1,0 +1,13 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "healthcare (compose)",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "healthcare",
+      "Username": "healthcare",
+      "SSLMode": "prefer"
+    }
+  }
+}
