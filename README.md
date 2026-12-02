@@ -18,7 +18,7 @@ Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Fin
 
 ## Quick start
 
-Prerequisite: Docker Desktop (Compose v2).
+Prerequisite: Docker Desktop (Compose v2). (You need to download it by yourself)
 
 ```bash
 cp .env.example .env          # then replace every "change-me" value
@@ -29,11 +29,18 @@ curl http://localhost:8000/health
 
 On first start:
 
-* PostgreSQL runs `design/schema_tables.sql` (43 tables, triggers, extensions).
+* PostgreSQL runs `design/schema_tables.sql` (43 tables, triggers, extensions), then
+  `db/init/20_reference_data.sql` (the default retention rules; without them no diagnosis can be saved).
 * The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
 
 Both happen **only when the data volumes are empty**. After changing the design, reset with
 `docker compose down -v && docker compose up -d`. This **deletes all data**.
+The reference data alone can be applied to an existing database without a reset:
+
+```bash
+docker compose up -d postgres   # recreates the container so it sees the file; data is kept
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
+```
 
 Optional services (Compose profiles):
 
@@ -85,7 +92,9 @@ Never hand-edit the generated SQL.
 .
 ├── docker-compose.yml          postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers
 ├── .env.example                every setting, no real secrets
-├── db/pgadmin/servers.json     pre-registers the database in pgAdmin
+├── db/
+│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules)
+│   └── pgadmin/servers.json    pre-registers the database in pgAdmin
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
 ├── docs/                       course spec, functional requirements, openapi.json (generated)
 └── backend/
@@ -253,8 +262,7 @@ Paths are relative to `/api`, except `/health`.
 
 ## Known schema gaps
 
-The schema gaps found while loading schema v2 (missing retention rules, evidence that can never
-be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
+The schema gaps found while loading schema v2 (evidence that can never be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
 [`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
 Their effect on each requirement is summarised in the "Design status" section of
 [`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md#design-status-checked-2026-11-27).
