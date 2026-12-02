@@ -8,8 +8,8 @@ people, or real images/videos of people (course spec section 3). Faker is seeded
 every teammate gets the same dataset. Status: stub; each step raises NotImplementedError.
 
 What the data must cover (SY-005 and the demo queries):
-* reference data: retention rules (diagnosis 7 years / age 18 + 7; image; video), processing
-  purposes, a privacy notice, specialties with required equipment types;
+* reference data: processing purposes, a privacy notice, specialties with required equipment
+  types (the retention rules are already loaded by db/init/20_reference_data.sql);
 * several patrol areas in one city, with clinics, depots and homes (OSM addresses);
 * patients across areas, including minors and guardians;
 * doctors with weekly availability and generated slots; cars, crew shifts, equipment;
@@ -31,7 +31,7 @@ from faker import Faker  # noqa: E402
 
 
 def seed_reference_data(fake: Faker) -> None:
-    """retention_rule, processing_purpose, privacy_notice, specialty."""
+    """processing_purpose, privacy_notice, specialty (retention_rule comes from db/init)."""
     raise NotImplementedError
 
 

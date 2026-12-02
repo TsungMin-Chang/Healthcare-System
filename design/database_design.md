@@ -121,7 +121,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 - **Duplicate `updated_at`:** removed. `diagnosis_update` now uses `changed_at`, and append-only logs get no `updated_at`.
 - **`diagnosis`:**
   - New columns: symptoms, an ICD-10 format check, `record_hash`, `signature_type`, `signed_at`, `is_human_trial`.
-  - `retention_until` can be NULL for human-trial records only, and a trigger fills it in from `retention_rule` (7 years, or age 18 + 7, whichever is later). `retention_rule` must be seeded first (section 5).
+  - `retention_until` can be NULL for human-trial records only, and a trigger fills it in from `retention_rule` (7 years, or age 18 + 7, whichever is later). The default rules are seeded by `db/init/20_reference_data.sql`.
 - **`evidence_file`:**
   - Can belong to an appointment, which covers patient uploads before a diagnosis exists.
   - New columns: `uploaded_by`, `integrity_status`, `last_verified_at`.
@@ -148,7 +148,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 
 Items 1–6 were reproduced against the running database, in a transaction that was rolled back.
 
-1. **Diagnoses can't be inserted yet.** `retention_rule` starts empty, so the `diagnosis_retention` trigger sets `retention_until = NULL` and the CHECK `is_human_trial OR retention_until IS NOT NULL` fails. The default rules (Medical Care Act Art. 70: 7 years, or age 18 + 7) need to be seeded as reference data. (DM-001)
+1. **Fixed 2026-12-02: diagnoses couldn't be inserted.** `retention_rule` started empty, so the `diagnosis_retention` trigger set `retention_until = NULL` and the CHECK `is_human_trial OR retention_until IS NOT NULL` failed. `db/init/20_reference_data.sql` now seeds the default rules (Medical Care Act Art. 70: 7 years, or age 18 + 7) for `diagnosis`, `image` and `video`. Tested on a fresh volume: an adult's diagnosis gets +7 years, a minor's gets birth + 25 years, a human-trial record gets NULL, the date is recomputed when `diagnosed_at` changes, and an early delete is blocked. (DM-001)
 2. **Evidence retention is never set.** Nothing fills `evidence_file.retention_until`. `block_early_delete` treats NULL as "forever", so evidence files can never be deleted, and DM-002's evidence list stays empty. (DM-001, DM-012)
 3. **Destroying a diagnosis is blocked by its evidence.** `evidence_file.diagnosis_id` has no `ON DELETE` action, so deleting an expired diagnosis fails while evidence rows exist. Either define the deletion order (evidence first) or change the FK. (DM-004)
 4. **The outbox loses the keys `TREATED` needs on delete.** A `diagnosis` delete enqueues only `diagnosis_id`. Once the row is gone, the worker can't tell which (doctor, patient) `TREATED` edge to recompute. Add the old FK IDs (or a payload) to `graph_sync_outbox` for deletes. (GFR-004)
@@ -165,7 +165,7 @@ Items 1–6 were reproduced against the running database, in a transaction that 
 
 These come from `docker-compose.yml` and `.env`:
 
-- **Schema loading.** `schema_tables.sql` is mounted into the PostgreSQL image's init directory and runs only when the data volume is empty. `graph_schema.cypher` is applied by the one-shot `neo4j-init` service on every start; it uses `IF NOT EXISTS` throughout.
+- **Schema loading.** `schema_tables.sql` and then `db/init/20_reference_data.sql` (the default retention rules) are mounted into the PostgreSQL image's init directory and run only when the data volume is empty. The reference data file is idempotent, so it can also be applied to an existing database (command in its header). `graph_schema.cypher` is applied by the one-shot `neo4j-init` service on every start; it uses `IF NOT EXISTS` throughout.
 - **Time zone (SY-004).** PostgreSQL `timezone` and Neo4j `db.temporal.timezone` are both set from `APP_TIMEZONE` (default `Asia/Taipei`). Columns are TIMESTAMPTZ, so stored instants don't depend on it.
 - **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`).
 - **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` and `neo4j:5.26.32-community`.
