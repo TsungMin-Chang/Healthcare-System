@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     evidence_dir: Path = Path("/data/evidence")
     backup_dir: Path = Path("/data/backups")
     evidence_max_bytes: int = 500 * 1024 * 1024
+    # DM-011: AES-256 key (64 hex characters) for evidence files at rest, and the id stored
+    # with each file (`evidence_file.encryption_key_id`) so the key can be rotated later.
+    evidence_encryption_key: SecretStr | None = None
+    evidence_key_id: str = "k1"
 
     # --- connectivity
     db_connect_timeout_seconds: int = Field(default=3, ge=1)

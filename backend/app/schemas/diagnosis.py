@@ -168,6 +168,13 @@ class ConsentCreate(ApiRequest):
     given_by_name: str = Field(min_length=1, max_length=200)
     relationship: ConsentRelationship
     method: ConsentMethod
+    proof: str = Field(
+        min_length=1,
+        max_length=500_000,
+        description="RD-006: the e-signature (e.g. a data URL of the drawn signature), the exact text the person "
+        "ticked (checkbox), or a reference to the recording or scan. Stored, never returned.",
+        examples=["I agree to remote diagnosis by video for this appointment."],
+    )
 
 
 class ConsentRead(ApiModel):

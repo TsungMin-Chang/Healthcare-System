@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row
+from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
 
@@ -19,7 +19,27 @@ class AppointmentRepository(PostgresRepository):
     """Data access only: no business rules, no commits (the service owns the transaction)."""
 
     def get(self, appointment_id: int) -> Row | None:
-        raise NotImplementedError
+        return self.session.execute(
+            text(
+                "SELECT appointment_id, patient_id, doctor_id, patrol_car_id, location_id, modality,"
+                " scheduled_start, scheduled_end, scheduled_end >= now() AS not_ended, status"
+                " FROM appointment WHERE appointment_id = :id"
+            ),
+            {"id": appointment_id},
+        ).one_or_none()
+
+    def doctor_has_patient(self, doctor_id: int, patient_id: int) -> bool:
+        """SY-002 row rule: a doctor sees the records of patients they have appointments with or treated."""
+        return bool(
+            self.session.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM appointment WHERE doctor_id = :doctor_id AND patient_id = :patient_id"
+                    "               AND status <> 'cancelled')"
+                    " OR EXISTS (SELECT 1 FROM diagnosis WHERE doctor_id = :doctor_id AND patient_id = :patient_id)"
+                ),
+                {"doctor_id": doctor_id, "patient_id": patient_id},
+            ).scalar_one()
+        )
 
     def insert(self, values: Mapping[str, Any]) -> Row:
         raise NotImplementedError

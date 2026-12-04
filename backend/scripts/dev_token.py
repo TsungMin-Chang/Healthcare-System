@@ -5,7 +5,8 @@
 
 Paste the token into Swagger UI's "Authorize" button (/docs). Run it inside the backend
 container so it signs with the same JWT_SECRET. Refuses to run when APP_ENV=production.
-The user id is not checked against `app_user`; this is only for exercising the contract.
+The user id is not checked against `app_user`. The remote diagnosis endpoints need a real
+one, with the matching --doctor-id / --patient-id, because access_log references the user.
 """
 
 import argparse

@@ -3,6 +3,10 @@
     docker compose exec backend python scripts/seed_synthetic.py --plan       # show the steps
     docker compose exec backend python scripts/seed_synthetic.py --seed 42    # run them
 
+Inside the backend container this runs as the application role (db/init/30_app_role.sql):
+write diagnoses and evidence through the same repositories as the API, after
+`set_audit_context` with an admin user, so the access-log triggers have a user.
+
 SYNTHETIC DATA ONLY. Never load real patients, real national IDs, real addresses of
 people, or real images/videos of people (course spec section 3). Faker is seeded so
 every teammate gets the same dataset. Status: stub; each step raises NotImplementedError.

@@ -8,9 +8,10 @@ with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
   It is kept in sync by an outbox worker.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
 
-**Status: skeleton.** The API contract is complete (147 operations, see `docs/openapi.json`).
-Every endpoint except `GET /health` returns `501 Not Implemented` with the requirement IDs
-it serves. Business logic comes next.
+**Status.** The API contract is complete (147 operations, see `docs/openapi.json`).
+Implemented: `GET /health` and the **remote diagnosis module** (RD-001 ... RD-009: diagnoses,
+status history, evidence files, consent, access log; 18 endpoints). Every other endpoint
+returns `501 Not Implemented` with the requirement IDs it serves.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
 [`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md),
@@ -29,18 +30,28 @@ curl http://localhost:8000/health
 
 On first start:
 
-* PostgreSQL runs `design/schema_tables.sql` (43 tables, triggers, extensions), then
-  `db/init/20_reference_data.sql` (the default retention rules; without them no diagnosis can be saved).
+* PostgreSQL runs, in order:
+  1. `design/schema_tables.sql` (43 tables, triggers, logged read functions, extensions);
+  2. `db/init/20_reference_data.sql` (retention rules and processing purposes; without them no
+     diagnosis or consent can be saved);
+  3. `db/init/30_app_role.sql`, which creates the API's login role `POSTGRES_APP_USER`
+     (see "Remote diagnosis and the access log" below).
 * The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
 
 Both happen **only when the data volumes are empty**. After changing the design, reset with
 `docker compose down -v && docker compose up -d`. This **deletes all data**.
-The reference data alone can be applied to an existing database without a reset:
+The two `db/init` files are idempotent and can be applied to an existing database without a
+reset (the schema itself cannot):
 
 ```bash
-docker compose up -d postgres   # recreates the container so it sees the file; data is kept
+docker compose up -d postgres   # recreates the container so it sees the files; data is kept
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/30_app_role.sql'
 ```
+
+`.env` needs `POSTGRES_APP_PASSWORD` and `EVIDENCE_ENCRYPTION_KEY` (64 hex characters; generate
+with `python -c "import secrets; print(secrets.token_hex(32))"`). Keep a copy of the key outside
+the server: without it the stored evidence files cannot be decrypted.
 
 Optional services (Compose profiles):
 
@@ -58,7 +69,7 @@ Optional services (Compose profiles):
 | OpenAPI spec | http://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
 | Health | http://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
 | Neo4j Browser | http://localhost:7474 | Connect URL `bolt://localhost:7687`, user `neo4j`, password `NEO4J_PASSWORD` |
-| PostgreSQL | `localhost:5433` | DB `healthcare`, user `healthcare`. Host port 5433 avoids a local PostgreSQL on 5432 |
+| PostgreSQL | `localhost:5433` | DB `healthcare`, owner `healthcare`; the API logs in as `healthcare_app`. Host port 5433 avoids a local PostgreSQL on 5432 |
 | pgAdmin | http://localhost:5050 | `--profile tools`; server pre-registered, asks for `POSTGRES_PASSWORD` |
 
 Ports are configurable in `.env` (`*_HOST_PORT`).
@@ -66,10 +77,11 @@ Ports are configurable in `.env` (`*_HOST_PORT`).
 ## Everyday commands
 
 ```bash
-# Call stub endpoints before login exists: print a JWT and paste it into Swagger "Authorize"
+# Call endpoints before login exists: print a JWT and paste it into Swagger "Authorize".
+# The remote diagnosis endpoints need a real app_user id (--user-id), because access_log references it.
 docker compose exec backend python scripts/dev_token.py --role admin       # or doctor/patient/crew/custodian
 
-docker compose exec backend pytest                                         # tests
+docker compose exec backend pytest        # tests; the database ones run as the app role and roll back
 docker compose exec backend python scripts/export_openapi.py              # refresh docs/openapi.json
 python backend/scripts/requirements_map.py --update-readme                # refresh the table below (stdlib only)
 docker compose exec backend python scripts/seed_synthetic.py --plan       # synthetic data plan (stub)
@@ -93,7 +105,8 @@ Never hand-edit the generated SQL.
 ├── docker-compose.yml          postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers
 ├── .env.example                every setting, no real secrets
 ├── db/
-│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules)
+│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes)
+│   ├── init/30_app_role.sql        the API's database role and its grants (RD-009)
 │   └── pgadmin/servers.json    pre-registers the database in pgAdmin
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
 ├── docs/                       course spec, functional requirements, openapi.json (generated)
@@ -114,7 +127,7 @@ Never hand-edit the generated SQL.
     │   ├── core/               config (env), database, graph, security (JWT + roles), timeutils, errors, storage
     │   └── workers/            outbox_sync.py, scheduler.py, jobs/ (tdx_fetch, backup, slot_generation, ...)
     ├── scripts/                export_openapi, requirements_map, dev_token, seed_synthetic (stub)
-    └── tests/                  pytest; test_health.py
+    └── tests/                  pytest: health, evidence store, remote diagnosis (against PostgreSQL)
 ```
 
 ## Architecture
@@ -135,6 +148,27 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   re-reads the current row and MERGEs it on the PostgreSQL id, so replays are idempotent.
   Failed rows are retried, and answers built from stale entities carry `graph_may_be_stale`.
   Bookings always re-check conflicts in PostgreSQL (EXCLUDE constraints).
+
+### Remote diagnosis and the access log (RD-001 ... RD-009)
+
+* **The database enforces the access log.** The API logs in as `POSTGRES_APP_USER`, which has
+  no SELECT on clinical content (diagnoses, medications, status history, evidence metadata).
+  It reads them only through `SECURITY DEFINER` functions (`read_diagnoses`,
+  `read_evidence_files`, `open_evidence_file`, `read_status_changes`) that write an
+  `access_log` row for every record they return. Triggers log every insert, edit and delete,
+  and record each status change in `diagnosis_update`. The role cannot INSERT, UPDATE or
+  DELETE `access_log`, so the log is append-only. Workers keep the owner account.
+* **Request context.** Each transaction carries who, from where and why
+  (`app.user_id`, `app.ip_address`, `app.purpose_code`, set by `core/database.set_audit_context`).
+  The read functions refuse to run without a user.
+* **Row rules** (`services/clinical_access.py`): patients see only their own records; doctors
+  see patients they have an appointment with or have diagnosed. A refused request is logged as
+  `denied` and committed before the 403.
+* **Consent first** (`has_consent`, DM-007): a diagnosis needs an active diagnosis consent,
+  an upload an active recording consent, for the appointment or standing.
+* **Evidence files** (`core/storage.py`): type and content checks, SHA-256 of the plaintext,
+  AES-256-GCM in 1 MiB chunks under `EVIDENCE_DIR`; every download is decrypted and re-hashed
+  first, and a mismatch marks the file `mismatch` (409).
 
 ## API conventions
 
@@ -262,7 +296,9 @@ Paths are relative to `/api`, except `/health`.
 
 ## Known schema gaps
 
-The schema gaps found while loading schema v2 (evidence that can never be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
+The schema gaps found while loading schema v2 (destroying a diagnosis that has evidence, the
+outbox losing keys on delete, the road network import, ...) are listed, with the ones fixed so
+far, in
 [`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
 Their effect on each requirement is summarised in the "Design status" section of
 [`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md#design-status-checked-2026-11-27).

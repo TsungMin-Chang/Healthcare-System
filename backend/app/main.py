@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, create_session_factory
 from app.core.errors import PROBLEM_MEDIA_TYPE, install_error_handlers
 from app.core.graph import create_graph_driver
+from app.core.storage import EvidenceStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -27,7 +28,8 @@ diagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based sc
 * **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists
   its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).
 * **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.
-* **Status:** contract only. Every endpoint except `/health` returns `501 Not Implemented`.
+* **Status:** `/health` and the remote diagnosis endpoints (RD-001 ... RD-009) are implemented;
+  every other endpoint returns `501 Not Implemented`.
 """
 
 TAGS: list[dict[str, Any]] = [
@@ -57,6 +59,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.graph_driver = create_graph_driver(settings)
     if settings.jwt_secret.get_secret_value().startswith("change-me"):
         log.warning("JWT_SECRET still has the .env.example placeholder; set a random value.")
+    if EvidenceStore.from_settings(settings).key_problem():
+        log.warning("EVIDENCE_ENCRYPTION_KEY is not 64 hex characters; evidence uploads and downloads will fail.")
     try:
         yield
     finally:
