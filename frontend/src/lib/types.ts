@@ -53,3 +53,4 @@ export type ConsentRead = S["ConsentRead"];
 export type EvidenceFileRead = S["EvidenceFileRead"];
 export type EvidenceFileType = S["EvidenceFileType"];
 export type MedicationIn = S["MedicationIn"];
+export type DestructionLogRead = S["DestructionLogRead"];

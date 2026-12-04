@@ -8,7 +8,7 @@ import type {
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
-  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -131,8 +131,10 @@ export const createDiagnosis = (body: DiagnosisCreate) =>
   call<DiagnosisRead>("/diagnoses", { method: "POST", body, mock: () => mock.createDiagnosis(body) });
 
 // ---------- Records compliance (DM) ----------
-export const listExpiringRecords = (within_days = 30) =>
-  call<ExpiringRecord[]>("/expiring-records", { query: { within_days }, mock: mock.listExpiringRecords });
+export const listExpiringRecords = (within_days = 30, record_type?: "diagnosis" | "evidence") =>
+  call<ExpiringRecord[]>("/expiring-records", { query: { within_days, record_type }, mock: () => mock.listExpiringRecords(within_days, record_type) });
+export const listDestructionLogs = () =>
+  call<Page<DestructionLogRead>>("/destruction-logs", { query: { limit: 50 }, mock: mock.listDestructionLogs });
 export const requestDestruction = (record_type: "diagnosis" | "evidence", record_id: number) =>
   call<DestructionRequestRead>("/destruction-requests", {
     method: "POST",

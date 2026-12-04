@@ -5,7 +5,7 @@ import type {
   AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
   ExpiringRecord, GraphEntityType, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
-  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
 import { DEMO_DATE, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
 
@@ -267,19 +267,61 @@ export function createDiagnosis(body: DiagnosisCreate): DiagnosisRead {
 }
 
 // ---------- Records compliance ----------
-export const listExpiringRecords = (): ExpiringRecord[] => [
-  { record_type: "diagnosis", record_id: 1, patient_id: 1, file_type: null, retention_until: "2026-12-20", days_left: 16, pending_destruction_request_id: null },
-  { record_type: "evidence", record_id: 7, patient_id: 2, file_type: "image", retention_until: "2026-12-28", days_left: 24, pending_destruction_request_id: null },
-  { record_type: "diagnosis", record_id: 41, patient_id: 4, file_type: null, retention_until: "2027-01-02", days_left: 29, pending_destruction_request_id: 5 },
+// days_left is computed from today's date (Taipei), so the demo stays correct on any day.
+const todayTaipei = () => new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
+const daysUntil = (date: string) => Math.round((new Date(`${date}T00:00:00`).getTime() - new Date(todayTaipei().toDateString()).getTime()) / 86_400_000);
+
+type Rec = Omit<ExpiringRecord, "days_left" | "pending_destruction_request_id">;
+const records: Rec[] = [
+  { record_type: "evidence", record_id: 5, patient_id: 6, file_type: "image", retention_until: "2026-12-02" }, // already expired
+  { record_type: "diagnosis", record_id: 1, patient_id: 1, file_type: null, retention_until: "2026-12-20" },
+  { record_type: "evidence", record_id: 7, patient_id: 2, file_type: "image", retention_until: "2026-12-28" },
+  { record_type: "diagnosis", record_id: 41, patient_id: 4, file_type: null, retention_until: "2027-01-02" },
 ];
+const requests = new Map<number, DestructionRequestRead>([
+  [5, { request_id: 5, record_type: "diagnosis", record_id: 41, requested_by: 31, requested_at: "2026-12-01T10:00:00+08:00", status: "pending", decided_by: null, decided_at: null, destruction_id: null }],
+]);
+const destructionLogs: DestructionLogRead[] = [
+  { destruction_id: 1, record_type: "evidence", record_id: 2, file_sha256: "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2", destroyed_at: "2026-11-15T09:30:00+08:00", approved_by: 31, method: "secure_delete" },
+];
+const pendingFor = (r: Rec) => [...requests.values()].find((q) => q.record_type === r.record_type && q.record_id === r.record_id && q.status === "pending");
 
-export const requestDestruction = (record_type: "diagnosis" | "evidence", record_id: number): DestructionRequestRead => ({
-  request_id: 6, record_type, record_id, requested_by: 31, requested_at: now(), status: "pending", decided_by: null, decided_at: null, destruction_id: null,
-});
+export const listExpiringRecords = (within_days = 30, record_type?: "diagnosis" | "evidence"): ExpiringRecord[] =>
+  records
+    .map((r) => ({ ...r, days_left: daysUntil(r.retention_until), pending_destruction_request_id: pendingFor(r)?.request_id ?? null }))
+    .filter((r) => r.days_left <= within_days && (!record_type || r.record_type === record_type))
+    .sort((a, b) => a.days_left - b.days_left);
 
-export const decideDestruction = (request_id: number, status: "approved" | "rejected"): DestructionRequestRead => ({
-  request_id, record_type: "diagnosis", record_id: 41, requested_by: 31, requested_at: now(), status, decided_by: 31, decided_at: now(), destruction_id: status === "approved" ? 1 : null,
-});
+export function requestDestruction(record_type: "diagnosis" | "evidence", record_id: number): DestructionRequestRead {
+  const r = records.find((x) => x.record_type === record_type && x.record_id === record_id);
+  if (!r) throw new ApiError(404, "not_found", "Record not found.");
+  if (pendingFor(r)) throw new ApiError(409, "already_requested", "A destruction request is already pending for this record.");
+  const req: DestructionRequestRead = { request_id: 6 + requests.size, record_type, record_id, requested_by: 31, requested_at: now(), status: "pending", decided_by: null, decided_at: null, destruction_id: null };
+  requests.set(req.request_id, req);
+  return req;
+}
+
+export function decideDestruction(request_id: number, status: "approved" | "rejected"): DestructionRequestRead {
+  const req = requests.get(request_id);
+  if (!req) throw new ApiError(404, "not_found", `Request ${request_id} not found.`);
+  const rec = records.find((x) => x.record_type === req.record_type && x.record_id === req.record_id)!;
+  // DM-003: the database trigger refuses to delete a record before its retention date.
+  if (status === "approved" && daysUntil(rec.retention_until) > 0)
+    throw new ApiError(409, "retention_lock", `This ${rec.record_type} must be kept until ${rec.retention_until}. It cannot be destroyed yet.`);
+  const decided = { ...req, status, decided_by: 31, decided_at: now() } as DestructionRequestRead;
+  if (status === "approved") {
+    // DM-004: delete the record and keep only a log row with IDs and the file hash, no clinical content.
+    const log: DestructionLogRead = { destruction_id: destructionLogs.length + 1, record_type: rec.record_type, record_id: rec.record_id, file_sha256: rec.record_type === "evidence" ? "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" : null, destroyed_at: now(), approved_by: 31, method: "secure_delete" };
+    destructionLogs.unshift(log);
+    records.splice(records.indexOf(rec), 1);
+    decided.status = "done";
+    decided.destruction_id = log.destruction_id;
+  }
+  requests.set(request_id, decided);
+  return decided;
+}
+
+export const listDestructionLogs = (): Page<DestructionLogRead> => page(destructionLogs);
 
 // ---------- Appointments ----------
 export function listAppointments(q: { date?: string; doctor_id?: number; modality?: Modality }): Page<AppointmentRead> {
