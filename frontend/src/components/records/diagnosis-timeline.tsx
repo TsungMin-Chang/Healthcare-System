@@ -115,7 +115,7 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
           </Button>
         )}
         <Button size="sm" variant="ghost" onClick={() => openTab("history")}>Status history</Button>
-        {isDoctor && <Button size="sm" variant="ghost" onClick={() => openTab("access")}>Access history</Button>}
+        {isDoctor && <Button size="sm" variant="ghost" onClick={() => openTab("access")}>📄 Who opened this record</Button>}
       </div>
 
       {tab === "history" && (
@@ -127,6 +127,8 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
         </ul>
       )}
       {tab === "access" && (
+        <div className="space-y-1">
+        <p className="text-xs text-muted-foreground">Every read of this diagnosis record, including blocked attempts. Opening this page counts as a read. File views are listed with each file above.</p>
         <table className="w-full rounded-md bg-neutral-50 text-sm">
           <thead className="text-left text-muted-foreground"><tr><th className="p-2">When</th><th>Who</th><th>Action</th><th>Result</th></tr></thead>
           <tbody>
@@ -140,6 +142,7 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </div>
   );
@@ -182,7 +185,7 @@ function EvidenceRow({ f, isDoctor }: { f: EvidenceFileWithViewers; isDoctor: bo
       </div>
       <div className="mt-3">
         <div className="mb-1 text-xs font-medium text-muted-foreground">
-          👁 Viewed by ({viewers.length}){integrity.at && <span className="font-normal"> · last verified {dt(integrity.at)}</span>}
+          🎬 Who opened this {f.file_type} ({viewers.length}){integrity.at && <span className="font-normal"> · last verified {dt(integrity.at)}</span>}
         </div>
         {viewers.length === 0 ? (
           <div className="text-xs text-muted-foreground">Nobody yet</div>
