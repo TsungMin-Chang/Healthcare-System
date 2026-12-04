@@ -4,7 +4,8 @@ import { ApiError } from "@/lib/api";
 import type {
   AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
-  ExpiringRecord, GraphEntityType, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
+  ExpiringRecord, GraphEntityType, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
 import { DEMO_DATE, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
 
@@ -279,3 +280,45 @@ export const requestDestruction = (record_type: "diagnosis" | "evidence", record
 export const decideDestruction = (request_id: number, status: "approved" | "rejected"): DestructionRequestRead => ({
   request_id, record_type: "diagnosis", record_id: 41, requested_by: 31, requested_at: now(), status, decided_by: 31, decided_at: now(), destruction_id: status === "approved" ? 1 : null,
 });
+
+// ---------- Appointments ----------
+export function listAppointments(q: { date?: string; doctor_id?: number; modality?: Modality }): Page<AppointmentRead> {
+  const appt = (appointment_id: number, patient_id: number, start: string, end: string): AppointmentRead => ({
+    appointment_id, patient_id, doctor: doctorBrief(1), patrol_car: null, crew: [],
+    location: patients.find((p) => p.patient_id === patient_id)!.primary_location!.location,
+    slot_id: null, care_request_id: null, modality: "Remote",
+    scheduled_start: `${q.date ?? DEMO_DATE}T${start}:00+08:00`, scheduled_end: `${q.date ?? DEMO_DATE}T${end}:00+08:00`,
+    triage_level: 3, status: "confirmed", updated_at: now(),
+  });
+  return page([appt(110, 1, "15:00", "15:30"), appt(111, 2, "15:30", "16:00"), appt(112, 3, "16:00", "16:30")]);
+}
+
+// ---------- Consent ----------
+// Patient 1 has given everything; patient 2 agreed to the diagnosis but NOT to recording (demo of DM-007).
+const consents = new Map<string, number>([["1:diagnosis", 1], ["1:recording", 2], ["2:diagnosis", 3]]);
+
+export function getConsentStatus(patient_id: number, consent_type: ConsentType, appointment_id?: number): ConsentStatus {
+  const id = consents.get(`${patient_id}:${consent_type}`) ?? null;
+  return { patient_id, consent_type, appointment_id: appointment_id ?? null, active: id !== null, consent_id: id, checked_at: now() };
+}
+
+export function giveConsent(patient_id: number, body: ConsentCreate): ConsentRead {
+  const consent_id = 100 + consents.size;
+  consents.set(`${patient_id}:${body.consent_type}`, consent_id);
+  return {
+    consent_id, patient_id, appointment_id: body.appointment_id ?? null, consent_type: body.consent_type, purpose_code: body.purpose_code,
+    given_by_name: body.given_by_name, relationship: body.relationship, method: body.method, given_at: now(), withdrawn_at: null, is_active: true,
+  };
+}
+
+// ---------- Evidence upload ----------
+export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, file_type: EvidenceFileType, captured_at: string): Promise<EvidenceFileRead> {
+  // Compute the real SHA-256 in the browser so the demo shows a genuine fingerprint (the backend does this too, DM-010).
+  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  const sha256 = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return {
+    evidence_id: 40 + Math.floor(Math.random() * 50), diagnosis_id, appointment_id: null, uploaded_by: 11, file_type,
+    mime_type: file.type || null, size_bytes: file.size, sha256, captured_at, stored_at: now(),
+    integrity_status: "ok", last_verified_at: now(), retention_until: null, deleted: false,
+  };
+}

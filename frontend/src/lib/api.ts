@@ -8,6 +8,7 @@ import type {
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -144,3 +145,36 @@ export const decideDestruction = (request_id: number, status: "approved" | "reje
     body: { status },
     mock: () => mock.decideDestruction(request_id, status),
   });
+
+// ---------- Appointments ----------
+export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; modality?: Modality }) =>
+  call<Page<AppointmentRead>>("/appointments", { query: q, mock: () => mock.listAppointments(q) });
+
+// ---------- Consent (RD-006, DM-007) ----------
+export const getConsentStatus = (patient_id: number, consent_type: ConsentType, appointment_id?: number) =>
+  call<ConsentStatus>(`/patients/${patient_id}/consent-status`, {
+    query: { consent_type, appointment_id },
+    mock: () => mock.getConsentStatus(patient_id, consent_type, appointment_id),
+  });
+export const giveConsent = (patient_id: number, body: ConsentCreate) =>
+  call<ConsentRead>(`/patients/${patient_id}/consents`, { method: "POST", body, mock: () => mock.giveConsent(patient_id, body) });
+
+// ---------- Evidence upload (RD-003) ----------
+export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, file_type: EvidenceFileType, captured_at: string): Promise<EvidenceFileRead> {
+  if (USE_MOCK) return mock.uploadDiagnosisEvidence(diagnosis_id, file, file_type, captured_at);
+  const form = new FormData();
+  form.set("file", file);
+  form.set("file_type", file_type);
+  form.set("captured_at", captured_at);
+  const token = TOKENS[currentRole()];
+  const res = await fetch(`/api/diagnoses/${diagnosis_id}/evidence-files`, {
+    method: "POST",
+    body: form, // the browser sets the multipart Content-Type itself
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const p = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, p.code, p.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
