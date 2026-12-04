@@ -92,7 +92,14 @@ export function createCareRequest(body: CareRequestCreate): CareRequestRead {
   return lastRequest;
 }
 
+let lastOptions: BookingOptionList | null = null;
+
 export function getBookingOptions(request_id: number): BookingOptionList {
+  lastOptions = buildOptions(request_id);
+  return lastOptions;
+}
+
+function buildOptions(request_id: number): BookingOptionList {
   const visit = (lastRequest?.modality ?? "Offline") === "Offline";
   const slot = (slot_id: number, doctor_id: number, hhmm: string) => ({
     slot_id, doctor_id, starts_at: `${DEMO_DATE}T${hhmm}:00+08:00`,
@@ -113,11 +120,12 @@ export function bookAppointment(body: AppointmentCreate): AppointmentRead {
   // Slot 204 simulates the race GFR-011 protects against: it looked free in the graph, but PostgreSQL says no.
   if (body.slot_id === 204) throw new ApiError(409, "booking_conflict", "Dr. Hsu Ya-ting already has an appointment between 10:00 and 10:30.");
   const req = lastRequest;
+  const slot = lastOptions?.options.find((o) => o.slot.slot_id === body.slot_id)?.slot;
   return {
     appointment_id: 900, patient_id: req?.patient_id ?? 1, doctor: doctorBrief(body.doctor_id),
     patrol_car: body.patrol_car_id ? carBrief(body.patrol_car_id) : null, crew: [],
     location: locById(req?.location_id ?? 1), slot_id: body.slot_id, care_request_id: body.care_request_id,
-    modality: req?.modality ?? "Offline", scheduled_start: `${DEMO_DATE}T10:00:00+08:00`, scheduled_end: `${DEMO_DATE}T10:30:00+08:00`,
+    modality: req?.modality ?? "Offline", scheduled_start: slot?.starts_at ?? `${DEMO_DATE}T10:00:00+08:00`, scheduled_end: slot?.ends_at ?? `${DEMO_DATE}T10:30:00+08:00`,
     triage_level: null, status: "confirmed", updated_at: now(),
   };
 }
@@ -140,9 +148,15 @@ export function getNeighborhood(entity_type: GraphEntityType, entity_id: number)
     e("WORKS_AT", "Doctor:1", "Clinic:1"), e("WORKS_AT", "Doctor:2", "Clinic:1"),
     e("COVERS", "PatrolCar:1", "Area:1"), e("STAFFED_BY", "PatrolCar:1", "CrewMember:1"),
   ];
+  // Re-label the sample's centre node with the ID that was asked for, so the picture matches the request.
   const label = { patient: "Patient", appointment: "Appointment", patrol_car: "PatrolCar" }[entity_type];
-  const center = nodes.find((x) => x.label === label) ?? nodes[0];
-  return { center: { ...center, source_id: entity_id }, nodes, edges, depth: 2, truncated: false, graph_may_be_stale: false };
+  const oldId = nodes.find((x) => x.label === label)!.id;
+  const newId = `${label}:${entity_id}`;
+  const swap = (id: string) => (id === oldId ? newId : id);
+  const outNodes = nodes.map((x) => (x.id === oldId ? { ...x, id: newId, source_id: entity_id } : x));
+  const outEdges = edges.map((x) => ({ ...x, id: `${swap(x.source)}-${x.type}-${swap(x.target)}`, source: swap(x.source), target: swap(x.target) }));
+  const center = outNodes.find((x) => x.id === newId)!;
+  return { center, nodes: outNodes, edges: outEdges, depth: 2, truncated: false, graph_may_be_stale: false };
 }
 
 // ---------- Remote diagnosis ----------
