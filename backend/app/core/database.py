@@ -9,14 +9,19 @@ cannot read clinical content directly. Services call `set_audit_context` before 
 clinical records; the context is then written into every transaction of the session (RD-009).
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from sqlalchemy import Connection, Engine, create_engine, event, text
 from sqlalchemy.orm import Session, SessionTransaction, sessionmaker
 
-from app.core.audit import AuditContext
 from app.core.config import Settings
+
+if TYPE_CHECKING:  # app.core.audit imports app.core.security, which imports this module
+    from app.core.audit import AuditContext
 
 _AUDIT_KEY = "audit_context"
 _SET_CONTEXT = text(

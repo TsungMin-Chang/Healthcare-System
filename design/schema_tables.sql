@@ -117,6 +117,17 @@ CREATE TABLE auth_log (
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE auth_session (
+  session_id TEXT PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES app_user,
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  ip_address INET,
+  revoked_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (expires_at > issued_at)
+);
+
 CREATE TABLE patient_location (  -- -> Neo4j rel :LIVES_AT
   patient_location_id SERIAL PRIMARY KEY,
   patient_id INT NOT NULL REFERENCES patient,
@@ -538,6 +549,8 @@ CREATE INDEX ON access_log (user_id, accessed_at);
 CREATE INDEX ON access_log (accessed_at);
 CREATE INDEX ON consent (patient_id, consent_type);
 CREATE INDEX ON graph_sync_outbox (status, event_id);
+CREATE INDEX ON auth_log (username, at);
+CREATE INDEX ON auth_session (user_id) WHERE revoked_at IS NULL;
 CREATE UNIQUE INDEX one_active_route_per_car_day ON route (patrol_car_id, route_date) WHERE is_active;
 
 -- ---------------------------------------------------------------- graph sync outbox (GFR-004)

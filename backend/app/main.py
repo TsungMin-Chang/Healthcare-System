@@ -28,13 +28,15 @@ diagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based sc
 * **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists
   its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).
 * **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.
-* **Status:** `/health` and the remote diagnosis endpoints (RD-001 ... RD-009) are implemented;
-  every other endpoint returns `501 Not Implemented`.
+* **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).
+* **Status:** implemented: `/health` (SY-004), login, logout and accounts (SY-002), the plan change
+  log (SY-001) and the remote diagnosis endpoints (RD-001 ... RD-009). Every other endpoint
+  returns `501 Not Implemented`.
 """
 
 TAGS: list[dict[str, Any]] = [
     {"name": "System", "description": "Health and time synchronization (SY-004)."},
-    {"name": "Auth", "description": "Login, logout, current user (SY-002)."},
+    {"name": "Auth", "description": "Login, logout, current user (SY-002). Log in, then paste `access_token` into Authorize."},
     {"name": "Patients", "description": "Patient registration and locations (PAT-001, SD-001)."},
     {"name": "Spatial", "description": "Areas, locations, patrol schedules, coverage, routing (SD-001 ... SD-006)."},
     {

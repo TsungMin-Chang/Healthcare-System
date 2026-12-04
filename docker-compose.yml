@@ -2,8 +2,11 @@
 #   docker compose up -d --build                     # postgres + neo4j (+ schema init) + backend
 #   docker compose --profile tools up -d             # + pgAdmin
 #   docker compose --profile workers up -d           # + outbox sync worker and scheduled jobs
+#   docker compose --profile seed run --rm seed      # load the synthetic demo data (SY-005)
 # Database schemas are created only when the volumes are empty; `docker compose down -v` resets them.
-# All image versions are pinned. Copy .env.example to .env first.
+# All connections use TLS (SY-003) with development certificates made by the one-shot `certs`
+# service: https://localhost:8000 (API), https://localhost:7473 (Neo4j Browser), Bolt and
+# PostgreSQL over TLS only. All image versions are pinned. Copy .env.example to .env first.
 
 name: adb-healthcare
 
@@ -19,8 +22,14 @@ x-backend-env: &backend-env
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: neo4j
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
+  # SY-003: TLS to both databases, server certificates checked against the development CA.
+  POSTGRES_SSLMODE: verify-full
+  NEO4J_ENCRYPTED: "true"
+  TLS_CA_FILE: /certs/ca/ca.crt
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
   JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+  LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+  LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
   EVIDENCE_DIR: /data/evidence
   EVIDENCE_ENCRYPTION_KEY: ${EVIDENCE_ENCRYPTION_KEY:?set EVIDENCE_ENCRYPTION_KEY in .env}
   BACKUP_DIR: /data/backups
@@ -28,11 +37,40 @@ x-backend-env: &backend-env
   TDX_CLIENT_SECRET: ${TDX_CLIENT_SECRET:-}
 
 services:
+  # One-shot: development TLS certificates (SY-003) in the `certs` volume, made by
+  # backend/scripts/dev_certs.py on the first start and renewed 30 days before they expire.
+  certs:
+    build:
+      context: ./backend
+    image: adb-healthcare-backend:0.1.0
+    restart: "no"
+    user: "0:0"   # sets each private key's owner to the account of the server that reads it
+    command: ["python", "scripts/dev_certs.py", "/certs"]
+    volumes:
+      - ./backend:/app:ro
+      - certs:/certs
+
   # PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8: the system of record.
   postgres:
     image: pgrouting/pgrouting:16-3.5-3.8.0
     restart: unless-stopped
-    command: ["postgres", "-c", "timezone=${APP_TIMEZONE:-Asia/Taipei}", "-c", "log_timezone=${APP_TIMEZONE:-Asia/Taipei}"]
+    command:
+      - postgres
+      - -c
+      - timezone=${APP_TIMEZONE:-Asia/Taipei}
+      - -c
+      - log_timezone=${APP_TIMEZONE:-Asia/Taipei}
+      # SY-003: TLS, and pg_hba.conf refuses TCP connections without it.
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/certs/postgres/server.crt
+      - -c
+      - ssl_key_file=/certs/postgres/server.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-healthcare}
       POSTGRES_USER: ${POSTGRES_USER:-healthcare}
@@ -49,6 +87,8 @@ services:
       - ./db/init/20_reference_data.sql:/docker-entrypoint-initdb.d/20_reference_data.sql:ro
       # The API's role: no direct SELECT on clinical tables, append-only logs (RD-009).
       - ./db/init/30_app_role.sql:/docker-entrypoint-initdb.d/30_app_role.sql:ro
+      - ./db/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - certs:/certs:ro
     ports:
       - "${POSTGRES_HOST_PORT:-5433}:5432"
     healthcheck:
@@ -59,6 +99,9 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+    depends_on:
+      certs:
+        condition: service_completed_successfully
 
   # Neo4j 5 (LTS) Community: read-only projection, written only by the outbox worker.
   neo4j:
@@ -69,18 +112,32 @@ services:
       NEO4J_db_temporal_timezone: ${APP_TIMEZONE:-Asia/Taipei}
       NEO4J_server_memory_heap_max__size: 1G
       NEO4J_server_memory_pagecache_size: 512M
+      # SY-003: Bolt only over TLS; the browser only over HTTPS (plain HTTP is switched off).
+      NEO4J_server_bolt_tls__level: REQUIRED
+      NEO4J_dbms_ssl_policy_bolt_enabled: "true"
+      NEO4J_dbms_ssl_policy_bolt_base__directory: /certs/neo4j
+      NEO4J_dbms_ssl_policy_bolt_client__auth: NONE
+      NEO4J_dbms_ssl_policy_https_enabled: "true"
+      NEO4J_dbms_ssl_policy_https_base__directory: /certs/neo4j
+      NEO4J_dbms_ssl_policy_https_client__auth: NONE
+      NEO4J_server_https_enabled: "true"
+      NEO4J_server_http_enabled: "false"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
+      - certs:/certs:ro
     ports:
-      - "${NEO4J_HTTP_HOST_PORT:-7474}:7474"   # Neo4j Browser
-      - "${NEO4J_BOLT_HOST_PORT:-7687}:7687"   # Bolt
+      - "${NEO4J_HTTPS_HOST_PORT:-7473}:7473"  # Neo4j Browser (HTTPS)
+      - "${NEO4J_BOLT_HOST_PORT:-7687}:7687"   # Bolt (TLS)
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider --ca-certificate=/certs/ca/ca.crt https://localhost:7473 || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 40
       start_period: 20s
+    depends_on:
+      certs:
+        condition: service_completed_successfully
 
   # One-shot: applies design/graph_schema.cypher (constraints + indexes, all IF NOT EXISTS).
   neo4j-init:
@@ -90,7 +147,9 @@ services:
       neo4j:
         condition: service_healthy
     environment:
-      NEO4J_ADDRESS: bolt://neo4j:7687
+      # Encrypted; cypher-shell cannot be given the development CA, so +ssc skips the certificate
+      # check for this one-off job inside the Compose network.
+      NEO4J_ADDRESS: bolt+ssc://neo4j:7687
       NEO4J_USERNAME: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
     volumes:
@@ -102,8 +161,21 @@ services:
       context: ./backend
     image: adb-healthcare-backend:0.1.0
     restart: unless-stopped
-    # Development: hot reload from the bind-mounted source.
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "app"]
+    # Development: hot reload from the bind-mounted source. HTTPS only (SY-003).
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --ssl-certfile
+      - /certs/backend/server.crt
+      - --ssl-keyfile
+      - /certs/backend/server.key
+      - --reload
+      - --reload-dir
+      - app
     environment:
       <<: *backend-env
       # The API logs in as the application role, not the owner (RD-009); workers keep the owner.
@@ -115,6 +187,7 @@ services:
       - ./docs:/docs                      # scripts/export_openapi.py writes /docs/openapi.json
       - evidence_data:/data/evidence      # encrypted evidence files (DM-011)
       - backup_data:/data/backups         # daily backups (DM-009)
+      - certs:/certs:ro                   # API certificate and the CA (SY-003)
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
     depends_on:
@@ -125,7 +198,11 @@ services:
       neo4j-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"]
+      test:
+        - CMD
+        - python
+        - -c
+        - "import ssl, urllib.request; urllib.request.urlopen('https://localhost:8000/health', timeout=4, context=ssl.create_default_context(cafile='/certs/ca/ca.crt'))"
       interval: 10s
       timeout: 5s
       retries: 5
@@ -140,6 +217,7 @@ services:
     environment: *backend-env
     volumes:
       - ./backend:/app
+      - certs:/certs:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -156,11 +234,32 @@ services:
       - ./backend:/app
       - evidence_data:/data/evidence
       - backup_data:/data/backups
+      - certs:/certs:ro
     depends_on:
       postgres:
         condition: service_healthy
 
-  # ---- optional: pgAdmin (http://localhost:5050), server pre-registered
+  # ---- synthetic demo data (SY-005): docker compose --profile seed run --rm seed [--seed 42]
+  # Runs as the database owner, because historic records need historic timestamps (e.g. evidence
+  # stored 7 years ago) that the API's role may not set. Refuses a database that already has data.
+  seed:
+    image: adb-healthcare-backend:0.1.0
+    profiles: ["seed"]
+    restart: "no"
+    entrypoint: ["python", "scripts/seed_synthetic.py"]
+    command: []
+    environment: *backend-env
+    volumes:
+      - ./backend:/app
+      - evidence_data:/data/evidence
+      - certs:/certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j-init:
+        condition: service_completed_successfully
+
+  # ---- optional: pgAdmin (http://localhost:5050), server pre-registered (connects over TLS)
   pgadmin:
     image: dpage/pgadmin4:9.19.0
     profiles: ["tools"]
@@ -180,6 +279,7 @@ services:
         condition: service_healthy
 
 volumes:
+  certs:
   pg_data:
   neo4j_data:
   neo4j_logs:

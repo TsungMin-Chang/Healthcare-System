@@ -1,98 +1,43 @@
 """Remote diagnosis end to end against PostgreSQL (RD-001 ... RD-009, DM-007, DM-010, DM-011).
 
-Run inside the backend container, which connects as the application role:
-
-    docker compose exec backend pytest
-
-Each test runs in one database transaction that is rolled back at the end (the services' commits
-become savepoints), so nothing is left behind. Because the whole test is one transaction,
-now() does not move: the log keeps one row per user, record and action within a test.
-Skipped when PostgreSQL is unreachable.
+Runs inside the backend container against PostgreSQL; see conftest.py. Because each test is one
+transaction, now() does not move: the log keeps one row per user, record and action within a test.
 """
 
 import hashlib
 import os
 import uuid
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
-from sqlalchemy import Engine, text
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
-from app.core.database import create_db_engine, get_db_session, install_audit_context
-from app.core.security import Principal, create_access_token
-from app.main import create_app
+from app.core.config import Settings
+from app.core.security import Principal
 from app.schemas.enums import Role
+from tests.support import bearer
 
 PNG = b"\x89PNG\r\n\x1a\n" + os.urandom(2000)
 JPEG = b"\xff\xd8\xff\xe0" + os.urandom(500)
 CAPTURED = "2026-12-01T10:00:00+08:00"
 
 
-# ---------------------------------------------------------------- fixtures
-@pytest.fixture(scope="module")
-def engine() -> Iterator[Engine]:
-    engine = create_db_engine(get_settings())
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-    except OperationalError:
-        pytest.skip("PostgreSQL is not reachable (run inside the backend container)")
-    yield engine
-    engine.dispose()
-
-
-@pytest.fixture
-def db(engine: Engine) -> Iterator[Session]:
-    connection = engine.connect()
-    outer = connection.begin()
-    session = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
-    install_audit_context(session)
-    yield session
-    session.close()
-    outer.rollback()
-    connection.close()
-
-
-@pytest.fixture
-def settings(tmp_path) -> Settings:
-    return get_settings().model_copy(
-        update={"evidence_dir": tmp_path, "evidence_encryption_key": SecretStr("ab" * 32), "evidence_key_id": "test"}
-    )
-
-
-@pytest.fixture
-def client(db: Session, settings: Settings) -> Iterator[TestClient]:
-    app = create_app(settings)
-
-    def request_session() -> Iterator[Session]:
-        try:
-            yield db
-        finally:
-            db.rollback()  # like the end of a real request: uncommitted work is dropped
-
-    app.dependency_overrides[get_db_session] = request_session
-    app.dependency_overrides[get_settings] = lambda: settings
-    with TestClient(app) as test_client:
-        yield test_client
-
-
+# ---------------------------------------------------------------- fixtures (engine, db, settings, client: conftest.py)
 @dataclass
 class World:
     settings: Settings
     ids: dict[str, int] = field(default_factory=dict)
     users: dict[str, Principal] = field(default_factory=dict)
 
+    db: Session | None = None
+
     def auth(self, name: str) -> dict[str, str]:
-        token, _ = create_access_token(self.users[name], self.settings)
-        return {"Authorization": f"Bearer {token}"}
+        return bearer(self.db, self.users[name], self.settings)
 
 
 @pytest.fixture
@@ -100,7 +45,7 @@ def world(db: Session, settings: Settings) -> World:
     """Synthetic clinic: doctor1 has a remote and an offline appointment with patient1; doctor2 has none."""
     tag = uuid.uuid4().hex[:8]
     run = lambda sql, **params: db.execute(text(sql), params).scalar_one()  # noqa: E731
-    w = World(settings)
+    w = World(settings, db=db)
     specialty = f"T{tag}"
     run("INSERT INTO specialty (specialty_code, name) VALUES (:c, 'Test specialty') RETURNING specialty_code", c=specialty)
     location = run(

@@ -2,9 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
+from app.core.database import get_db_session
 from app.core.errors import NotImplementedYet, problem_responses
 from app.schemas.common import Page, PathId
 from app.schemas.realtime import (
@@ -43,7 +45,16 @@ from app.schemas.realtime import (
     TrafficImpactCollection,
 )
 
+from app.services.plan_change_service import PlanChangeLog
+
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
+
+
+def get_plan_change_log(session: Annotated[Session, Depends(get_db_session)]) -> PlanChangeLog:
+    return PlanChangeLog(session)
+
+
+PlanChanges = Annotated[PlanChangeLog, Depends(get_plan_change_log)]
 
 
 # ---------------------------------------------------------------- traffic
@@ -257,12 +268,15 @@ def update_patrol_car_position(patrol_car_id: PathId, body: PatrolCarPositionUpd
 
 # ---------------------------------------------------------------- plan change log
 @router.get("/plan-changes", dependencies=[allow(A)])
-def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()]) -> Page[PlanChangeRead]:
-    """History of real-time plan changes: trigger, old/new plan, approver, time. (SY-001)"""
-    raise NotImplementedYet()
+def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()], log: PlanChanges) -> Page[PlanChangeRead]:
+    """History of real-time plan changes, newest first: trigger, old/new plan, approver, time. (SY-001)
+
+    `approved_by` null = applied automatically by the system. The log is append-only.
+    """
+    return log.list(filters)
 
 
 @router.get("/plan-changes/{change_id}", dependencies=[allow(A)], responses=problem_responses(404))
-def get_plan_change(change_id: PathId) -> PlanChangeRead:
+def get_plan_change(change_id: PathId, log: PlanChanges) -> PlanChangeRead:
     """One plan change with its old and new plan snapshots. (SY-001)"""
-    raise NotImplementedYet()
+    return log.get(change_id)

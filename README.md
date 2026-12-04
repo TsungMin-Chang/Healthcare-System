@@ -9,9 +9,18 @@ with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
 
 **Status.** The API contract is complete (147 operations, see `docs/openapi.json`).
-Implemented: `GET /health` and the **remote diagnosis module** (RD-001 ... RD-009: diagnoses,
-status history, evidence files, consent, access log; 18 endpoints). Every other endpoint
-returns `501 Not Implemented` with the requirement IDs it serves.
+Implemented:
+
+* the **remote diagnosis module** (RD-001 ... RD-009: diagnoses, status history, evidence files,
+  consent, access log; 18 endpoints);
+* the **system requirements** (SY-001 ... SY-005):
+  * login, logout and accounts, with revocable sessions (SY-002);
+  * the plan change log (SY-001);
+  * TLS for every connection (SY-003);
+  * `GET /health` and time zones (SY-004);
+  * the synthetic data seed (SY-005).
+
+Every other endpoint returns `501 Not Implemented` with the requirement IDs it serves.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
 [`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md),
@@ -24,14 +33,18 @@ Prerequisite: Docker Desktop (Compose v2). (You need to download it by yourself)
 ```bash
 cp .env.example .env          # then replace every "change-me" value
 docker compose up -d --build
-docker compose ps             # postgres, neo4j, backend healthy; neo4j-init "Exited (0)"
-curl http://localhost:8000/health
+docker compose ps             # postgres, neo4j, backend healthy; certs and neo4j-init "Exited (0)"
+docker compose --profile seed run --rm seed     # synthetic demo data; prints the accounts' password
+docker compose cp backend:/certs/ca/ca.crt dev-ca.crt
+curl --cacert dev-ca.crt https://localhost:8000/health   # Windows curl: add --ssl-no-revoke
 ```
 
 On first start:
 
+* The one-shot `certs` service creates the development TLS certificates (SY-003, see
+  "Connections use TLS" below).
 * PostgreSQL runs, in order:
-  1. `design/schema_tables.sql` (43 tables, triggers, logged read functions, extensions);
+  1. `design/schema_tables.sql` (44 tables, triggers, logged read functions, extensions);
   2. `db/init/20_reference_data.sql` (retention rules and processing purposes; without them no
      diagnosis or consent can be saved);
   3. `db/init/30_app_role.sql`, which creates the API's login role `POSTGRES_APP_USER`
@@ -58,36 +71,37 @@ Optional services (Compose profiles):
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile tools up -d` | pgAdmin |
+| `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
 | `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync) and `scheduler` (TDX fetch every 5 min, daily backup, slot generation, integrity check, unsigned-record check). Both are placeholders for now: the outbox worker logs "not implemented" and exits; each scheduled job logs a warning when it fires. |
 
 ## URLs
 
 | What | URL | Notes |
 | --- | --- | --- |
-| API docs (Swagger UI) | http://localhost:8000/docs | Click **Authorize** and paste a dev token (below) |
-| ReDoc | http://localhost:8000/redoc | |
-| OpenAPI spec | http://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
-| Health | http://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
-| Neo4j Browser | http://localhost:7474 | Connect URL `bolt://localhost:7687`, user `neo4j`, password `NEO4J_PASSWORD` |
-| PostgreSQL | `localhost:5433` | DB `healthcare`, owner `healthcare`; the API logs in as `healthcare_app`. Host port 5433 avoids a local PostgreSQL on 5432 |
-| pgAdmin | http://localhost:5050 | `--profile tools`; server pre-registered, asks for `POSTGRES_PASSWORD` |
+| API docs (Swagger UI) | https://localhost:8000/docs | `POST /api/auth/login` ("Try it out"), then paste `access_token` into **Authorize** |
+| ReDoc | https://localhost:8000/redoc | |
+| OpenAPI spec | https://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
+| Health | https://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
+| Neo4j Browser | https://localhost:7473 | Connect URL `neo4j+s://localhost:7687`, user `neo4j`, password `NEO4J_PASSWORD` |
+| PostgreSQL | `localhost:5433` | TLS only. DB `healthcare`, owner `healthcare`; the API logs in as `healthcare_app`. Host port 5433 avoids a local PostgreSQL on 5432 |
+| pgAdmin | http://localhost:5050 | `--profile tools`; server pre-registered (connects over TLS), asks for `POSTGRES_PASSWORD` |
 
-Ports are configurable in `.env` (`*_HOST_PORT`).
+Ports are configurable in `.env` (`*_HOST_PORT`). Plain `http://` to the API and Neo4j is refused.
+Your browser warns about the certificate until you trust the development CA (see "Connections use TLS").
 
 ## Everyday commands
 
 ```bash
-# Call endpoints before login exists: print a JWT and paste it into Swagger "Authorize".
-# The remote diagnosis endpoints need a real app_user id (--user-id), because access_log references it.
-docker compose exec backend python scripts/dev_token.py --role admin       # or doctor/patient/crew/custodian
+# A token for an existing account without its password (development only); paste it into "Authorize".
+docker compose exec backend python scripts/dev_token.py admin              # or doctor01, patient07, ...
 
 docker compose exec backend pytest        # tests; the database ones run as the app role and roll back
 docker compose exec backend python scripts/export_openapi.py              # refresh docs/openapi.json
 python backend/scripts/requirements_map.py --update-readme                # refresh the table below (stdlib only)
-docker compose exec backend python scripts/seed_synthetic.py --plan       # synthetic data plan (stub)
+docker compose --profile seed run --rm seed --check                       # what the loaded demo data covers
 
 docker compose exec postgres psql -U healthcare -d healthcare
-docker compose exec neo4j cypher-shell -u neo4j -p "<NEO4J_PASSWORD>"
+docker compose exec neo4j cypher-shell -a neo4j+ssc://localhost:7687 -u neo4j -p "<NEO4J_PASSWORD>"
 docker compose logs -f backend
 ```
 
@@ -102,11 +116,12 @@ Never hand-edit the generated SQL.
 
 ```text
 .
-├── docker-compose.yml          postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers
+├── docker-compose.yml          certs, postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers, seed
 ├── .env.example                every setting, no real secrets
 ├── db/
 │   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes)
 │   ├── init/30_app_role.sql        the API's database role and its grants (RD-009)
+│   ├── postgres/pg_hba.conf    TLS-only client authentication (SY-003)
 │   └── pgadmin/servers.json    pre-registers the database in pgAdmin
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
 ├── docs/                       course spec, functional requirements, openapi.json (generated)
@@ -126,14 +141,14 @@ Never hand-edit the generated SQL.
     │   │   └── graph/          read-only query repositories + projection_repository (sync worker only)
     │   ├── core/               config (env), database, graph, security (JWT + roles), timeutils, errors, storage
     │   └── workers/            outbox_sync.py, scheduler.py, jobs/ (tdx_fetch, backup, slot_generation, ...)
-    ├── scripts/                export_openapi, requirements_map, dev_token, seed_synthetic (stub)
-    └── tests/                  pytest: health, evidence store, remote diagnosis (against PostgreSQL)
+    ├── scripts/                export_openapi, requirements_map, dev_token, dev_certs, seed_synthetic (+ sample_media/)
+    └── tests/                  pytest: health, evidence store, remote diagnosis, system (against PostgreSQL)
 ```
 
 ## Architecture
 
 ```text
-client ──HTTP──▶ api (controllers) ──▶ services ──▶ repositories/postgres ──▶ PostgreSQL (system of record)
+client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositories/postgres ──▶ PostgreSQL (system of record)
                                           │                                        │ triggers write graph_sync_outbox
                                           └──▶ repositories/graph (READ only) ◀──── Neo4j ◀── workers/outbox_sync
 ```
@@ -170,6 +185,64 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   AES-256-GCM in 1 MiB chunks under `EVIDENCE_DIR`; every download is decrypted and re-hashed
   first, and a mismatch marks the file `mismatch` (409).
 
+### System requirements (SY-001 ... SY-005)
+
+* **Login and sessions (SY-002).** `POST /api/auth/login` checks the Argon2 hash and returns a
+  JWT. Each token has an `auth_session` row, and every request checks that the session is still
+  open and the account still active. So logout, a password reset or a deactivation
+  (`PATCH /api/users/{id}`) ends the user's sessions at once. Every login, logout and failed
+  attempt is written to `auth_log`. Wrong username, wrong password and deactivated account give
+  the same 401. After `LOGIN_MAX_FAILURES` failures for one username within
+  `LOGIN_LOCKOUT_MINUTES`, further attempts get 429. Roles are checked on every endpoint
+  (`x-roles`), and administrators cannot read clinical content.
+* **Plan change log (SY-001).** `services/plan_change_service.PlanChangeLog.record(...)` writes
+  the trigger, the old and new plan (JSON) and the approver (none = automatic) in the caller's
+  transaction. The real-time services call it when they change a plan. The API role cannot
+  update or delete the log. Admins read it at `GET /api/plan-changes`.
+* **Connections use TLS (SY-003).** The one-shot `certs` service runs `scripts/dev_certs.py`.
+  It makes a development CA and one certificate each for `postgres`, `neo4j` and `backend`
+  (valid for the service name and localhost). It stores them in the `certs` volume, with each
+  private key readable only by its server. The CA's key is discarded after signing, so no
+  further certificates can be made with it. The certificates are renewed 30 days before they
+  expire. What uses TLS:
+  * PostgreSQL has `ssl=on`, and `db/postgres/pg_hba.conf` rejects TCP connections without TLS.
+  * Neo4j requires TLS on Bolt and serves its browser over HTTPS only.
+  * The API runs uvicorn with TLS.
+  * The backend and the workers verify both database certificates against the CA
+    (`POSTGRES_SSLMODE=verify-full`, `NEO4J_ENCRYPTED=true`, `TLS_CA_FILE`).
+
+  To stop the browser warnings, trust the CA once:
+  1. Copy it out: `docker compose cp backend:/certs/ca/ca.crt dev-ca.crt`.
+  2. Add it to your trusted roots:
+     * Windows: `certutil -user -addstore Root dev-ca.crt`
+     * macOS: `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db dev-ca.crt`
+
+  After `docker compose down -v` there is a new CA, so trust it again.
+* **Time (SY-004).** Every timestamp column is `TIMESTAMPTZ` (a test checks the live schema).
+  Both databases run in `APP_TIMEZONE`. Naive timestamps in requests are rejected (422).
+  `GET /health` reports each database's clock skew against the API server. The containers use
+  the host's clock, so keep the host's time synchronization (NTP) on.
+* **Synthetic data (SY-005).** `docker compose --profile seed run --rm seed` loads a
+  reproducible demo dataset (`--seed`, default 42). It covers:
+  * 40 patients in four patrol areas of Hsinchu, including minors and one who moved;
+  * 10 doctors with slots for 14 days;
+  * 5 cars with crew shifts and equipment, one item broken and one expired;
+  * overlapping and uncovered patrol schedules;
+  * unavailable doctor, car and nurse windows, and conflicting care requests;
+  * home visits in every area on the demo day (the next weekday);
+  * about 100 diagnoses, some 7 years old (expiring within 30 days, or already past retention),
+    unsigned and human-trial records;
+  * consents, one of them withdrawn;
+  * encrypted image and video evidence, including patient uploads.
+
+  It runs as the database owner, in one transaction, and refuses a database that already has
+  data. Afterwards it prints the shared password of all accounts (`admin`, `custodian`,
+  `doctor01`..`doctor10`, `driver01`.., `nurse01`.., `patient01`..`patient40`) and a coverage
+  report (`--check`). Names come from Faker, e-mail addresses use example.org, addresses are
+  invented house numbers on real Hsinchu streets, and the media are generated test patterns.
+  The graph sync waits for the outbox worker (GFR-004, not implemented yet); until then the
+  changes stay queued in `graph_sync_outbox`.
+
 ## API conventions
 
 * **Base path** `/api` (unversioned). Resources are plural kebab-case nouns (`/care-requests`,
@@ -185,9 +258,9 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   | PATCH | 200 |
   | DELETE, PUT position | 204 |
 
-  Errors: 401 missing or invalid token, 403 wrong role, 404 not found, 409 conflict
-  (double booking, retention lock, signed record), 422 validation, 501 not implemented,
-  503 database down (`/health`).
+  Errors: 401 missing, invalid, expired or logged-out token, 403 wrong role, 404 not found,
+  409 conflict (double booking, retention lock, signed record), 422 validation, 429 too many
+  failed logins, 501 not implemented, 503 database down (`/health`).
 * **One error format**, RFC 9457 Problem Details (`application/problem+json`):
 
   ```json
@@ -205,8 +278,9 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   Resources carry a `geometry` (or `point`) member. Map layers (`/patrol-car-positions`,
   `/traffic-impacts`) return a `FeatureCollection`.
 * **Pagination:** `?limit=50&offset=0` returns `{items, total, limit, offset}`.
-* **Auth:** `Authorization: Bearer <JWT>`. Each operation lists its roles (`x-roles`) and the
-  requirement IDs it serves (`x-requirements`) in the OpenAPI spec. Public endpoints:
+* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`, valid until
+  `expires_at` (`JWT_EXPIRE_MINUTES`) or logout. Each operation lists its roles (`x-roles`)
+  and the requirement IDs it serves (`x-requirements`) in the OpenAPI spec. Public endpoints:
   `/health`, `POST /auth/login`, `GET /privacy-notices[/{version}]`.
 * `day_of_week` is 0 = Sunday ... 6 = Saturday, matching PostgreSQL `EXTRACT(DOW)`.
 * **Docstring convention:** each endpoint's first docstring line ends with the requirement
@@ -288,9 +362,9 @@ Paths are relative to `/api`, except `/health`.
 | ID | Why | Where it lives instead |
 | --- | --- | --- |
 | GFR-001, GFR-002, GFR-003 | Creating graph nodes and relationships and keeping their keys unique is the sync worker's job, not an HTTP call. | `workers/outbox_sync.py` (+ `repositories/graph/projection_repository.py`) and the constraints in `design/graph_schema.cypher`. Observable through `GET /graph/neighborhoods`, `GET /graph/sync-status` and Neo4j Browser. |
-| SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (stub). |
+| SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (Compose service `seed`). |
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
-| SY-003 | TLS is infrastructure. The dev stack uses plain HTTP, `sslmode=prefer` and unencrypted Bolt. | Add a TLS reverse proxy, `ssl=on` in PostgreSQL, and Bolt TLS in Neo4j; set `POSTGRES_SSLMODE=verify-full`. |
+| SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, PostgreSQL `ssl=on`, Neo4j TLS settings, uvicorn `--ssl-*`), `db/postgres/pg_hba.conf`, `scripts/dev_certs.py`. Production needs certificates from a real CA. |
 | DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 
@@ -306,6 +380,7 @@ Their effect on each requirement is summarised in the "Design status" section of
 ## Notes
 
 * **Synthetic data only.** Never load real patients, real national IDs, or images or videos
-  of real people. Evidence files and backups live in Docker volumes and are git-ignored.
+  of real people. Evidence files and backups live in Docker volumes and are git-ignored. The
+  only media in the repository are the generated test patterns in `backend/scripts/sample_media`.
 * **Backups:** the backup job will need a PostgreSQL 16 `pg_dump` (Debian's default client
   is 15). Add the PGDG apt repository to the image, or run the job from the database image.

@@ -235,6 +235,13 @@ ent('auth_log','system',[('auth_log_id','BIGSERIAL','PK'),('username','TEXT NOT 
   ('user_id','INT REFERENCES app_user','FK'),
   ('event',"TEXT NOT NULL CHECK (event IN ('login','logout','login_failed'))",''),
   ('ip_address','INET',''),('at','TIMESTAMPTZ NOT NULL DEFAULT now()','')], audit=True)
+# SY-002: one row per issued bearer token (its JWT `jti`). A token is accepted only while its session
+# is not revoked or expired and the user is active, so logout, deactivation and password resets
+# end it before the JWT itself expires.
+ent('auth_session','system',[('session_id','TEXT','PK'),('user_id','INT NOT NULL REFERENCES app_user','FK'),
+  ('issued_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('expires_at','TIMESTAMPTZ NOT NULL',''),
+  ('ip_address','INET',''),('revoked_at','TIMESTAMPTZ','')],
+  extra=['CHECK (expires_at > issued_at)'])
 ent('backup_log','system',[('backup_id','SERIAL','PK'),('started_at','TIMESTAMPTZ NOT NULL',''),('finished_at','TIMESTAMPTZ',''),
   ('target_uri','TEXT NOT NULL',''),('size_bytes','BIGINT',''),('checksum','TEXT',''),
   ('status',"TEXT NOT NULL CHECK (status IN ('running','ok','failed'))",'')], audit=True)
@@ -251,7 +258,7 @@ RELS = [
  ('specialty','doctor','has','0..*'),('location','patrol_car','depot','0..*'),
  ('patient','patient_location','has','1..*'),('location','patient_location','','0..*'),
  ('doctor','app_user','login','0..1'),('crew_member','app_user','login','0..1'),('patient','app_user','login','0..1'),
- ('app_user','auth_log','','0..*'),
+ ('app_user','auth_log','','0..*'),('app_user','auth_session','','0..*'),
  ('doctor','doctor_availability','weekly pattern','0..*'),('doctor','doctor_slot','has','0..*'),
  ('doctor','resource_unavailability','','0..*'),('patrol_car','resource_unavailability','','0..*'),
  ('crew_member','resource_unavailability','','0..*'),
@@ -332,7 +339,7 @@ GRELS = [
 ]
 
 # =============================================================== generators
-order = ['specialty','area','location','clinic','patient','doctor','crew_member','equipment','patrol_car','app_user','auth_log',
+order = ['specialty','area','location','clinic','patient','doctor','crew_member','equipment','patrol_car','app_user','auth_log','auth_session',
  'patient_location','doctor_availability','doctor_slot','resource_unavailability','patrol_schedule','car_crew_assignment',
  'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','plan_change_log',
  'route','route_stop','traffic_event','tdx_section_map','live_edge_speed',
@@ -387,6 +394,8 @@ ddl += [
  'CREATE INDEX ON access_log (accessed_at);',
  'CREATE INDEX ON consent (patient_id, consent_type);',
  'CREATE INDEX ON graph_sync_outbox (status, event_id);',
+ 'CREATE INDEX ON auth_log (username, at);',
+ 'CREATE INDEX ON auth_session (user_id) WHERE revoked_at IS NULL;',
  'CREATE UNIQUE INDEX one_active_route_per_car_day ON route (patrol_car_id, route_date) WHERE is_active;',
  '']
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ADB Mobile Healthcare API",
-    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Status:** `/health` and the remote diagnosis endpoints (RD-001 ... RD-009) are implemented;\n  every other endpoint returns `501 Not Implemented`.\n",
+    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).\n* **Status:** implemented: `/health` (SY-004), login, logout and accounts (SY-002), the plan change\n  log (SY-001) and the remote diagnosis endpoints (RD-001 ... RD-009). Every other endpoint\n  returns `501 Not Implemented`.\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -47,7 +47,7 @@
           "Auth"
         ],
         "summary": "Exchange username and password for a bearer token",
-        "description": "Verifies the Argon2 hash in `app_user`, rejects inactive users, and writes an\n`auth_log` row for both successful and failed attempts.\n\n**Requirements:** SY-002\n\n**Access:** public",
+        "description": "Verifies the Argon2 hash in `app_user` and refuses deactivated accounts. Every attempt is\nwritten to `auth_log`. After repeated failures for one username, attempts are refused with\n429 for a while (`LOGIN_MAX_FAILURES` within `LOGIN_LOCKOUT_MINUTES`). The token is valid until\n`expires_at` or logout, whichever comes first.\n\n**Requirements:** SY-002\n\n**Access:** public",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -80,8 +80,8 @@
               }
             }
           },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -90,8 +90,8 @@
               }
             }
           },
-          "401": {
-            "description": "Missing, invalid or expired bearer token.",
+          "429": {
+            "description": "Too many failed attempts; retry after the number of seconds in `Retry-After`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -111,7 +111,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "End the session and log the logout",
+        "summary": "End the session: the token stops working immediately, and the logout is logged",
         "description": "**Requirements:** SY-002\n\n**Roles:** any authenticated user",
         "operationId": "logout",
         "responses": {
@@ -120,16 +120,6 @@
           },
           "422": {
             "description": "Request validation failed; see `errors`.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -181,16 +171,6 @@
           },
           "422": {
             "description": "Request validation failed; see `errors`.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11507,8 +11487,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "History of real-time plan changes: trigger, old/new plan, approver, time",
-        "description": "**Requirements:** SY-001\n\n**Roles:** admin",
+        "summary": "History of real-time plan changes, newest first: trigger, old/new plan, approver, time",
+        "description": "`approved_by` null = applied automatically by the system. The log is append-only.\n\n**Requirements:** SY-001\n\n**Roles:** admin",
         "operationId": "list_plan_changes",
         "security": [
           {
@@ -15193,7 +15173,7 @@
           "Admin"
         ],
         "summary": "Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "409 `username_taken`, or `account_exists` when the doctor/crew member/patient already has an account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "create_user",
         "security": [
           {
@@ -15389,7 +15369,7 @@
           "Admin"
         ],
         "summary": "Reset a password or (de)activate an account",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "A password reset or a deactivation ends the user's open sessions at once.\n409 `cannot_deactivate_self` when administrators try to deactivate their own account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "update_user",
         "security": [
           {
@@ -15478,6 +15458,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -15493,7 +15483,7 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Login, logout and failed-login events",
+        "summary": "Login, logout and failed-login events, newest first",
         "description": "**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "list_auth_logs",
         "security": [
@@ -25518,7 +25508,7 @@
     },
     {
       "name": "Auth",
-      "description": "Login, logout, current user (SY-002)."
+      "description": "Login, logout, current user (SY-002). Log in, then paste `access_token` into Authorize."
     },
     {
       "name": "Patients",

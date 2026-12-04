@@ -145,6 +145,7 @@ _DESCRIPTIONS: dict[int, str] = {
     409: "Conflict with the current state (double booking, retention lock, signed record, ...).",
     413: "The uploaded file is larger than the allowed size.",
     422: "Request validation failed; see `errors`.",
+    429: "Too many failed attempts; retry after the number of seconds in `Retry-After`.",
     500: "Unexpected server error.",
     501: "Defined in the API contract but not implemented yet.",
     503: "A database is unavailable.",

@@ -32,19 +32,29 @@ class Settings(BaseSettings):
     postgres_db: str = "healthcare"
     postgres_user: str = "healthcare"
     postgres_password: SecretStr
-    # SY-003: switch to "require" / "verify-full" once the server has a certificate.
-    postgres_sslmode: str = "prefer"
+    # SY-003: Docker Compose sets "verify-full" with TLS_CA_FILE; PostgreSQL there rejects
+    # unencrypted TCP connections (db/postgres/pg_hba.conf).
+    postgres_sslmode: Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] = "prefer"
 
     # --- Neo4j (read-only projection; written only by the outbox sync worker)
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr
     neo4j_database: str = "neo4j"
+    # SY-003: Bolt over TLS (Docker Compose: true; the Neo4j server there refuses plain Bolt).
+    neo4j_encrypted: bool = False
+
+    # --- TLS (SY-003): the certificate authority that signed the database and API certificates
+    # (created by scripts/dev_certs.py). Unset = the system's trusted authorities.
+    tls_ca_file: Path | None = None
 
     # --- auth (SY-002)
     jwt_secret: SecretStr = Field(min_length=32)
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = Field(default=60, ge=1)
+    # Failed logins for one username within the window before further attempts are refused (429).
+    login_max_failures: int = Field(default=5, ge=1)
+    login_lockout_minutes: int = Field(default=15, ge=1)
 
     # --- evidence file store and backups (RD-003, DM-009, DM-011)
     evidence_dir: Path = Path("/data/evidence")
@@ -85,7 +95,8 @@ class Settings(BaseSettings):
             host=self.postgres_host,
             port=self.postgres_port,
             database=self.postgres_db,
-            query={"sslmode": self.postgres_sslmode},
+            query={"sslmode": self.postgres_sslmode}
+            | ({"sslrootcert": str(self.tls_ca_file)} if self.tls_ca_file else {}),
         )
 
 

@@ -1,7 +1,8 @@
 """Real-time adjustment (RT-001 ... RT-013) and the plan change log (SY-001).
 
 Every plan change (new route version, reassignment, dispatch insertion) is applied and
-logged in `plan_change_log` in the same transaction.
+logged in `plan_change_log` in the same transaction, with
+`app.services.plan_change_service.PlanChangeLog.record` (SY-001).
 """
 
 from sqlalchemy.orm import Session

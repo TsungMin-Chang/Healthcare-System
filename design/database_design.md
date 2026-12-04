@@ -8,11 +8,11 @@ This design implements [`docs/functional_requirements_v2.md`](../docs/functional
 
 | File | What it is |
 | --- | --- |
-| `schema_tables.sql` | PostgreSQL DDL: 43 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
+| `schema_tables.sql` | PostgreSQL DDL: 44 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
 | `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (15 uniqueness constraints, 2 indexes). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
-The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-02).
+The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-04).
 
 ## 1. Which database holds what
 
@@ -105,6 +105,8 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | API reads of Neo4j | Run in READ-mode sessions (`core/graph.read_session`), so Neo4j rejects a write from the API side. |
 | Clinical reads and the access log | The API's role (`db/init/30_app_role.sql`) cannot SELECT clinical content; it calls the logged functions `read_diagnoses`, `read_evidence_files`, `open_evidence_file`, `read_status_changes`. Request context comes from `core/database.set_audit_context`; row rules from `services/clinical_access.py`. |
 | Sync status and reconciliation | `GET /api/graph/sync-status`, `GET /api/graph/sync-events`, `POST /api/graph/sync-events/{id}/retries`, `POST /api/graph/reconciliations`. |
+| Login sessions (SY-002) | `core/security.get_current_principal` accepts a token only while its `auth_session` row is open and the user is active; `services/auth_service.py` writes `auth_session` and `auth_log`. |
+| Plan change log (SY-001) | `services/plan_change_service.PlanChangeLog.record`, called in the transaction that changes the plan. |
 
 ## 4. Main changes
 
@@ -116,7 +118,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | Real-time | `notification`, `plan_change_log`, `tdx_section_map`, `live_edge_speed` |
 | Clinical | `diagnosis_medication` |
 | Compliance | `processing_purpose`, `privacy_notice`, `notice_ack`, `retention_rule`, `destruction_request`, `destruction_log` |
-| System | `auth_log`, `backup_log`, `graph_sync_outbox` |
+| System | `auth_log`, `auth_session` (added 2026-12-04, SY-002), `backup_log`, `graph_sync_outbox` |
 
 **Fixes:**
 - **Duplicate `updated_at`:** removed. `diagnosis_update` now uses `changed_at`, and append-only logs get no `updated_at`.
@@ -155,7 +157,8 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 ### Schema gaps (found 2026-11-27 when loading the schema)
 
 Items 1–6 were reproduced against the running database, in a transaction that was rolled back.
-Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagnosis.py`.
+Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagnosis.py` and
+`backend/tests/test_system.py`.
 
 1. **Fixed 2026-12-02: diagnoses couldn't be inserted.** `retention_rule` started empty, so the `diagnosis_retention` trigger set `retention_until = NULL` and the CHECK `is_human_trial OR retention_until IS NOT NULL` failed. `db/init/20_reference_data.sql` now seeds the default rules (Medical Care Act Art. 70: 7 years, or age 18 + 7) for `diagnosis`, `image` and `video`. Tested on a fresh volume: an adult's diagnosis gets +7 years, a minor's gets birth + 25 years, a human-trial record gets NULL, the date is recomputed when `diagnosed_at` changes, and an early delete is blocked. (DM-001)
 2. **Fixed 2026-12-02: evidence retention was never set.** The `evidence_retention` trigger now sets `evidence_file.retention_until` from the `image`/`video` rule, counted from `stored_at`, with the patient taken from the diagnosis or the appointment. Evidence of a human-trial diagnosis has no end date. (DM-001, DM-012)
@@ -166,7 +169,7 @@ Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagno
 7. **Partly fixed: database objects named in the requirements.** Added 2026-12-02: `has_consent(patient, appointment, type)` (DM-007), the logged read functions (RD-001), the `diagnosis_update` status trigger (RD-005). Still missing: `cars_covering(location_id, ts)` (SD-002) and the views for DM-002, DM-005 and ADM-001.
 8. **Fixed 2026-12-02: `consent` couldn't store the signature or checkbox acknowledgement.** New column `consent.proof`. (RD-006)
 9. **`patrol_schedule` has no effective date range,** although SD-001 says "effective time intervals". Nothing stops one car being scheduled in two areas at overlapping times.
-10. **Logout can't revoke a JWT before it expires:** there is no token denylist table. (SY-002)
+10. **Fixed 2026-12-04: logout couldn't revoke a JWT before it expired.** New table `auth_session`, one row per issued token (the JWT `jti`). A token is accepted only while its session is not revoked or expired and the user is active, so logout, a password reset or a deactivation ends it at once. Indexes `auth_log (username, at)` (login lockout) and `auth_session (user_id) WHERE revoked_at IS NULL`. (SY-002)
 11. **The road network isn't loaded.** `ways` / `ways_vertices_pgr` come from `osm2pgrouting`, which isn't part of the Docker setup yet. SD-003, SD-005 and RT-001 need an OSM import step, and `tdx_section_map.way_gid` / `live_edge_speed.way_gid` have no FK to it.
 12. **Required coverage is the same every day:** `area.required_from` / `required_to` has no weekday. (SD-006)
 
@@ -176,6 +179,11 @@ These come from `docker-compose.yml` and `.env`:
 
 - **Schema loading.** `schema_tables.sql`, `db/init/20_reference_data.sql` (retention rules, processing purposes) and `db/init/30_app_role.sql` (the API's role and grants) are mounted into the PostgreSQL image's init directory and run in that order, only when the data volume is empty. The two `db/init` files are idempotent, so they can also be applied to an existing database (commands in their headers). `graph_schema.cypher` is applied by the one-shot `neo4j-init` service on every start; it uses `IF NOT EXISTS` throughout.
 - **Time zone (SY-004).** PostgreSQL `timezone` and Neo4j `db.temporal.timezone` are both set from `APP_TIMEZONE` (default `Asia/Taipei`). Columns are TIMESTAMPTZ, so stored instants don't depend on it.
-- **Database accounts (RD-009).** The API uses `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD`; the outbox worker, the scheduler and schema changes use the owner `POSTGRES_USER`.
+- **Database accounts (RD-009).** The API uses `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD`; the outbox worker, the scheduler, the seed (`seed` service) and schema changes use the owner `POSTGRES_USER`.
+- **TLS (SY-003).**
+  - The one-shot `certs` service (`backend/scripts/dev_certs.py`) puts a development CA and server certificates in the `certs` volume. It discards the CA's key after signing.
+  - PostgreSQL runs with `ssl=on` (TLS 1.2 or newer). `db/postgres/pg_hba.conf` allows TCP connections only over TLS with `scram-sha-256`; the Unix socket inside the container stays `trust` for the init scripts.
+  - Neo4j requires TLS on Bolt (`server.bolt.tls_level=REQUIRED`) and serves its browser over HTTPS on 7473, with plain HTTP off.
+  - Clients verify the server certificates (`POSTGRES_SSLMODE=verify-full`, `NEO4J_ENCRYPTED=true`, `TLS_CA_FILE`). The exceptions are `neo4j-init` (cypher-shell, `bolt+ssc`) and pgAdmin (`sslmode=require`), which encrypt but cannot be given the CA.
 - **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`). Evidence files are encrypted with AES-256-GCM using `EVIDENCE_ENCRYPTION_KEY` (64 hex characters); `evidence_file.encryption_key_id` records which key (`EVIDENCE_KEY_ID`, default `k1`).
 - **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` and `neo4j:5.26.32-community`.

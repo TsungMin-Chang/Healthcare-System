@@ -8,10 +8,13 @@ availability) can be deleted.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, allow
+from app.core.database import get_db_session
 from app.core.errors import NotImplementedYet, problem_responses
+from app.core.security import Principal, get_current_principal
 from app.schemas.admin import (
     AuthLogFilter,
     AuthLogRead,
@@ -50,11 +53,20 @@ from app.schemas.admin import (
     UserUpdate,
 )
 from app.schemas.common import Page, PageQuery, PathId
+from app.services.admin_service import AdminService
 
 router = APIRouter(tags=["Admin"], responses=PROTECTED_RESPONSES)
 CREATED = status.HTTP_201_CREATED
 NO_CONTENT = status.HTTP_204_NO_CONTENT
 DUPLICATE = problem_responses(409)
+
+
+def get_admin_service(session: Annotated[Session, Depends(get_db_session)]) -> AdminService:
+    return AdminService(session)
+
+
+Service = Annotated[AdminService, Depends(get_admin_service)]
+CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 
 
 # ---------------------------------------------------------------- specialties
@@ -271,30 +283,37 @@ def update_equipment(equipment_id: PathId, body: EquipmentUpdate) -> EquipmentRe
 
 # ---------------------------------------------------------------- user accounts and login log
 @router.get("/users", dependencies=[allow(A)])
-def list_users(filters: Annotated[UserFilter, Query()]) -> Page[UserRead]:
+def list_users(filters: Annotated[UserFilter, Query()], service: Service) -> Page[UserRead]:
     """List user accounts by role and status. (SY-002)"""
-    raise NotImplementedYet()
+    return service.list_users(filters)
 
 
 @router.post("/users", status_code=CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def create_user(body: UserCreate) -> UserRead:
-    """Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed. (SY-002)"""
-    raise NotImplementedYet()
+def create_user(body: UserCreate, service: Service) -> UserRead:
+    """Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed. (SY-002)
+
+    409 `username_taken`, or `account_exists` when the doctor/crew member/patient already has an account.
+    """
+    return service.create_user(body)
 
 
 @router.get("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def get_user(user_id: PathId) -> UserRead:
+def get_user(user_id: PathId, service: Service) -> UserRead:
     """Get one account. (SY-002)"""
-    raise NotImplementedYet()
+    return service.get_user(user_id)
 
 
-@router.patch("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def update_user(user_id: PathId, body: UserUpdate) -> UserRead:
-    """Reset a password or (de)activate an account. (SY-002)"""
-    raise NotImplementedYet()
+@router.patch("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
+def update_user(user_id: PathId, body: UserUpdate, service: Service, principal: CurrentPrincipal) -> UserRead:
+    """Reset a password or (de)activate an account. (SY-002)
+
+    A password reset or a deactivation ends the user's open sessions at once.
+    409 `cannot_deactivate_self` when administrators try to deactivate their own account.
+    """
+    return service.update_user(user_id, body, principal)
 
 
 @router.get("/auth-logs", dependencies=[allow(A)])
-def list_auth_logs(filters: Annotated[AuthLogFilter, Query()]) -> Page[AuthLogRead]:
-    """Login, logout and failed-login events. (SY-002)"""
-    raise NotImplementedYet()
+def list_auth_logs(filters: Annotated[AuthLogFilter, Query()], service: Service) -> Page[AuthLogRead]:
+    """Login, logout and failed-login events, newest first. (SY-002)"""
+    return service.list_auth_logs(filters)
