@@ -7,7 +7,7 @@ import type {
   AppointmentCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
-  RouteRead, RouteSummary,
+  RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -92,8 +92,40 @@ export const getNeighborhood = (entity_type: GraphEntityType, entity_id: number,
   });
 
 // ---------- Remote diagnosis (RD) ----------
-export const getDiagnosisTimeline = (patient_id: number) =>
-  call<DiagnosisTimeline>(`/patients/${patient_id}/diagnoses`, { mock: () => mock.getDiagnosisTimeline(patient_id) });
+// Every read of this endpoint is written to access_log by the backend (RD-009).
+export const getDiagnosisTimeline = (patient_id: number, filters: { modality?: Modality; status?: DiagnosisStatus } = {}) =>
+  call<DiagnosisTimeline>(`/patients/${patient_id}/diagnoses`, {
+    query: filters,
+    mock: () => mock.getDiagnosisTimeline(patient_id, filters),
+  });
+export const listStatusChanges = (diagnosis_id: number) =>
+  call<StatusChangeRead[]>(`/diagnoses/${diagnosis_id}/status-changes`, { mock: () => mock.listStatusChanges(diagnosis_id) });
+export const changeDiagnosisStatus = (diagnosis_id: number, new_status: DiagnosisStatus, notes?: string) =>
+  call<StatusChangeRead>(`/diagnoses/${diagnosis_id}/status-changes`, {
+    method: "POST",
+    body: { new_status, notes: notes || null },
+    mock: () => mock.changeDiagnosisStatus(diagnosis_id, new_status, notes),
+  });
+export const signDiagnosis = (diagnosis_id: number) =>
+  call<SignatureRead>(`/diagnoses/${diagnosis_id}/signatures`, {
+    method: "POST",
+    // Demo signature: a real system signs the record hash with the doctor's key.
+    body: { signature_type: "doctor", signature: `demo-signature-${Date.now()}` },
+    mock: () => mock.signDiagnosis(diagnosis_id),
+  });
+export const listAccessLogs = (q: { diagnosis_id?: number; evidence_id?: number }) =>
+  call<Page<AccessLogRead>>("/access-logs", { query: q, mock: () => mock.listAccessLogs(q) });
+export const checkIntegrity = (evidence_id: number) =>
+  call<IntegrityCheckRead>(`/evidence-files/${evidence_id}/integrity-checks`, { method: "POST", mock: () => mock.checkIntegrity(evidence_id) });
+
+/** Download an evidence file (the backend logs the access). Returns null in mock mode. */
+export async function openEvidence(evidence_id: number): Promise<Blob | null> {
+  if (USE_MOCK) return null;
+  const token = TOKENS[currentRole()];
+  const res = await fetch(`/api/evidence-files/${evidence_id}/content`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, undefined, `Could not open file (HTTP ${res.status}).`);
+  return res.blob();
+}
 export const createDiagnosis = (body: DiagnosisCreate) =>
   call<DiagnosisRead>("/diagnoses", { method: "POST", body, mock: () => mock.createDiagnosis(body) });
 

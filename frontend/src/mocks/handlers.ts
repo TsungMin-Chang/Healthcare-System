@@ -4,7 +4,7 @@ import { ApiError } from "@/lib/api";
 import type {
   AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
-  ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
+  ExpiringRecord, GraphEntityType, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
 import { DEMO_DATE, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
 
@@ -172,11 +172,32 @@ function entry(p: Partial<DiagnosisTimelineEntry> & Pick<DiagnosisTimelineEntry,
   };
 }
 
-export function getDiagnosisTimeline(patient_id: number): DiagnosisTimeline {
+// In-memory changes so signing / status changes survive until the page reloads.
+const signed = new Set<number>();
+const statusOverride = new Map<number, DiagnosisStatus>();
+
+export function getDiagnosisTimeline(patient_id: number, f: { modality?: Modality; status?: DiagnosisStatus } = {}): DiagnosisTimeline {
+  const all = baseTimeline(patient_id).map((d) => ({
+    ...d,
+    status: statusOverride.get(d.diagnosis_id) ?? d.status,
+    ...(signed.has(d.diagnosis_id) ? { is_signed: true, signature_type: "doctor" as const, signed_at: now() } : {}),
+  }));
   return {
     patient_id,
-    diagnoses: [
-      entry({ diagnosis_id: 4, diagnosed_at: "2026-12-03T15:20:00+08:00", disease_name: "Cough", icd10_code: "R05", symptoms: "Dry cough for 5 days, no fever", treatment: "Rest, fluids; follow-up home visit", appointment_id: 98, is_signed: false, signature_type: null, signed_at: null }),
+    diagnoses: all.filter((d) => (!f.modality || d.modality === f.modality) && (!f.status || d.status === f.status)),
+  };
+}
+
+function baseTimeline(patient_id: number): DiagnosisTimelineEntry[] {
+  return [
+      entry({ diagnosis_id: 4, diagnosed_at: "2026-12-03T15:20:00+08:00", disease_name: "Cough", icd10_code: "R05", symptoms: "Dry cough for 5 days, no fever", treatment: "Rest, fluids; follow-up home visit", appointment_id: 98, is_signed: false, signature_type: null, signed_at: null,
+        evidence_files: [{
+          evidence_id: 32, diagnosis_id: 4, appointment_id: 98, uploaded_by: 21, file_type: "image", mime_type: "image/jpeg",
+          size_bytes: 2_300_000, sha256: "1a7d93e0c4b5f6a8d2e3c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0",
+          captured_at: "2026-12-03T08:40:00+08:00", stored_at: "2026-12-03T08:41:00+08:00",
+          integrity_status: "ok", last_verified_at: "2026-12-04T03:00:00+08:00", retention_until: "2033-12-03", deleted: false,
+          viewers: [{ user: user(11, "dr.wang", "doctor"), action: "view", accessed_at: "2026-12-03T15:05:00+08:00" }],
+        }] }),
       entry({
         diagnosis_id: 3, diagnosed_at: "2026-11-20T10:05:00+08:00", disease_name: "Acute upper respiratory infection", icd10_code: "J06.9",
         symptoms: "Sore throat, mild fever 37.8°C", treatment: "Symptomatic treatment",
@@ -203,9 +224,41 @@ export function getDiagnosisTimeline(patient_id: number): DiagnosisTimeline {
         diagnosis_id: 1, diagnosed_at: "2019-12-20T16:00:00+08:00", disease_name: "Low back pain", icd10_code: "M54.5",
         doctor: doctorBrief(3), status: "past", treatment: "Physiotherapy referral",
       }),
-    ],
-  };
+  ].map((d) => ({ ...d, patient_id }));
 }
+
+export const listStatusChanges = (diagnosis_id: number): StatusChangeRead[] =>
+  diagnosis_id === 3
+    ? [{ update_id: 1, diagnosis_id: 3, updated_by: 11, changed_at: "2026-11-27T09:10:00+08:00", previous_status: "current", new_status: "past", notes: "Recovered at follow-up call" }]
+    : [];
+
+export function changeDiagnosisStatus(diagnosis_id: number, new_status: DiagnosisStatus, notes?: string): StatusChangeRead {
+  const before = statusOverride.get(diagnosis_id) ?? (diagnosis_id === 1 || diagnosis_id === 3 ? "past" : "current");
+  statusOverride.set(diagnosis_id, new_status);
+  return { update_id: Date.now(), diagnosis_id, updated_by: 11, changed_at: now(), previous_status: before, new_status, notes: notes ?? null };
+}
+
+export function signDiagnosis(diagnosis_id: number): SignatureRead {
+  signed.add(diagnosis_id);
+  return { diagnosis_id, record_hash: "4be1c0ffee", signature_type: "doctor", signed_at: now() };
+}
+
+export function listAccessLogs(q: { diagnosis_id?: number; evidence_id?: number }): Page<AccessLogRead> {
+  const row = (log_id: number, u: ReturnType<typeof user> | null, action: AccessLogRead["action"], outcome: AccessLogRead["outcome"], accessed_at: string): AccessLogRead => ({
+    log_id, user: u, diagnosis_id: q.diagnosis_id ?? null, evidence_id: q.evidence_id ?? null, action, outcome, purpose_code: "clinical_care", accessed_at, ip_address: "10.0.0." + log_id,
+  });
+  return page([
+    row(5, user(11, "dr.wang", "doctor"), "view", "allowed", now()),
+    row(4, user(1, "dispatcher.chen", "admin"), "view", "denied", "2026-12-02T11:03:00+08:00"),
+    row(3, user(21, "lin.meihua", "patient"), "view", "allowed", "2026-11-26T19:38:00+08:00"),
+    row(2, user(12, "dr.hsu", "doctor"), "view", "allowed", "2026-11-25T14:10:00+08:00"),
+    row(1, user(11, "dr.wang", "doctor"), "edit", "allowed", "2026-11-20T10:20:00+08:00"),
+  ]);
+}
+
+export const checkIntegrity = (evidence_id: number): IntegrityCheckRead => ({
+  evidence_id, expected_sha256: "9f2c4a1b…d6e5", actual_sha256: "9f2c4a1b…d6e5", integrity_status: "ok", verified_at: now(),
+});
 
 export function createDiagnosis(body: DiagnosisCreate): DiagnosisRead {
   if (!body.identity_check_method) throw new ApiError(422, "validation_error", "Identity check method is required (RD-004).");
