@@ -3,7 +3,7 @@ purposes, privacy notices, backups and integrity checks."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
 from app.core.errors import NotImplementedYet, problem_responses
@@ -32,6 +32,19 @@ from app.schemas.records import (
     UnsignedDiagnosisQuery,
 )
 
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.database import get_db_session
+from app.services.records_service import RecordsService
+
+def get_records_service(
+        session: Annotated[Session, Depends(get_db_session)],
+        settings: Annotated[Settings, Depends(get_settings)],
+) -> RecordsService:
+    """Build one RecordsService per request with its own database session."""
+    return RecordsService(session, settings)
+
 router = APIRouter(tags=["Records management"], responses=PROTECTED_RESPONSES)
 public = APIRouter(tags=["Records management"], responses=problem_responses(422, 501))
 
@@ -44,18 +57,22 @@ def list_expiring_records(query: Annotated[ExpiringRecordQuery, Query()]) -> lis
 
 
 @router.get("/retention-rules", dependencies=[allow(R, A)])
-def list_retention_rules() -> list[RetentionRuleRead]:
+def list_retention_rules(
+    service: Annotated[RecordsService, Depends(get_records_service)]
+) -> list[RetentionRuleRead]:
     """Retention rules per record kind (diagnosis, image, video) with their legal basis. (DM-012, DM-001)"""
-    raise NotImplementedYet()
+    return service.list_retention_rules()
 
 
 @router.post("/retention-rules", status_code=status.HTTP_201_CREATED, dependencies=[allow(R)], responses=problem_responses(409))
-def create_retention_rule(body: RetentionRuleCreate) -> RetentionRuleRead:
+def create_retention_rule(
+    body: RetentionRuleCreate,
+    service: Annotated[RecordsService, Depends(get_records_service)]
+) -> RetentionRuleRead:
     """Add a retention rule effective from a date, e.g. when MOHW finalizes the video rule. (DM-012)
-
-    Rules are versioned by `effective_from`, never edited, so past decisions stay explainable.
+    Rules are versioned by 'effective_from', never edited, so past decisions stay explainable.
     """
-    raise NotImplementedYet()
+    return service.create_retention_rule(body)
 
 
 # ---------------------------------------------------------------- destruction
