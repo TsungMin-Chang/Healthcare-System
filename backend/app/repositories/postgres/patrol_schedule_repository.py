@@ -6,7 +6,7 @@ Weekday is PostgreSQL DOW (0 = Sunday); times are local (application time zone).
 """
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 
 from sqlalchemy import Row, text
@@ -67,8 +67,36 @@ class PatrolScheduleRepository(PostgresRepository):
         )
         return result.rowcount > 0
 
-    def cars_covering(self, location_id: int, at: datetime) -> list[Row]:
-        raise NotImplementedError  # SD-002 (step B2)
+    def cars_covering(self, area_ids: list[int], day_of_week: int, local_time: time, at: datetime) -> list[Row]:
+        """Cars scheduled in these areas at this weekday and local time (SD-002).
+
+        `unavailable` is true when the car has a `resource_unavailability` window around `at`
+        (RT-009); the service leaves those cars out and names them in the message.
+        """
+        if not area_ids:
+            return []
+        return list(
+            self.session.execute(
+                text(
+                    "SELECT s.patrol_schedule_id, s.area_id, s.coverage_type, s.start_time, s.end_time, "
+                    "       c.patrol_car_id, c.plate_number, c.status, "
+                    "       EXISTS (SELECT 1 FROM resource_unavailability u "
+                    "                WHERE u.patrol_car_id = c.patrol_car_id "
+                    "                  AND u.starts_at <= :at AND u.ends_at > :at) AS unavailable "
+                    "  FROM patrol_schedule s JOIN patrol_car c ON c.patrol_car_id = s.patrol_car_id "
+                    " WHERE s.area_id = ANY(CAST(:area_ids AS int[])) AND s.day_of_week = :dow "
+                    "   AND s.start_time <= :t AND s.end_time > :t "
+                    " ORDER BY s.area_id, c.patrol_car_id"
+                ),
+                {"area_ids": area_ids, "dow": day_of_week, "t": local_time, "at": at},
+            ).all()
+        )
 
     def list_for_day(self, day_of_week: int) -> list[Row]:
-        raise NotImplementedError  # SD-006 (step B4)
+        """Every car -> area assignment on that weekday (SD-006)."""
+        return list(
+            self.session.execute(
+                text(f"SELECT {SCHEDULE_COLUMNS} FROM patrol_schedule WHERE day_of_week = :dow ORDER BY area_id, start_time"),
+                {"dow": day_of_week},
+            ).all()
+        )

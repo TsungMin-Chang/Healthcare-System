@@ -22,8 +22,17 @@ class AuthEvent(StrEnum):  # auth_log.event
 
 
 class Modality(StrEnum):  # appointment / care_request / diagnosis .modality
-    offline = "Offline"  # home visit by a patrol car
+    """One list for both schema versions; the database CHECK accepts only its own values.
+
+    v2: Offline (home visit by a patrol car), Remote.
+    v3: Hospital, HomeVisit (the doctor rides in the patrol car), Remote; diagnoses also Emergency.
+    """
+
+    offline = "Offline"
+    hospital = "Hospital"
+    home_visit = "HomeVisit"
     remote = "Remote"
+    emergency = "Emergency"
 
 
 class AreaType(StrEnum):
@@ -113,6 +122,8 @@ class NotificationKind(StrEnum):
     doctor_unavailable = "doctor_unavailable"
     dispatch = "dispatch"
     reassignment = "reassignment"
+    pickup = "pickup"  # v3
+    urgent_assignment = "urgent_assignment"  # v3
     other = "other"
 
 
@@ -125,6 +136,7 @@ class NotificationResponse(StrEnum):
 class PlanTrigger(StrEnum):  # plan_change_log.trigger_type
     traffic = "traffic"
     alert = "alert"
+    urgent_case = "urgent_case"  # v3
     doctor_unavailable = "doctor_unavailable"
     car_unavailable = "car_unavailable"
     manual = "manual"
@@ -250,3 +262,30 @@ class GraphEntityType(StrEnum):  # GFR-012 starting points
     patient = "patient"
     appointment = "appointment"
     patrol_car = "patrol_car"
+
+
+# ---------------------------------------------------------------- v3 only: trips and urgent doctors
+class AlertType(StrEnum):  # emergency_alert.alert_type
+    to_er = "to_er"
+    urgent_doctor = "urgent_doctor"
+
+
+class TripKind(StrEnum):  # trip.kind
+    appointment_pickup = "appointment_pickup"
+    emergency_to_er = "emergency_to_er"
+
+
+class TripStatus(StrEnum):  # trip.status
+    requested = "requested"
+    scheduled = "scheduled"
+    en_route = "en_route"
+    picked_up = "picked_up"
+    arrived = "arrived"
+    cancelled = "cancelled"
+    no_show = "no_show"
+
+
+class MobilityNeed(StrEnum):  # trip.mobility_need
+    none = "none"
+    wheelchair = "wheelchair"
+    stretcher = "stretcher"

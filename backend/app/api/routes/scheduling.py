@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
+from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.errors import NotImplementedYet
 from app.schemas.common import Page, PathId
 from app.schemas.scheduling import (
@@ -25,36 +26,39 @@ from app.schemas.scheduling import (
     SlotFilter,
     SlotRead,
 )
+from app.services.booking_service import BookingService
 
 router = APIRouter(tags=["Graph & scheduling"], responses=PROTECTED_RESPONSES)
 
 
 # ---------------------------------------------------------------- care requests
 @router.post("/care-requests", status_code=status.HTTP_201_CREATED, dependencies=[allow(P, A)], responses=NOT_FOUND)
-def create_care_request(body: CareRequestCreate) -> CareRequestRead:
+def create_care_request(body: CareRequestCreate, user: CurrentUser, db: DbSession, settings: AppSettings) -> CareRequestRead:
     """Submit a care request: patient, time window, modality, location, optional specialty or doctor. (PAT-002)
 
     Urgent needs use emergency alerts (RT-005) instead.
     """
-    raise NotImplementedYet()
+    return BookingService(db, settings).create_care_request(body, user)
 
 
 @router.get("/care-requests", dependencies=[allow(P, A)])
-def list_care_requests(filters: Annotated[CareRequestFilter, Query()]) -> Page[CareRequestRead]:
+def list_care_requests(
+    filters: Annotated[CareRequestFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
+) -> Page[CareRequestRead]:
     """List care requests (patients see only their own). (PAT-002)"""
-    raise NotImplementedYet()
+    return BookingService(db, settings).list_care_requests(filters, user)
 
 
 @router.get("/care-requests/{request_id}", dependencies=[allow(P, A)], responses=NOT_FOUND)
-def get_care_request(request_id: PathId) -> CareRequestRead:
+def get_care_request(request_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> CareRequestRead:
     """Get one care request. (PAT-002)"""
-    raise NotImplementedYet()
+    return BookingService(db, settings).get_care_request(request_id, user)
 
 
 @router.patch("/care-requests/{request_id}", dependencies=[allow(P, A)], responses=NOT_FOUND_OR_CONFLICT)
-def update_care_request(request_id: PathId, body: CareRequestUpdate) -> CareRequestRead:
+def update_care_request(request_id: PathId, body: CareRequestUpdate, user: CurrentUser, db: DbSession, settings: AppSettings) -> CareRequestRead:
     """Cancel an open care request or edit its notes. (PAT-002)"""
-    raise NotImplementedYet()
+    return BookingService(db, settings).update_care_request(request_id, body, user)
 
 
 @router.get("/care-requests/{request_id}/doctor-candidates", dependencies=[allow(P, A)], responses=NOT_FOUND)
@@ -93,34 +97,36 @@ def list_booking_options(request_id: PathId) -> BookingOptionList:
 
 # ---------------------------------------------------------------- appointments
 @router.post("/appointments", status_code=status.HTTP_201_CREATED, dependencies=[allow(P, A)], responses=NOT_FOUND_OR_CONFLICT)
-def book_appointment(body: AppointmentCreate) -> AppointmentRead:
+def book_appointment(body: AppointmentCreate, user: CurrentUser, db: DbSession, settings: AppSettings) -> AppointmentRead:
     """Book an option as an appointment in PostgreSQL, re-checking conflicts. (GFR-011)
 
     One transaction; the EXCLUDE constraints on `appointment` turn a double booking into
     409 `booking_conflict`. The graph picks the booking up through the outbox (GFR-004).
     """
-    raise NotImplementedYet()
+    return BookingService(db, settings).book(body, user)
 
 
 @router.get("/appointments", dependencies=[allow(A, D, C, P)])
-def list_appointments(filters: Annotated[AppointmentFilter, Query()]) -> Page[AppointmentRead]:
+def list_appointments(
+    filters: Annotated[AppointmentFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
+) -> Page[AppointmentRead]:
     """Visits of a day with the patrol car, crew and doctor assigned to each. (ADM-001)
 
     Patients see their own, doctors theirs, crew their car's (SY-002).
     """
-    raise NotImplementedYet()
+    return BookingService(db, settings).list_appointments(filters, user)
 
 
 @router.get("/appointments/{appointment_id}", dependencies=[allow(A, D, C, P)], responses=NOT_FOUND)
-def get_appointment(appointment_id: PathId) -> AppointmentRead:
+def get_appointment(appointment_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> AppointmentRead:
     """Get one appointment with doctor, car and crew. (ADM-001)"""
-    raise NotImplementedYet()
+    return BookingService(db, settings).get_appointment(appointment_id, user)
 
 
 @router.patch("/appointments/{appointment_id}", dependencies=[allow(A, D, P)], responses=NOT_FOUND_OR_CONFLICT)
-def update_appointment(appointment_id: PathId, body: AppointmentUpdate) -> AppointmentRead:
+def update_appointment(appointment_id: PathId, body: AppointmentUpdate, user: CurrentUser, db: DbSession, settings: AppSettings) -> AppointmentRead:
     """Confirm, cancel, complete or re-triage an appointment. (GFR-011, RT-012)"""
-    raise NotImplementedYet()
+    return BookingService(db, settings).update_appointment(appointment_id, body, user)
 
 
 @router.get("/appointments/{appointment_id}/alternatives", dependencies=[allow(P, A)], responses=NOT_FOUND)
@@ -133,10 +139,12 @@ def list_appointment_alternatives(
 
 # ---------------------------------------------------------------- slots
 @router.get("/doctors/{doctor_id}/slots", dependencies=[allow()], responses=NOT_FOUND)
-def list_doctor_slots(doctor_id: PathId, filters: Annotated[SlotFilter, Query()]) -> list[SlotRead]:
+def list_doctor_slots(
+    doctor_id: PathId, filters: Annotated[SlotFilter, Query()], db: DbSession, settings: AppSettings
+) -> list[SlotRead]:
     """A doctor's generated time slots, optionally only free ones. (GFR-007, RT-008)
 
     Slots are generated for the next 14 days from `doctor_availability` by a worker job;
     they are the source of the graph's TimeSlot nodes (GFR-001).
     """
-    raise NotImplementedYet()
+    return BookingService(db, settings).list_slots(doctor_id, filters)

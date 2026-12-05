@@ -1,8 +1,12 @@
 """Spatial use cases (SD-001 ... SD-006).
 
 SD-001 (done): areas, locations and patrol schedules (car -> area assignments), with validation.
-SD-002 ... SD-006: coverage, route planning, travel time, coverage gaps (next steps).
+SD-002 (done): which areas and cars cover a point at a time. SD-004: every answer carries GeoJSON for the map.
+SD-003, SD-005, SD-006 (done): route planning, travel time, coverage gaps.
 """
+
+import json
+from datetime import datetime, time, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -12,31 +16,45 @@ from app.core.db_errors import database_errors
 from app.core.errors import ApiError, NotFound
 from app.core.region import check_in_region, geocode
 from app.core.security import Principal
+from app.core.timeutils import local_day_bounds, now_in, postgres_day_of_week
+from app.repositories.postgres.appointment_repository import AppointmentRepository
 from app.repositories.postgres.area_repository import AreaRepository
 from app.repositories.postgres.location_repository import LocationRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.repositories.postgres.patrol_schedule_repository import PatrolScheduleRepository
-from app.schemas.common import Page
+from app.repositories.postgres.route_repository import RouteRepository
+from app.repositories.postgres.routing_repository import RoutingRepository
+from app.repositories.postgres.schema_version import home_visit_modality, is_v3
+from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
+from app.schemas.briefs import AppointmentBrief, PatrolCarBrief
+from app.schemas.common import Page, TimePeriod
 from app.schemas.enums import AreaType, Role
 from app.schemas.spatial import (
     AreaCreate,
     AreaFilter,
     AreaRead,
     AreaUpdate,
+    CoverageAreaRead,
+    CoverageGap,
     CoverageGapQuery,
     CoverageGapReport,
     CoverageQuery,
     CoverageResult,
+    CoveringPatrolCar,
     LocationCreate,
     LocationRead,
     PatrolScheduleCreate,
     PatrolScheduleFilter,
     PatrolScheduleRead,
     PatrolScheduleUpdate,
+    RouteFilter,
     RoutePlanCreate,
     RouteRead,
+    RouteStopRead,
+    RouteSummary,
     TravelEstimate,
     TravelEstimateQuery,
+    UnreachableStop,
 )
 from app.services.paging import to_page
 
@@ -71,6 +89,10 @@ class SpatialService:
         self._locations = LocationRepository(session)
         self._schedules = PatrolScheduleRepository(session)
         self._cars = PatrolCarRepository(session)
+        self._appointments = AppointmentRepository(session)
+        self._routes = RouteRepository(session)
+        self._routing = RoutingRepository(session)
+        self._unavailability = UnavailabilityRepository(session)
 
     # ------------------------------------------------------------ SD-001 areas
     def list_areas(self, filters: AreaFilter) -> Page[AreaRead]:
@@ -194,18 +216,320 @@ class SpatialService:
             raise NotFound("Patrol schedule", patrol_schedule_id)
 
     # ------------------------------------------------------------ SD-002 ... SD-006 (next steps)
-    def find_coverage(self, query: CoverageQuery) -> CoverageResult:
-        """SD-002: ST_Covers + patrol_schedule at the weekday/time, minus unavailable cars (RT-009)."""
-        raise NotImplementedError
+    def find_coverage(self, query: CoverageQuery, principal: Principal) -> CoverageResult:
+        """SD-002: areas covering the point (ST_Covers) and the cars scheduled there at that
+        weekday and local time, minus cars with an unavailability window (RT-009)."""
+        from app.services.patient_service import PatientService  # here: patient_service imports this module
 
+        location_id = None
+        if query.patient_id is not None:
+            patients = PatientService(self._session, self._settings)
+            patients.check_access(query.patient_id, principal)
+            lon, lat, location_id = patients.current_point(query.patient_id)
+        elif query.location_id is not None:
+            location = self.get_location(query.location_id, principal)
+            lon, lat = location.geometry.coordinates[0], location.geometry.coordinates[1]
+            location_id = query.location_id
+        else:
+            lon, lat = query.lon, query.lat
+
+        local = query.at.astimezone(self._settings.tz)
+        day, clock = postgres_day_of_week(local), local.time().replace(tzinfo=None)
+        areas = self._areas.areas_covering(lon, lat)
+        patrol_ids = [a.area_id for a in areas if a.area_type == AreaType.patrol.value]
+        schedules = self._schedules.cars_covering(patrol_ids, day, clock, query.at)
+        available = [r for r in schedules if not r.unavailable]
+        when = f"{local:%A %Y-%m-%d %H:%M} ({self._settings.app_timezone})"
+
+        message = None
+        if not patrol_ids:
+            message = "No patrol area covers this location."
+        elif not available:
+            names = ", ".join(a.area_name for a in areas if a.area_id in patrol_ids)
+            message = f"No assigned patrol car covers {names} on {when}."
+        unavailable = sorted({r.patrol_car_id for r in schedules if r.unavailable})
+        if unavailable:
+            cars = ", ".join(f"car {c}" for c in unavailable)
+            message = ((message + " ") if message else "") + f"Left out because unavailable at that time: {cars}."
+
+        return CoverageResult(
+            at=query.at,
+            point={"type": "Point", "coordinates": [lon, lat]},
+            location_id=location_id,
+            covered=bool(available),
+            message=message,
+            areas=[
+                CoverageAreaRead(area_id=a.area_id, area_name=a.area_name, area_type=a.area_type, geometry=a.geometry)
+                for a in areas
+            ],
+            patrol_cars=[
+                CoveringPatrolCar(
+                    patrol_car=PatrolCarBrief(patrol_car_id=r.patrol_car_id, plate_number=r.plate_number, status=r.status),
+                    area_id=r.area_id,
+                    patrol_schedule_id=r.patrol_schedule_id,
+                    coverage_type=r.coverage_type,
+                    start_time=r.start_time,
+                    end_time=r.end_time,
+                )
+                for r in available
+            ],
+        )
+
+    # ------------------------------------------------------------ SD-005 fastest route for one car
+    def _need_roads(self) -> None:
+        if not self._routing.has_road_network():
+            raise ApiError(503, "no_road_network", "The road network is not loaded (run db/roads/osm_to_pgrouting.py).")
+
+    def _snap(self, lon: float, lat: float) -> int:
+        vertex = self._routing.nearest_vertex(lon, lat)
+        if vertex is None:
+            raise ApiError(503, "no_road_network", "The road network has no junctions.")
+        return vertex
+
+    def estimate_travel(self, query: TravelEstimateQuery, principal: Principal) -> TravelEstimate:
+        """SD-005: pgr_dijkstra with travel-time cost from the car (last GPS, else depot) to the patient.
+
+        Live traffic (RT-001/RT-002) is not used yet, so `uses_live_traffic` is false.
+        """
+        from app.services.patient_service import PatientService  # here: patient_service imports this module
+
+        self._need_roads()
+        car = self._cars.get(query.patrol_car_id)
+        if car is None:
+            raise NotFound("Patrol car", query.patrol_car_id)
+        origin = self._cars.origin(query.patrol_car_id)
+        if origin is None or origin.lon is None:
+            raise ApiError(422, "car_position_unknown", f"Patrol car {query.patrol_car_id} has no GPS position and no depot.")
+        if query.patient_id is not None:
+            patients = PatientService(self._session, self._settings)
+            patients.check_access(query.patient_id, principal)
+            lon, lat, location_id = patients.current_point(query.patient_id)
+        else:
+            location = self.get_location(query.location_id, principal)
+            lon, lat = location.geometry.coordinates[0], location.geometry.coordinates[1]
+            location_id = query.location_id
+
+        source, target = self._snap(origin.lon, origin.lat), self._snap(lon, lat)
+        path = self._routing.shortest_path(source, target, "time")
+        if path is None:
+            raise ApiError(409, "unreachable", "No road route connects the car and the destination.")
+        line = path.geometry or {"type": "LineString", "coordinates": [[origin.lon, origin.lat], [lon, lat]]}
+        return TravelEstimate(
+            patrol_car=PatrolCarBrief(patrol_car_id=car.patrol_car_id, plate_number=car.plate_number, status=car.status),
+            origin={"type": "Point", "coordinates": [origin.lon, origin.lat]},
+            destination={"type": "Point", "coordinates": [lon, lat]},
+            destination_location_id=location_id,
+            travel_minutes=round(float(path.seconds) / 60, 1),
+            distance_km=round(float(path.meters) / 1000, 2),
+            uses_live_traffic=False,
+            computed_at=now_in(self._settings.tz),
+            geometry=line,
+        )
+
+    # ------------------------------------------------------------ SD-003 visit order and route for one car and day
     def plan_route(self, body: RoutePlanCreate) -> RouteRead:
-        """SD-003: snap stops, cost matrix (length), pgr_TSP order, pgr_dijkstra legs; save a new route version."""
-        raise NotImplementedError
+        """SD-003: snap stops to junctions, road-distance matrix (pgr_dijkstraCostMatrix), visit order
+        (pgr_TSP), road path between consecutive stops (pgr_dijkstra). Saved as a new route version."""
+        self._need_roads()
+        if self._cars.get(body.patrol_car_id) is None:
+            raise NotFound("Patrol car", body.patrol_car_id)
+        if self._areas.get(body.area_id) is None:
+            raise NotFound("Area", body.area_id)
 
-    def estimate_travel(self, query: TravelEstimateQuery) -> TravelEstimate:
-        """SD-005: pgr_dijkstra with travel-time cost; live speeds when fresh, static otherwise (RT-001)."""
-        raise NotImplementedError
+        day_start, day_end = local_day_bounds(body.route_date, self._settings.tz)
+        visits = self._appointments.visits_for_route(
+            body.patrol_car_id, day_start, day_end, body.area_id, body.appointment_ids
+        )
+        if body.appointment_ids:
+            missing = set(body.appointment_ids) - {v.appointment_id for v in visits}
+            if missing:
+                raise NotFound("Appointment", ", ".join(str(m) for m in sorted(missing)))
+        if not visits:
+            raise ApiError(409, "nothing_to_plan", "The car has no home visits in this area on that day.")
+
+        # start point: the given point, else the car's depot (a depot stop is saved only for the depot)
+        depot = self._cars.depot(body.patrol_car_id)
+        if body.departure is not None:
+            start_lon, start_lat = body.departure.coordinates[0], body.departure.coordinates[1]
+            start_location_id = None
+        elif depot is not None:
+            start_lon, start_lat, start_location_id = depot.lon, depot.lat, depot.location_id
+        else:
+            raise ApiError(422, "no_departure", "The car has no depot; give a departure point.")
+
+        start_vid = self._snap(start_lon, start_lat)
+        visit_vid = {v.appointment_id: self._snap(v.lon, v.lat) for v in visits}
+        vertices = sorted({start_vid, *visit_vid.values()})
+
+        # junctions that the road network connects to the start; others are unreachable
+        matrix = self._routing.cost_matrix(vertices, "length") if len(vertices) > 1 else []
+        connected = {start_vid} | {r.end_vid for r in matrix if r.start_vid == start_vid}
+        reachable = [v for v in visits if visit_vid[v.appointment_id] in connected]
+        unreachable = [v for v in visits if visit_vid[v.appointment_id] not in connected]
+
+        # visit order over the reachable junctions
+        tour_vertices = sorted({visit_vid[v.appointment_id] for v in reachable} - {start_vid})
+        if len(tour_vertices) <= 1:
+            order = tour_vertices
+        else:
+            order = [n for n in self._routing.tsp_order([start_vid, *tour_vertices], start_vid) if n != start_vid]
+        rank = {vid: i for i, vid in enumerate(order)}
+        ordered = sorted(reachable, key=lambda v: (rank.get(visit_vid[v.appointment_id], -1), v.scheduled_start))
+
+        # drive the legs in that order; ETAs from the car's first shift (or 08:00), waiting for each visit's start
+        first = self._cars.first_shift_start(body.patrol_car_id, postgres_day_of_week(day_start)) or time(8, 0)
+        clock = datetime.combine(body.route_date, first, tzinfo=self._settings.tz)
+        coordinates, meters, seconds = [], 0.0, 0.0
+        stops: list[dict] = []
+        v3 = is_v3(self._session)
+        if start_location_id is not None:
+            stops.append(dict(stop_seq=0, location_id=start_location_id, appointment_id=None, eta=clock,
+                              delay_minutes=None, reachable=True, stop_type="depot" if v3 else None))
+        here = start_vid
+        for visit in ordered:
+            target = visit_vid[visit.appointment_id]
+            leg = self._routing.shortest_path(here, target, "length")
+            if leg is not None and leg.geometry:
+                coordinates += leg.geometry["coordinates"][1 if coordinates else 0:]
+            leg_m = float(leg.meters) if leg else 0.0
+            leg_s = float(leg.seconds) if leg else 0.0
+            meters, seconds = meters + leg_m, seconds + leg_s
+            arrival = clock + timedelta(seconds=leg_s)
+            late = (arrival - visit.scheduled_start).total_seconds() / 60
+            stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
+                              eta=arrival, delay_minutes=round(late, 1) if late > 0 else None, reachable=True,
+                              stop_type="home_visit" if v3 else None))
+            clock = max(arrival, visit.scheduled_start) + (visit.scheduled_end - visit.scheduled_start)
+            here = target
+        for visit in unreachable:
+            stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
+                              eta=None, delay_minutes=None, reachable=False, stop_type="home_visit" if v3 else None))
+
+        geojson = None
+        if len(coordinates) >= 2:
+            geojson = json.dumps({"type": "LineString", "coordinates": coordinates})
+        with database_errors(self._session):
+            previous = self._routes.active_for(body.patrol_car_id, body.route_date)
+            if previous is not None:
+                self._routes.deactivate(previous.route_id)
+            route_id = self._routes.insert_version(
+                dict(patrol_car_id=body.patrol_car_id, route_date=body.route_date,
+                     version=self._routes.next_version(body.patrol_car_id, body.route_date), reason="planned",
+                     supersedes_route_id=previous.route_id if previous else None, geojson=geojson,
+                     distance_km=round(meters / 1000, 2), est_minutes=round(seconds / 60, 1)),
+                stops,
+            )
+            self._session.commit()
+        return self.get_route(route_id, None)
+
+    # ------------------------------------------------------------ SD-004 routes for the map
+    def _crew_may_see(self, principal: Principal | None, patrol_car_id: int, route_date) -> bool:
+        if principal is None or principal.role != Role.crew:
+            return True
+        start, end = local_day_bounds(route_date, self._settings.tz)
+        return bool(self._session.execute(
+            text("SELECT EXISTS (SELECT 1 FROM car_crew_assignment WHERE crew_member_id = :m AND patrol_car_id = :c "
+                 "AND tstzrange(shift_start, shift_end) && tstzrange(:s, :e))"),
+            {"m": principal.crew_member_id, "c": patrol_car_id, "s": start, "e": end},
+        ).scalar_one())
+
+    def list_routes(self, filters: RouteFilter, principal: Principal) -> Page[RouteSummary]:
+        rows, total = self._routes.search(
+            filters.patrol_car_id, filters.route_date, filters.active_only, filters.limit, filters.offset
+        )
+        if principal.role == Role.crew:   # crew see only their own car's routes
+            rows = [r for r in rows if self._crew_may_see(principal, r.patrol_car_id, r.route_date)]
+            total = len(rows)
+        return to_page(rows, total, filters, RouteSummary)
+
+    def get_route(self, route_id: int, principal: Principal | None) -> RouteRead:
+        found = self._routes.get_with_stops(route_id)
+        if found is None or not self._crew_may_see(principal, found[0].patrol_car_id, found[0].route_date):
+            raise NotFound("Route", route_id)
+        route, stops = found
+        return RouteRead(
+            **{k: v for k, v in route._mapping.items() if k != "geometry"},
+            geometry=route.geometry,
+            stops=[RouteStopRead.model_validate(s) for s in stops],
+            unreachable=[
+                UnreachableStop(appointment_id=s.appointment_id, alert_id=s.alert_id, location_id=s.location_id,
+                                reason="Not connected to the start by the road network.")
+                for s in stops if not s.reachable
+            ],
+        )
 
     def find_coverage_gaps(self, query: CoverageGapQuery) -> CoverageGapReport:
-        """SD-006: required hours minus the union of schedules (minus unavailability) per area."""
-        raise NotImplementedError
+        """SD-006: for each patrol area with required hours, the required period of that day minus the
+        union of the cars' schedules (minus each car's unavailability, RT-009). Lists the home visits
+        in the area that overlap an uncovered period."""
+        tz = self._settings.tz
+        day_start, day_end = local_day_bounds(query.date, tz)
+        schedules = self._schedules.list_for_day(postgres_day_of_week(day_start))
+        areas, _ = self._areas.search(AreaType.patrol.value, 500, 0)
+        if query.area_ids:
+            unknown = set(query.area_ids) - {a.area_id for a in areas}
+            if unknown:
+                raise NotFound("Patrol area", ", ".join(str(u) for u in sorted(unknown)))
+            areas = [a for a in areas if a.area_id in query.area_ids]
+        areas = [a for a in areas if a.required_from is not None and a.required_to is not None]
+
+        def at(clock: time) -> datetime:
+            return datetime.combine(query.date, clock, tzinfo=tz)
+
+        gaps, fully_covered = [], []
+        modality = home_visit_modality(self._session)
+        for area in areas:
+            required = (at(area.required_from), at(area.required_to))
+            covered = []
+            for sch in (x for x in schedules if x.area_id == area.area_id):
+                window = (at(sch.start_time), at(sch.end_time))
+                away = [(u.starts_at, u.ends_at) for u in self._unavailability.active_for("patrol_car_id", sch.patrol_car_id, *window)]
+                covered += _subtract([window], away)
+            uncovered = _subtract([required], _union(covered))
+            if not uncovered:
+                fully_covered.append(area.area_id)
+                continue
+            affected = {}
+            for start, end in uncovered:
+                for visit in self._appointments.home_visits_in_area(area.area_id, start, end, modality):
+                    affected[visit.appointment_id] = visit
+                if is_v3(self._session):   # v3: hospital appointments whose pickup falls in the gap
+                    for visit in self._appointments.pickups_in_area(area.area_id, start, end):
+                        affected[visit.appointment_id] = visit
+            gaps.append(CoverageGap(
+                area=CoverageAreaRead(area_id=area.area_id, area_name=area.area_name, area_type=area.area_type,
+                                      geometry=area.geometry),
+                required_from=area.required_from,
+                required_to=area.required_to,
+                uncovered_periods=[TimePeriod(starts_at=a, ends_at=b) for a, b in uncovered],
+                affected_appointments=[AppointmentBrief.model_validate(v) for v in affected.values()],
+            ))
+        return CoverageGapReport(date=query.date, computed_at=now_in(tz), gaps=gaps, fully_covered_area_ids=fully_covered)
+
+
+def _union(periods: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Merge overlapping or touching periods."""
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(periods):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract(periods: list[tuple[datetime, datetime]], holes: list[tuple[datetime, datetime]]):
+    """`periods` minus every period in `holes`."""
+    result = list(periods)
+    for h_start, h_end in holes:
+        nxt = []
+        for start, end in result:
+            if h_end <= start or h_start >= end:
+                nxt.append((start, end))
+                continue
+            if start < h_start:
+                nxt.append((start, h_start))
+            if h_end < end:
+                nxt.append((h_end, end))
+        result = nxt
+    return result

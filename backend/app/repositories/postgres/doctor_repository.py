@@ -91,5 +91,29 @@ class DoctorRepository(PostgresRepository):
         )
 
     # ------------------------------------------------------------ slots
+    def slots(self, doctor_id: int, starts_from: datetime, starts_before: datetime, free_only: bool) -> list[Row]:
+        """The doctor's slots in the window, with `is_free` = no requested/confirmed appointment uses it
+        and no unavailability window overlaps it (GFR-009)."""
+        rows = self.session.execute(
+            text(
+                "SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, s.slot_type, "
+                "       NOT EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = s.doctor_id "
+                "                     AND a.status IN ('requested', 'confirmed') "
+                "                     AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(s.starts_at, s.ends_at)) "
+                "   AND NOT EXISTS (SELECT 1 FROM resource_unavailability u WHERE u.doctor_id = s.doctor_id "
+                "                     AND tstzrange(u.starts_at, u.ends_at) && tstzrange(s.starts_at, s.ends_at)) AS is_free "
+                "  FROM doctor_slot s "
+                " WHERE s.doctor_id = :d AND s.starts_at >= :f AND s.starts_at < :b ORDER BY s.starts_at"
+            ),
+            {"d": doctor_id, "f": starts_from, "b": starts_before},
+        ).all()
+        return [r for r in rows if r.is_free] if free_only else list(rows)
+
+    def get_slot(self, slot_id: int) -> Row | None:
+        return self.session.execute(
+            text("SELECT slot_id, doctor_id, starts_at, ends_at, slot_type FROM doctor_slot WHERE slot_id = :id"),
+            {"id": slot_id},
+        ).one_or_none()
+
     def free_slots(self, doctor_id: int, starts_from: datetime, starts_before: datetime) -> list[Row]:
-        raise NotImplementedError  # GFR-001
+        return self.slots(doctor_id, starts_from, starts_before, free_only=True)
