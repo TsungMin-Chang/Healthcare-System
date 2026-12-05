@@ -11,11 +11,12 @@ x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:-development}
   APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Taipei}
   TZ: ${APP_TIMEZONE:-Asia/Taipei}   # log timestamps in the same zone as the databases
-  POSTGRES_HOST: postgres
-  POSTGRES_PORT: "5432"
-  POSTGRES_DB: ${POSTGRES_DB:-healthcare}
-  POSTGRES_USER: ${POSTGRES_USER:-healthcare}
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  POSTGRES_HOST: ${APP_DB_HOST:-postgres}
+  POSTGRES_PORT: ${APP_DB_PORT:-5432}
+  POSTGRES_DB: ${APP_DB_NAME:-${POSTGRES_DB:-healthcare}}
+  POSTGRES_USER: ${APP_DB_USER:-${POSTGRES_USER:-healthcare}}
+  POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}
+  POSTGRES_SSLMODE: ${APP_DB_SSLMODE:-prefer}
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: neo4j
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
