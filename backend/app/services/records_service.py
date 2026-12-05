@@ -1,6 +1,13 @@
 """Records compliance (DM-001 ... DM-012): retention, destruction, signatures, privacy, backups, integrity."""
 
 from datetime import UTC, datetime
+import hashlib
+import logging
+import os
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
 from typing import BinaryIO
 
 from sqlalchemy.exc import IntegrityError
@@ -10,6 +17,7 @@ from app.core.config import Settings
 from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
 from app.core.storage import EvidenceMismatch, EvidenceMissing, EvidenceStore, EvidenceTooLarge
+from app.repositories.postgres.backup_repository import BackupRepository
 from app.repositories.postgres.consent_repository import ConsentRepository
 from app.repositories.postgres.evidence_repository import EvidenceRepository
 from app.repositories.postgres.privacy_repository import PrivacyRepository
@@ -17,8 +25,9 @@ from app.repositories.postgres.retention_repository import RetentionRepository
 from app.repositories.postgres.signature_repository import SignatureRepository
 from app.schemas.common import Page, PageQuery
 from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
-from app.schemas.enums import DestructionStatus, IntegrityStatus, Role
+from app.schemas.enums import BackupStatus, DestructionStatus, IntegrityStatus, Role
 from app.schemas.records import (
+    BackupRead,
     DestructionDecision,
     DestructionLogRead,
     DestructionRequestCreate,
@@ -41,6 +50,7 @@ from app.schemas.records import (
     UnsignedDiagnosisQuery,
 )
 
+log = logging.getLogger(__name__)
 
 class RecordsService:
     def __init__(self, session: Session, settings: Settings) -> None:
@@ -351,3 +361,68 @@ class RecordsService:
             doctor_id = principal.doctor_id  # a doctor only sees their own records
         rows = SignatureRepository(self._session).list_unsigned(doctor_id, query.overdue_only)
         return [UnsignedDiagnosis.model_validate(r._mapping) for r in rows]
+
+    # ------------------------------------------------------------ backups (DM-009)
+    def list_backups(self, page: PageQuery) -> Page[BackupRead]:
+        repo = BackupRepository(self._session)
+        rows = repo.list_page(page.limit, page.offset)
+        return Page[BackupRead](
+            items=[BackupRead.model_validate(row._mapping) for row in rows],
+            total=repo.count(),
+            limit=page.limit,
+            offset=page.offset,
+        )
+
+    def run_backup(self) -> BackupRead:
+        """DM-009: pg_dump + copy of the evidence store, in one .tar file in BACKUP_DIR, logged in backup_log."""
+        repo = BackupRepository(self._session)
+        if repo.running_exists():
+            raise Conflict("backup_running", "Another backup is still running.")
+        stamp = datetime.now(self._settings.tz).strftime("%Y%m%d_%H%M%S")
+        target = self._settings.backup_dir / f"backup_{stamp}.tar"
+        row = repo.start(target.as_uri())
+        self._session.commit()  # other callers now see 'running'
+
+        try:
+            size_bytes, checksum = self._write_backup(target)
+        except Exception:
+            log.exception("backup %s failed", row.backup_id)
+            target.unlink(missing_ok=True)
+            row = repo.finish(row.backup_id, BackupStatus.failed.value, None, None)
+        else:
+            row = repo.finish(row.backup_id, BackupStatus.ok.value, size_bytes, checksum)
+        self._session.commit()
+        return BackupRead.model_validate(row._mapping)
+
+    def _write_backup(self, target: Path) -> tuple[int, str]:
+        """Write database.dump (pg_dump custom format) and evidence/ into target. Returns (size, sha256)."""
+        s = self._settings
+        target.parent.mkdir(parents=True, exist_ok=True)
+        env = {
+            **os.environ,
+            "PGPASSWORD": s.postgres_password.get_secret_value(),
+            "PGSSLMODE": s.postgres_sslmode,
+        }
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            dump = Path(tmp) / "database.dump"
+            result = subprocess.run(
+                [
+                    "pg_dump", "--format=custom",
+                    "--host", s.postgres_host, "--port", str(s.postgres_port),
+                    "--username", s.postgres_user, "--dbname", s.postgres_db,
+                    "--file", str(dump),
+                ],
+                env=env, capture_output=True, text=True, timeout=3600,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"pg_dump failed: {result.stderr.strip()}")
+            with tarfile.open(target, "w") as tar:
+                tar.add(dump, arcname="database.dump")
+                if s.evidence_dir.is_dir():
+                    tar.add(s.evidence_dir, arcname="evidence")
+
+        sha256 = hashlib.sha256()
+        with target.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                sha256.update(chunk)
+        return target.stat().st_size, sha256.hexdigest()

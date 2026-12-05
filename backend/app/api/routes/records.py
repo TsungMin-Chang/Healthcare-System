@@ -228,15 +228,20 @@ def acknowledge_privacy_notice(
 
 # ---------------------------------------------------------------- backups
 @router.get("/backups", dependencies=[allow(A, R)])
-def list_backups(page: Annotated[PageQuery, Query()]) -> Page[BackupRead]:
+def list_backups(
+    page: Annotated[PageQuery, Query()],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> Page[BackupRead]:
     """Backup history: time, size, checksum and status. (DM-009)"""
-    raise NotImplementedYet()
+    return service.list_backups(page)
 
 
 @router.post("/backups", status_code=status.HTTP_202_ACCEPTED, dependencies=[allow(A)], responses=problem_responses(409))
-def start_backup() -> BackupRead:
+def start_backup(
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> BackupRead:
     """Start a backup of the database and the evidence store now (the daily job runs it automatically). (DM-009)"""
-    raise NotImplementedYet()
+    return service.run_backup()
 
 
 # ---------------------------------------------------------------- integrity
