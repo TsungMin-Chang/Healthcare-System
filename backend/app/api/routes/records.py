@@ -124,18 +124,27 @@ def list_destruction_logs(page: Annotated[PageQuery, Query()]) -> Page[Destructi
     dependencies=[allow(D, A)],
     responses=NOT_FOUND_OR_CONFLICT,
 )
-def sign_diagnosis(diagnosis_id: PathId, body: SignatureCreate) -> SignatureRead:
+def sign_diagnosis(
+    diagnosis_id: PathId,
+    body: SignatureCreate,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> SignatureRead:
     """Sign a diagnosis (doctor), or apply a temporary institutional signature. (DM-005)
 
     Computes `record_hash` over the record; a doctor signature replaces an institutional one.
     """
-    raise NotImplementedYet()
+    return service.sign_diagnosis(diagnosis_id, body, principal)
 
 
 @router.get("/unsigned-diagnoses", dependencies=[allow(D, A)])
-def list_unsigned_diagnoses(query: Annotated[UnsignedDiagnosisQuery, Query()]) -> list[UnsignedDiagnosis]:
+def list_unsigned_diagnoses(
+    query: Annotated[UnsignedDiagnosisQuery, Query()],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> list[UnsignedDiagnosis]:
     """Records not yet signed by the doctor; `overdue` after 24 hours. Metadata only. (DM-005)"""
-    raise NotImplementedYet()
+    return service.list_unsigned_diagnoses(query, principal)
 
 
 # ---------------------------------------------------------------- processing purposes

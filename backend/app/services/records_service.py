@@ -11,6 +11,7 @@ from app.core.security import Principal
 from app.repositories.postgres.consent_repository import ConsentRepository
 from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
+from app.repositories.postgres.signature_repository import SignatureRepository
 from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
 from app.schemas.enums import Role
 from app.schemas.records import (
@@ -27,6 +28,10 @@ from app.schemas.records import (
     ProcessingPurposeRead,
     RetentionRuleCreate,
     RetentionRuleRead,
+    SignatureCreate,
+    SignatureRead,
+    UnsignedDiagnosis,
+    UnsignedDiagnosisQuery,
 )
 
 
@@ -159,3 +164,34 @@ class RecordsService:
     def verify_integrity(self, evidence_id: int, principal: Principal) -> IntegrityCheckRead:
         """DM-010: re-hash the stored file; update integrity_status / last_verified_at."""
         raise NotImplementedError
+   
+    # ---------------------------------------------------------------- signatures (DM-005)
+    def sign_diagnosis(self, diagnosis_id: int, body: SignatureCreate, principal: Principal) -> SignatureRead:
+        repo = SignatureRepository(self._session)
+        row = repo.get_signature_state(diagnosis_id)
+        if row is None:
+            raise NotFound("Diagnosis", diagnosis_id)
+
+        if principal.role == Role.doctor:
+            if body.signature_type != "doctor":
+                raise ApiError(403, "forbidden", "Doctors can only apply a doctor signature.")
+            if principal.doctor_id != row.doctor_id:
+                raise ApiError(403, "forbidden", "Only the diagnosing doctor can sign this record.")
+        elif body.signature_type != "institutional":
+            raise ApiError(403, "forbidden", "Administrators can only apply an institutional signature.")
+
+        if row.signature_type == "doctor":
+            raise Conflict("already_signed", f"Diagnosis {diagnosis_id} is already signed by the doctor.")
+        if row.signature_type == "institutional" and body.signature_type == "institutional":
+            raise Conflict("already_signed", f"Diagnosis {diagnosis_id} already has an institutional signature.")
+
+        signed = repo.sign(diagnosis_id, body.signature_type, body.signature)
+        self._session.commit()
+        return SignatureRead.model_validate(signed._mapping)
+
+    def list_unsigned_diagnoses(self, query: UnsignedDiagnosisQuery, principal: Principal) -> list[UnsignedDiagnosis]:
+        doctor_id = query.doctor_id
+        if principal.role == Role.doctor:
+            doctor_id = principal.doctor_id  # a doctor only sees their own records
+        rows = SignatureRepository(self._session).list_unsigned(doctor_id, query.overdue_only)
+        return [UnsignedDiagnosis.model_validate(r._mapping) for r in rows]
