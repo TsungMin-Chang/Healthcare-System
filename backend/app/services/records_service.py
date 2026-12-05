@@ -1,6 +1,7 @@
 """Records compliance (DM-001 ... DM-012): retention, destruction, signatures, privacy, backups, integrity."""
 
 from datetime import UTC, datetime
+from typing import BinaryIO
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -8,14 +9,15 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
-from app.core.storage import EvidenceStore
+from app.core.storage import EvidenceMismatch, EvidenceMissing, EvidenceStore, EvidenceTooLarge
 from app.repositories.postgres.consent_repository import ConsentRepository
+from app.repositories.postgres.evidence_repository import EvidenceRepository
 from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
 from app.repositories.postgres.signature_repository import SignatureRepository
 from app.schemas.common import Page, PageQuery
 from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
-from app.schemas.enums import DestructionStatus, Role
+from app.schemas.enums import DestructionStatus, IntegrityStatus, Role
 from app.schemas.records import (
     DestructionDecision,
     DestructionLogRead,
@@ -251,9 +253,73 @@ class RecordsService:
             offset=page.offset,
         )
 
-    def verify_integrity(self, evidence_id: int, principal: Principal) -> IntegrityCheckRead:
+    # ------------------------------------------------------------ evidence security (DM-010, DM-011)
+    def _evidence_store(self) -> EvidenceStore:
+        return EvidenceStore(self._settings.evidence_dir, self._settings.jwt_secret.get_secret_value())
+
+    def _check_file(self, row) -> tuple[IntegrityStatus, str | None, bytes | None]:
+        """Decrypt and re-hash one stored file: (status, actual_sha256, plaintext)."""
+        try:
+            data = self._evidence_store().read_verified(row.storage_uri, row.encryption_key_id, row.sha256)
+        except EvidenceMissing:
+            return IntegrityStatus.missing, None, None
+        except EvidenceMismatch as exc:
+            return IntegrityStatus.mismatch, exc.actual_sha256, None
+        return IntegrityStatus.ok, row.sha256, data
+
+    def verify_integrity(self, evidence_id: int) -> IntegrityCheckRead:
         """DM-010: re-hash the stored file; update integrity_status / last_verified_at."""
-        raise NotImplementedError
+        repo = EvidenceRepository(self._session)
+        row = repo.get_stored(evidence_id)
+        if row is None:
+            raise NotFound("evidence_file", evidence_id)
+        status, actual_sha256, _ = self._check_file(row)
+        verified_at = repo.set_integrity(evidence_id, status.value)
+        self._session.commit()
+        return IntegrityCheckRead(
+            evidence_id=evidence_id,
+            expected_sha256=row.sha256,
+            actual_sha256=actual_sha256,
+            integrity_status=status,
+            verified_at=verified_at,
+        )
+
+    def store_evidence(
+        self, file: BinaryIO, file_type: str, mime_type: str | None, captured_at: datetime, uploaded_by: int,
+        diagnosis_id: int | None = None, appointment_id: int | None = None,
+    ) -> int:
+        """For the RD upload routes: hash (DM-010), encrypt and store (DM-011), save metadata. Returns evidence_id."""
+        store = self._evidence_store()
+        try:
+            stored = store.put(file, self._settings.evidence_max_bytes)
+        except EvidenceTooLarge as exc:
+            raise ApiError(413, "file_too_large", str(exc)) from None
+        try:
+            evidence_id = EvidenceRepository(self._session).insert(
+                diagnosis_id, appointment_id, uploaded_by, file_type, stored.storage_uri, stored.sha256,
+                stored.size_bytes, mime_type, captured_at, stored.encryption_key_id,
+            )
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            store.delete(stored.storage_uri)  # no row, so no orphan file
+            raise
+        return evidence_id
+
+    def read_evidence(self, evidence_id: int) -> tuple[bytes, str | None]:
+        """For the RD download route: decrypt and verify before serving (DM-010, DM-011). Returns (bytes, mime_type)."""
+        repo = EvidenceRepository(self._session)
+        row = repo.get_stored(evidence_id)
+        if row is None:
+            raise NotFound("evidence_file", evidence_id)
+        status, _, data = self._check_file(row)
+        repo.set_integrity(evidence_id, status.value)
+        self._session.commit()
+        if status == IntegrityStatus.missing:
+            raise Conflict("integrity_missing", f"Evidence file {evidence_id} is missing from the store.")
+        if status == IntegrityStatus.mismatch:
+            raise Conflict("integrity_mismatch", f"Evidence file {evidence_id} does not match its SHA-256 hash.")
+        return data, row.mime_type
    
     # ---------------------------------------------------------------- signatures (DM-005)
     def sign_diagnosis(self, diagnosis_id: int, body: SignatureCreate, principal: Principal) -> SignatureRead:

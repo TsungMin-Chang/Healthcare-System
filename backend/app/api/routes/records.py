@@ -241,6 +241,9 @@ def start_backup() -> BackupRead:
 
 # ---------------------------------------------------------------- integrity
 @router.post("/evidence-files/{evidence_id}/integrity-checks", dependencies=[allow(R, A, D)], responses=NOT_FOUND)
-def check_evidence_integrity(evidence_id: PathId) -> IntegrityCheckRead:
+def check_evidence_integrity(
+    evidence_id: PathId,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> IntegrityCheckRead:
     """Re-hash a stored evidence file and compare it with the SHA-256 taken at upload. (DM-010)"""
-    raise NotImplementedYet()
+    return service.verify_integrity(evidence_id)
