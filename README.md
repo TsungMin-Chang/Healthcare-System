@@ -42,6 +42,58 @@ docker compose up -d postgres   # recreates the container so it sees the file; d
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
 ```
 
+### Road map and demo data
+
+The routing queries need the Hsinchu City road network, and the demo needs data. Run once, in PowerShell,
+from the project folder (Docker running):
+
+```powershell
+# 1. build the road network from OpenStreetMap (downloads 1-3 minutes; writes db/roads/hsinchu_roads.sql)
+docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/roads/osm_to_pgrouting.py
+
+# 2. load roads, then demo data, into the local database
+docker compose cp db/roads/hsinchu_roads.sql postgres:/tmp/
+docker compose cp db/seed/seed_synthetic.sql postgres:/tmp/
+docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1 -f /tmp/hsinchu_roads.sql
+docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1 -f /tmp/seed_synthetic.sql
+```
+
+* The seed empties the data tables and refills them; dates move to the day you load it. Run it again for a clean demo.
+* The demo data is the **v2 model**: home visits (`Offline`) and remote appointments, no hospital pickups or ER trips.
+* Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
+  (stored as an Argon2id hash, as SY-002 requires).
+* To change the data, edit `db/seed/make_seed.py` and run
+  `docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/seed/make_seed.py`.
+* Add `db/roads/hsinchu.osm` and `db/roads/hsinchu_roads.sql` to `.gitignore` (large, re-creatable).
+* Show "© OpenStreetMap contributors" on the map and the poster.
+
+### Shared online database (Supabase)
+
+1. Create a Supabase project (region Singapore or Tokyo). Use a password of letters and digits only.
+2. **Database → Extensions:** enable `postgis`, `pgrouting`, `btree_gist`.
+3. **Connect → Session pooler** (port 5432; not the transaction pooler). Save the URI in PowerShell, with your
+   password and `?sslmode=require` at the end:
+   `$env:SUPA = "postgresql://postgres.<ref>:<password>@<host>.pooler.supabase.com:5432/postgres?sslmode=require"`
+4. Copy the files into the local postgres container (its `psql` talks to Supabase), then run them in order:
+
+   ```powershell
+   foreach ($f in "design/schema_tables.sql","db/init/20_reference_data.sql","db/roads/hsinchu_roads.sql","db/seed/seed_synthetic.sql","db/supabase/supabase_lockdown.sql") { docker compose cp $f postgres:/tmp/ }
+   foreach ($f in "schema_tables.sql","20_reference_data.sql","hsinchu_roads.sql","seed_synthetic.sql","supabase_lockdown.sql") { docker compose exec postgres psql "$env:SUPA" -v ON_ERROR_STOP=1 -f /tmp/$f }
+   ```
+
+5. Point the backend at Supabase in `.env` (host, port 5432, user `postgres.<ref>`, password, `POSTGRES_SSLMODE=require`).
+
+`supabase_lockdown.sql` closes Supabase's automatic public API on the tables; the backend is not affected.
+The free plan pauses a project after about a week without use: check it the day before the demo.
+Re-run only the seed line to refresh the demo data.
+
+**v2 behaviour the backend must handle** (the v2 schema stays unchanged):
+
+* **Evidence retention date:** the database doesn't set `evidence_file.retention_until`. The upload code must
+  fill it, e.g. `retention_date('image', captured_at::date, patient.birth_date)`; otherwise the file is kept forever
+  and never appears in the expiring list (DM-001, DM-002). The demo data already has the dates.
+* **Destroying a diagnosis:** delete its `evidence_file` rows first, then the diagnosis; the other order fails (DM-004).
+
 Optional services (Compose profiles):
 
 | Command | Adds |
