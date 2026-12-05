@@ -131,12 +131,33 @@ GIVEN = '怡君雅婷志明家豪淑芬美玲建宏冠宇俊傑宗翰承恩詠�
 used_names = set()
 
 
+# Names are written in Hanyu Pinyin (surname first), e.g. "Chen Yijun". The Chinese characters are
+# only used to draw realistic name combinations.
+PINYIN = {
+    '陳': 'Chen', '林': 'Lin', '黃': 'Huang', '張': 'Zhang', '李': 'Li', '王': 'Wang', '吳': 'Wu', '劉': 'Liu',
+    '蔡': 'Cai', '楊': 'Yang', '許': 'Xu', '鄭': 'Zheng', '謝': 'Xie', '郭': 'Guo', '洪': 'Hong', '曾': 'Zeng',
+    '邱': 'Qiu', '廖': 'Liao', '賴': 'Lai', '徐': 'Xu', '周': 'Zhou', '葉': 'Ye', '蘇': 'Su', '莊': 'Zhuang',
+    '呂': 'Lyu', '江': 'Jiang', '何': 'He', '蕭': 'Xiao', '羅': 'Luo', '高': 'Gao', '潘': 'Pan', '簡': 'Jian',
+    '朱': 'Zhu', '鍾': 'Zhong', '彭': 'Peng',
+    '怡': 'yi', '君': 'jun', '雅': 'ya', '婷': 'ting', '志': 'zhi', '明': 'ming', '家': 'jia', '豪': 'hao',
+    '淑': 'shu', '芬': 'fen', '美': 'mei', '玲': 'ling', '建': 'jian', '宏': 'hong', '冠': 'guan', '宇': 'yu',
+    '俊': 'jun', '傑': 'jie', '宗': 'zong', '翰': 'han', '承': 'cheng', '恩': 'en', '詠': 'yong', '晴': 'qing',
+    '思': 'si', '妤': 'yu', '柏': 'bo', '品': 'pin', '妍': 'yan', '子': 'zi', '涵': 'han', '軒': 'xuan',
+    '佳': 'jia', '穎': 'ying', '文': 'wen', '雄': 'xiong', '秀': 'xiu', '英': 'ying', '國': 'guo', '華': 'hua',
+    '玉': 'yu', '蘭': 'lan', '金': 'jin', '鳳': 'feng', '春': 'chun', '梅': 'mei',
+}
+
+
+def pinyin_name(zh):
+    return f"{PINYIN[zh[0]]} {(PINYIN[zh[1]] + PINYIN[zh[2]]).capitalize()}"
+
+
 def name():
     while True:
         n = R.choice(SURNAMES) + R.choice(GIVEN) + R.choice(GIVEN)
         if n not in used_names and n[1] != n[2]:
             used_names.add(n)
-            return n
+            return pinyin_name(n)
 
 
 def phone():
@@ -168,9 +189,9 @@ def synthetic_address(zone_key):
 
 
 HOSPITAL_XY = (120.9705, 24.8045)   # the one hospital, in the city centre; all doctors work here
-hospital = add_location('hospital', *HOSPITAL_XY, 'Hsinchu General Hospital (synthetic), East District, Hsinchu City')
+hospital = add_location('clinic', *HOSPITAL_XY, 'Hsinchu General Hospital (synthetic), East District, Hsinchu City')
 depot = {z: add_location('depot', *rand_point(ZONES[z]['box']), f"Patrol car depot, {ZONES[z]['district']} District, Hsinchu City (synthetic)") for z in ZONES}
-clinic_rows = [dict(clinic_id=1, name='新竹綜合醫院 Hsinchu General Hospital (synthetic)', phone='03-5000000', location_id=hospital)]
+clinic_rows = [dict(clinic_id=1, name='Hsinchu General Hospital (synthetic)', phone='03-5000000', location_id=hospital)]
 
 # doctors: per zone FM + 3 others; schedule type A or B; FM doctors also have evening emergency slots
 DOC_SPECS = {'N': ['FM', 'GER', 'CARD', 'RESP'], 'E': ['FM', 'CARD', 'WOUND', 'PALL'], 'X': ['FM', 'GER', 'RESP', 'WOUND']}
@@ -228,8 +249,30 @@ for p in patients:
         sec = add_location('home', *rand_point(ZONES[z]['box']), synthetic_address(z))
         patient_locations.append(dict(patient_id=9, location_id=sec, label="daughter's home (weekends)", is_primary=False,
                                       valid_from=T(-200, 600), valid_to=None))
+# Other places some patients spend time (SD-001): work, a day care centre, a relative's home.
+# Fixed points (no random numbers), so the rest of the demo data stays the same.
+PLACES = {
+    'work_N': ('other', 120.9600, 24.8240, 'Office building, North District, Hsinchu City (synthetic)'),
+    'work_E': ('other', 121.0050, 24.7800, 'Office park, East District, Hsinchu City (synthetic)'),
+    'daycare_N': ('other', 120.9550, 24.8180, 'Day care centre for seniors, North District, Hsinchu City (synthetic)'),
+    'daycare_E': ('other', 120.9900, 24.8000, 'Day care centre for seniors, East District, Hsinchu City (synthetic)'),
+    'daycare_X': ('other', 120.9350, 24.7700, 'Day care centre for seniors, Xiangshan District, Hsinchu City (synthetic)'),
+    'family_E': ('home', 121.0100, 24.7900, synthetic_address('E')),
+}
+place = {k: add_location(*v) for k, v in PLACES.items()}
+for pid, key, label in [(9, 'work_N', 'work (weekdays)'), (18, 'work_E', 'work (weekdays)'), (27, 'work_E', 'work (weekdays)'),
+                        (36, 'work_E', 'work (weekdays)'), (3, 'daycare_N', 'day care centre (weekdays)'),
+                        (16, 'daycare_E', 'day care centre (weekdays)'), (30, 'daycare_X', 'day care centre (Mon, Wed, Fri)'),
+                        (22, 'family_E', "son's home (some weekends)")]:
+    patient_locations.append(dict(patient_id=pid, location_id=place[key], label=label, is_primary=False,
+                                  valid_from=T(-200, 600), valid_to=None))
 for i, r in enumerate(patient_locations, 1): r['patient_location_id'] = i
 park = add_location('emergency', *rand_point(ZONES['E']['box']), 'Riverside park, East District, Hsinchu City (synthetic)')
+# More places where emergencies happen away from home (RT-005)
+market_E = add_location('emergency', 120.9950, 24.7950, 'Traditional market, East District, Hsinchu City (synthetic)')
+market_N = add_location('emergency', 120.9625, 24.8300, 'Morning market, North District, Hsinchu City (synthetic)')
+station_E = add_location('emergency', 120.9860, 24.8050, 'Railway station plaza, East District, Hsinchu City (synthetic)')
+bikepath_X = add_location('emergency', 120.9300, 24.7900, 'Seaside bike path, Xiangshan District, Hsinchu City (synthetic)')
 
 # patrol cars
 cars = []
@@ -473,14 +516,14 @@ urgent_appt = dict(appointment_id=len(appointments) + 1, patient_id=urgent_pid, 
 appointments.append(urgent_appt); A[urgent_appt['appointment_id']] = urgent_appt
 take_car(1, -1, 1110, 1200)
 alerts = [
-    dict(alert_id=1, alert_type='to_er', patient_id=er_open_pid, location_id=home[er_open_pid], urgency_level=1,
-         description='Sudden shortness of breath; home oximeter shows SpO2 88%.', raised_by=pat_user[er_open_pid],
+    dict(alert_id=1, alert_type='to_er', patient_id=er_open_pid, location_id=market_E, urgency_level=1,
+         description='Sudden shortness of breath at the market; pulse oximeter shows SpO2 88%.', raised_by=pat_user[er_open_pid],
          reported_at=NOW("- interval '8 minutes'"), status='open', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
     dict(alert_id=2, alert_type='to_er', patient_id=er_live_pid, location_id=home[er_live_pid], urgency_level=1,
          description='Fall at home, cannot stand up, possible hip fracture.', raised_by=pat_user[er_live_pid],
          reported_at=NOW("- interval '45 minutes'"), status='dispatched', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
-    dict(alert_id=3, alert_type='to_er', patient_id=er_done_pid, location_id=home[er_done_pid], urgency_level=2,
-         description='Chest pain for 20 minutes, sweating.', raised_by=pat_user[er_done_pid],
+    dict(alert_id=3, alert_type='to_er', patient_id=er_done_pid, location_id=market_N, urgency_level=2,
+         description='Chest pain for 20 minutes at the morning market, sweating.', raised_by=pat_user[er_done_pid],
          reported_at=T(-1, 1125), status='resolved', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
     dict(alert_id=4, alert_type='urgent_doctor', patient_id=urgent_pid, location_id=home[urgent_pid], urgency_level=1,
          description='Blood sugar 38 mg/dL and confused; family needs a doctor on video now.', raised_by=pat_user[urgent_pid],
@@ -492,6 +535,17 @@ alerts = [
     dict(alert_id=6, alert_type='to_er', patient_id=first(lambda p: p['zone'] == 'E' and p['patient_id'] in pat_user and p['patient_id'] not in (er_open_pid, urgent_pid)),
          location_id=park, urgency_level=3, description='Alarm button pressed by mistake during a walk.',
          raised_by=ADMIN, reported_at=T(-3, 1000), status='cancelled', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
+]
+_taken = {a['patient_id'] for a in alerts}
+_p7 = first(lambda p: p['zone'] == 'E' and p['patient_id'] in pat_user and p['patient_id'] not in _taken)
+_p8 = first(lambda p: p['zone'] == 'X' and p['patient_id'] in pat_user and p['patient_id'] not in _taken)
+alerts += [
+    dict(alert_id=7, alert_type='to_er', patient_id=_p7, location_id=station_E, urgency_level=2,
+         description='Fainted at the railway station; woke up quickly and family took them home.', raised_by=pat_user[_p7],
+         reported_at=T(-6, 1010), status='cancelled', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
+    dict(alert_id=8, alert_type='to_er', patient_id=_p8, location_id=bikepath_X, urgency_level=3,
+         description='Dizzy after a long bike ride; felt better after resting and drinking water.', raised_by=pat_user[_p8],
+         reported_at=T(-10, 960), status='cancelled', assigned_doctor_id=None, doctor_assigned_at=None, appointment_id=None),
 ]
 dispatches = [
     dict(dispatch_id=1, alert_id=1, patrol_car_id=4, proposal_rank=1, est_minutes=7.5, status='proposed', proposed_at=NOW("- interval '7 minutes'"), confirmed_by=None, confirmed_at=None, acknowledged_at=None),
@@ -508,7 +562,7 @@ er_live_trip = dict(trip_id=len(trips) + 1, kind='emergency_to_er', patient_id=e
                     day=0, pick=None, arr=None)
 trips.append(er_live_trip)
 trips.append(dict(trip_id=len(trips) + 1, kind='emergency_to_er', patient_id=er_done_pid, appointment_id=None, alert_id=3,
-                  pickup_location_id=home[er_done_pid], destination_location_id=hospital, mobility_need='stretcher', notes=None,
+                  pickup_location_id=market_N, destination_location_id=hospital, mobility_need='stretcher', notes=None,
                   patrol_car_id=1, status='arrived', planned_pickup_at=T(-1, 1140), planned_arrival_at=T(-1, 1160),
                   picked_up_at=T(-1, 1141), arrived_at=T(-1, 1158), requested_by=ADMIN, requested_at=T(-1, 1129), day=-1, pick=1140, arr=1160))
 
@@ -810,8 +864,9 @@ BEGIN
     RETURN;
   END IF;
   UPDATE location l SET geom = (SELECT v.the_geom FROM ways_vertices_pgr v ORDER BY v.the_geom <-> l.geom LIMIT 1);
+  -- Street name of the nearest road: English (OSM name:en) when the map has one, otherwise the Chinese name.
   UPDATE location l SET address = regexp_replace(l.address, '^Synthetic address',
-           format('No. %s, %s', (l.location_id * 37) % 280 + 1,
+           concat_ws(', ', 'No. ' || ((l.location_id * 37) % 280 + 1),
                   (SELECT w.name FROM ways w WHERE w.name IS NOT NULL ORDER BY w.the_geom <-> l.geom LIMIT 1)))
    WHERE l.address LIKE 'Synthetic address%';
 END $$;

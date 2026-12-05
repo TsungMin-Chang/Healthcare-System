@@ -26,7 +26,7 @@ CREATE TABLE area (  -- -> Neo4j node :Area
 CREATE TABLE location (  -- -> Neo4j node :Location
   location_id SERIAL PRIMARY KEY,
   address TEXT,
-  location_type TEXT NOT NULL CHECK (location_type IN ('home','hospital','clinic','depot','emergency','other')),
+  location_type TEXT NOT NULL CHECK (location_type IN ('home','clinic','depot','emergency','other')),
   geom geometry(Point,4326) NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

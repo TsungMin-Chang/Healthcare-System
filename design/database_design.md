@@ -121,7 +121,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 - `appointment.modality` and `care_request.modality`: `Hospital` / `HomeVisit` / `Remote` (was `Offline` / `Remote`); `diagnosis.modality` also allows `Emergency`. Only a home visit can have a car; only a remote appointment can have a `video_link`.
 - `emergency_alert`: `alert_type` (`to_er` / `urgent_doctor`), `assigned_doctor_id`, `doctor_assigned_at`.
 - `route_stop`: `stop_type` (`depot` / `home_visit` / `pickup` / `dropoff`) and `trip_id` (replaces `alert_id`).
-- `location_type` `hospital`; the one `clinic` row is the hospital.
+- The hospital is the one `clinic` row (its location has `location_type='clinic'`, as in v2).
 - Triggers: `check_car_free` (no home visit and trip of one car at the same time; pickups only for hospital appointments), `evidence_retention` (evidence retention date), and deleting a diagnosis deletes its evidence rows (still blocked while under retention).
 
 **v2**

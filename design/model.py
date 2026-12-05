@@ -68,7 +68,7 @@ ent('area','spatial',[('area_id','SERIAL','PK'),('area_name','TEXT NOT NULL','')
   ('required_from','TIME',''),('required_to','TIME',''),
   ('geom','geometry(MultiPolygon,4326) NOT NULL','')], graph=N('Area'))
 ent('location','spatial',[('location_id','SERIAL','PK'),('address','TEXT',''),
-  ('location_type',"TEXT NOT NULL CHECK (location_type IN ('home','hospital','clinic','depot','emergency','other'))",''),
+  ('location_type',"TEXT NOT NULL CHECK (location_type IN ('home','clinic','depot','emergency','other'))",''),
   ('geom','geometry(Point,4326) NOT NULL','')], graph=N('Location'))
 ent('patient_location','spatial',[('patient_location_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
   ('location_id','INT NOT NULL REFERENCES location','FK'),('label','TEXT',''),('is_primary','BOOLEAN NOT NULL DEFAULT false',''),
