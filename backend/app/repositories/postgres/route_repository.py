@@ -33,7 +33,10 @@ class RouteRepository(PostgresRepository):
 
     def stops(self, route_id: int) -> list[Row]:
         """Stops in order, with their point; `alert_id` is NULL on v3 (stops there point to trips)."""
-        alert = "s.alert_id" if not is_v3(self.session) else "NULL::int AS alert_id"
+        if is_v3(self.session):
+            alert = "NULL::int AS alert_id, s.stop_type, s.trip_id"
+        else:
+            alert = "s.alert_id, NULL::text AS stop_type, NULL::int AS trip_id"
         return list(
             self.session.execute(
                 text(
@@ -89,7 +92,7 @@ class RouteRepository(PostgresRepository):
         """Insert a route (geometry as GeoJSON in `values['geojson']`, may be None) and its stops.
 
         Each stop: stop_seq, location_id, appointment_id, eta, delay_minutes, reachable, and on v3
-        stop_type ('depot' or 'home_visit').
+        stop_type ('depot', 'home_visit', 'pickup', 'dropoff') and trip_id.
         """
         route_id = self.session.execute(
             text(
@@ -105,14 +108,33 @@ class RouteRepository(PostgresRepository):
         for stop in stops:
             if v3:
                 sql = (
-                    "INSERT INTO route_stop (route_id, stop_seq, location_id, stop_type, appointment_id, eta, "
+                    "INSERT INTO route_stop (route_id, stop_seq, location_id, stop_type, appointment_id, trip_id, eta, "
                     "                        delay_minutes, reachable) "
-                    "VALUES (:route_id, :stop_seq, :location_id, :stop_type, :appointment_id, :eta, :delay_minutes, :reachable)"
+                    "VALUES (:route_id, :stop_seq, :location_id, :stop_type, :appointment_id, :trip_id, :eta, "
+                    "        :delay_minutes, :reachable)"
                 )
             else:
                 sql = (
                     "INSERT INTO route_stop (route_id, stop_seq, location_id, appointment_id, eta, delay_minutes, reachable) "
                     "VALUES (:route_id, :stop_seq, :location_id, :appointment_id, :eta, :delay_minutes, :reachable)"
                 )
-            self.session.execute(text(sql), {"stop_type": None, **stop, "route_id": route_id})
+            self.session.execute(text(sql), {"stop_type": None, "trip_id": None, **stop, "route_id": route_id})
         return route_id
+
+    def fixed_trip_stops(self, patrol_car_id: int, day_start, day_end) -> list[Row]:
+        """v3: the car's pickups that day (booked times), with both ends' coordinates."""
+        return list(
+            self.session.execute(
+                text(
+                    "SELECT t.trip_id, t.pickup_location_id, ST_X(lp.geom) AS p_lon, ST_Y(lp.geom) AS p_lat, "
+                    "       t.destination_location_id, ST_X(ld.geom) AS d_lon, ST_Y(ld.geom) AS d_lat, "
+                    "       t.planned_pickup_at, t.planned_arrival_at "
+                    "  FROM trip t JOIN location lp ON lp.location_id = t.pickup_location_id "
+                    "  JOIN location ld ON ld.location_id = t.destination_location_id "
+                    " WHERE t.patrol_car_id = :car AND t.status IN ('scheduled', 'en_route', 'picked_up', 'arrived') "
+                    "   AND t.planned_pickup_at >= :s AND t.planned_pickup_at < :e "
+                    " ORDER BY t.planned_pickup_at"
+                ),
+                {"car": patrol_car_id, "s": day_start, "e": day_end},
+            ).all()
+        )
