@@ -252,11 +252,11 @@ for p in patients:
 # Other places some patients spend time (SD-001): work, a day care centre, a relative's home.
 # Fixed points (no random numbers), so the rest of the demo data stays the same.
 PLACES = {
-    'work_N': ('other', 120.9600, 24.8240, 'Office building, North District, Hsinchu City (synthetic)'),
-    'work_E': ('other', 121.0050, 24.7800, 'Office park, East District, Hsinchu City (synthetic)'),
-    'daycare_N': ('other', 120.9550, 24.8180, 'Day care centre for seniors, North District, Hsinchu City (synthetic)'),
-    'daycare_E': ('other', 120.9900, 24.8000, 'Day care centre for seniors, East District, Hsinchu City (synthetic)'),
-    'daycare_X': ('other', 120.9350, 24.7700, 'Day care centre for seniors, Xiangshan District, Hsinchu City (synthetic)'),
+    'work_N': ('other', 120.9600, 24.8240, 'Office building, Synthetic address, North District, Hsinchu City'),
+    'work_E': ('other', 121.0050, 24.7800, 'Office park, Synthetic address, East District, Hsinchu City'),
+    'daycare_N': ('other', 120.9550, 24.8180, 'Day care centre for seniors, Synthetic address, North District, Hsinchu City'),
+    'daycare_E': ('other', 120.9900, 24.8000, 'Day care centre for seniors, Synthetic address, East District, Hsinchu City'),
+    'daycare_X': ('other', 120.9350, 24.7700, 'Day care centre for seniors, Synthetic address, Xiangshan District, Hsinchu City'),
     'family_E': ('home', 121.0100, 24.7900, synthetic_address('E')),
 }
 place = {k: add_location(*v) for k, v in PLACES.items()}
@@ -267,12 +267,12 @@ for pid, key, label in [(9, 'work_N', 'work (weekdays)'), (18, 'work_E', 'work (
     patient_locations.append(dict(patient_id=pid, location_id=place[key], label=label, is_primary=False,
                                   valid_from=T(-200, 600), valid_to=None))
 for i, r in enumerate(patient_locations, 1): r['patient_location_id'] = i
-park = add_location('emergency', *rand_point(ZONES['E']['box']), 'Riverside park, East District, Hsinchu City (synthetic)')
+park = add_location('emergency', *rand_point(ZONES['E']['box']), 'Riverside park, Synthetic address, East District, Hsinchu City')
 # More places where emergencies happen away from home (RT-005)
-market_E = add_location('emergency', 120.9950, 24.7950, 'Traditional market, East District, Hsinchu City (synthetic)')
-market_N = add_location('emergency', 120.9625, 24.8300, 'Morning market, North District, Hsinchu City (synthetic)')
-station_E = add_location('emergency', 120.9860, 24.8050, 'Railway station plaza, East District, Hsinchu City (synthetic)')
-bikepath_X = add_location('emergency', 120.9300, 24.7900, 'Seaside bike path, Xiangshan District, Hsinchu City (synthetic)')
+market_E = add_location('emergency', 120.9950, 24.7950, 'Traditional market, Synthetic address, East District, Hsinchu City')
+market_N = add_location('emergency', 120.9625, 24.8300, 'Morning market, Synthetic address, North District, Hsinchu City')
+station_E = add_location('emergency', 120.9860, 24.8050, 'Railway station plaza, Synthetic address, East District, Hsinchu City')
+bikepath_X = add_location('emergency', 120.9300, 24.7900, 'Seaside bike path, Synthetic address, Xiangshan District, Hsinchu City')
 
 # patrol cars
 cars = []
@@ -865,10 +865,10 @@ BEGIN
   END IF;
   UPDATE location l SET geom = (SELECT v.the_geom FROM ways_vertices_pgr v ORDER BY v.the_geom <-> l.geom LIMIT 1);
   -- Street name of the nearest road: English (OSM name:en) when the map has one, otherwise the Chinese name.
-  UPDATE location l SET address = regexp_replace(l.address, '^Synthetic address',
+  UPDATE location l SET address = regexp_replace(l.address, 'Synthetic address',
            concat_ws(', ', 'No. ' || ((l.location_id * 37) % 280 + 1),
                   (SELECT w.name FROM ways w WHERE w.name IS NOT NULL ORDER BY w.the_geom <-> l.geom LIMIT 1)))
-   WHERE l.address LIKE 'Synthetic address%';
+   WHERE l.address LIKE '%Synthetic address%';
 END $$;
 """)
 insert('clinic', ['clinic_id', 'name', 'phone', 'location_id'], clinic_rows)
