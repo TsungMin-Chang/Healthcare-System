@@ -822,12 +822,10 @@ INSERT INTO appointment (appointment_id, patient_id, doctor_id, patrol_car_id, l
   (106, 38, 12, NULL, 47, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 12 AND starts_at = pg_temp.ts(14, '14:00')), 65, 'Remote', pg_temp.ts(14,'14:00'), pg_temp.ts(14,'14:30'), 3, 'confirmed'),
   (107, 35, 9, NULL, 44, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 9 AND starts_at = pg_temp.ts(14, '15:30')), 66, 'Remote', pg_temp.ts(14,'15:30'), pg_temp.ts(14,'16:00'), 2, 'requested'),
   (108, 15, 5, 3, 24, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 5 AND starts_at = pg_temp.ts(6, '11:00')), 54, 'Offline', pg_temp.ts(6,'11:00'), pg_temp.ts(6,'11:30'), 3, 'confirmed'),
-  (109, 2, 1, 1, 9, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 1 AND starts_at = pg_temp.ts(3, '09:00')), NULL, 'Offline', pg_temp.ts(3,'09:00'), pg_temp.ts(3,'09:30'), 3, 'confirmed'),
+  (109, 10, 2, 1, 19, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 2 AND starts_at = pg_temp.ts(3, '09:00')), NULL, 'Offline', pg_temp.ts(3,'09:00'), pg_temp.ts(3,'09:30'), 3, 'confirmed'),
   (110, 3, 2, 1, 10, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 2 AND starts_at = pg_temp.ts(3, '09:30')), NULL, 'Offline', pg_temp.ts(3,'09:30'), pg_temp.ts(3,'10:00'), 3, 'confirmed'),
-  (111, 6, 1, 1, 14, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 1 AND starts_at = pg_temp.ts(3, '10:30')), NULL, 'Offline', pg_temp.ts(3,'10:30'), pg_temp.ts(3,'11:00'), 3, 'confirmed'),
-  (112, 10, 2, 1, 19, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 2 AND starts_at = pg_temp.ts(3, '11:00')), NULL, 'Offline', pg_temp.ts(3,'11:00'), pg_temp.ts(3,'11:30'), 3, 'confirmed'),
-  (113, 11, 1, 1, 20, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 1 AND starts_at = pg_temp.ts(3, '14:00')), NULL, 'Offline', pg_temp.ts(3,'14:00'), pg_temp.ts(3,'14:30'), 3, 'confirmed'),
-  (114, 12, 2, 1, 21, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 2 AND starts_at = pg_temp.ts(3, '15:00')), NULL, 'Offline', pg_temp.ts(3,'15:00'), pg_temp.ts(3,'15:30'), 3, 'confirmed');
+  (111, 2, 1, 1, 9, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 1 AND starts_at = pg_temp.ts(3, '10:00')), NULL, 'Offline', pg_temp.ts(3,'10:00'), pg_temp.ts(3,'10:30'), 3, 'confirmed'),
+  (112, 6, 1, 1, 14, (SELECT slot_id FROM doctor_slot WHERE doctor_id = 1 AND starts_at = pg_temp.ts(3, '10:30')), NULL, 'Offline', pg_temp.ts(3,'10:30'), pg_temp.ts(3,'11:00'), 3, 'confirmed');
 
 INSERT INTO emergency_alert (alert_id, patient_id, location_id, urgency_level, description, raised_by, reported_at, status, appointment_id) VALUES
   (1, 15, 57, 1, 'Sudden shortness of breath at the market; pulse oximeter shows SpO2 88%.', 43, (now() - interval '8 minutes'), 'open', NULL),
@@ -1715,7 +1713,7 @@ INSERT INTO backup_log (started_at, finished_at, target_uri, size_bytes, checksu
 
 -- one failed graph sync event (GFR-005 demo); every other insert above queued a pending event through the triggers
 INSERT INTO graph_sync_outbox (entity, entity_id, op, status, attempts, last_error, created_at)
-VALUES ('appointment', '114', 'upsert', 'failed', 5, 'ServiceUnavailable: could not connect to Neo4j (synthetic)', now() - interval '1 hour');
+VALUES ('appointment', '112', 'upsert', 'failed', 5, 'ServiceUnavailable: could not connect to Neo4j (synthetic)', now() - interval '1 hour');
 
 -- move every id sequence past the ids used above
 DO $$
