@@ -39,3 +39,7 @@ desktop.ini
 # road network (large, re-created by db/roads/osm_to_pgrouting.py)
 db/roads/hsinchu.osm
 db/roads/hsinchu_roads.sql
+
+# per-version database settings (contain passwords)
+.env.v2
+.env.v3
