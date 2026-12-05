@@ -328,15 +328,25 @@ class SpatialService:
 
     # ------------------------------------------------------------ SD-003 visit order and route for one car and day
     def plan_route(self, body: RoutePlanCreate) -> RouteRead:
-        """SD-003: snap stops to junctions, road-distance matrix (pgr_dijkstraCostMatrix), visit order
-        (pgr_TSP), road path between consecutive stops (pgr_dijkstra). Saved as a new route version."""
+        """SD-003: the car's day, saved as a new route version.
+
+        * Home visits are split into a morning block (booked before 12:00) and an afternoon block.
+          Inside each block the visit order is the shortest total road distance: stops snapped to
+          junctions, distance matrix (pgr_dijkstraCostMatrix), order (pgr_TSP). The car reaches the
+          first visit of a block no earlier than that block's first booked time, then drives on
+          without waiting (patients are told "morning" or "afternoon").
+        * v3: pickups and drop-offs (PAT-003) keep their booked times and are merged into the day in
+          time order; they are not part of the optimization.
+        * The road path between consecutive stops comes from pgr_dijkstra.
+        """
         self._need_roads()
         if self._cars.get(body.patrol_car_id) is None:
             raise NotFound("Patrol car", body.patrol_car_id)
         if self._areas.get(body.area_id) is None:
             raise NotFound("Area", body.area_id)
 
-        day_start, day_end = local_day_bounds(body.route_date, self._settings.tz)
+        tz = self._settings.tz
+        day_start, day_end = local_day_bounds(body.route_date, tz)
         visits = self._appointments.visits_for_route(
             body.patrol_car_id, day_start, day_end, body.area_id, body.appointment_ids
         )
@@ -344,8 +354,10 @@ class SpatialService:
             missing = set(body.appointment_ids) - {v.appointment_id for v in visits}
             if missing:
                 raise NotFound("Appointment", ", ".join(str(m) for m in sorted(missing)))
-        if not visits:
-            raise ApiError(409, "nothing_to_plan", "The car has no home visits in this area on that day.")
+        v3 = is_v3(self._session)
+        trips = self._routes.fixed_trip_stops(body.patrol_car_id, day_start, day_end) if v3 else []
+        if not visits and not trips:
+            raise ApiError(409, "nothing_to_plan", "The car has no home visits or pickups in this area on that day.")
 
         # start point: the given point, else the car's depot (a depot stop is saved only for the depot)
         depot = self._cars.depot(body.patrol_car_id)
@@ -359,55 +371,69 @@ class SpatialService:
 
         start_vid = self._snap(start_lon, start_lat)
         visit_vid = {v.appointment_id: self._snap(v.lon, v.lat) for v in visits}
-        vertices = sorted({start_vid, *visit_vid.values()})
 
-        # junctions that the road network connects to the start; others are unreachable
+        # junctions that the road network connects to the start; other visits are unreachable
+        vertices = sorted({start_vid, *visit_vid.values()})
         matrix = self._routing.cost_matrix(vertices, "length") if len(vertices) > 1 else []
         connected = {start_vid} | {r.end_vid for r in matrix if r.start_vid == start_vid}
         reachable = [v for v in visits if visit_vid[v.appointment_id] in connected]
         unreachable = [v for v in visits if visit_vid[v.appointment_id] not in connected]
 
-        # visit order over the reachable junctions
-        tour_vertices = sorted({visit_vid[v.appointment_id] for v in reachable} - {start_vid})
-        if len(tour_vertices) <= 1:
-            order = tour_vertices
-        else:
-            order = [n for n in self._routing.tsp_order([start_vid, *tour_vertices], start_vid) if n != start_vid]
-        rank = {vid: i for i, vid in enumerate(order)}
-        ordered = sorted(reachable, key=lambda v: (rank.get(visit_vid[v.appointment_id], -1), v.scheduled_start))
-
-        # drive the legs in that order; ETAs from the car's first shift (or 08:00), waiting for each visit's start
-        first = self._cars.first_shift_start(body.patrol_car_id, postgres_day_of_week(day_start)) or time(8, 0)
-        clock = datetime.combine(body.route_date, first, tzinfo=self._settings.tz)
-        coordinates, meters, seconds = [], 0.0, 0.0
-        stops: list[dict] = []
-        v3 = is_v3(self._session)
-        if start_location_id is not None:
-            stops.append(dict(stop_seq=0, location_id=start_location_id, appointment_id=None, eta=clock,
-                              delay_minutes=None, reachable=True, stop_type="depot" if v3 else None))
+        # morning and afternoon blocks, each in pgr_TSP order (the afternoon starts where the morning ended)
+        items: list[dict] = []
         here = start_vid
-        for visit in ordered:
-            target = visit_vid[visit.appointment_id]
-            leg = self._routing.shortest_path(here, target, "length")
-            if leg is not None and leg.geometry:
-                coordinates += leg.geometry["coordinates"][1 if coordinates else 0:]
-            leg_m = float(leg.meters) if leg else 0.0
-            leg_s = float(leg.seconds) if leg else 0.0
-            meters, seconds = meters + leg_m, seconds + leg_s
-            arrival = clock + timedelta(seconds=leg_s)
-            late = (arrival - visit.scheduled_start).total_seconds() / 60
-            stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
-                              eta=arrival, delay_minutes=round(late, 1) if late > 0 else None, reachable=True,
-                              stop_type="home_visit" if v3 else None))
-            clock = max(arrival, visit.scheduled_start) + (visit.scheduled_end - visit.scheduled_start)
-            here = target
+        for block in (
+            [v for v in reachable if v.scheduled_start.astimezone(tz).time() < NOON],
+            [v for v in reachable if v.scheduled_start.astimezone(tz).time() >= NOON],
+        ):
+            order = self._tsp_block(here, block, visit_vid)
+            first_booked = min((v.scheduled_start for v in block), default=None)
+            for i, v in enumerate(order):
+                items.append(dict(kind="home_visit", vid=visit_vid[v.appointment_id], location_id=v.location_id,
+                                  appointment_id=v.appointment_id, trip_id=None, planned=None,
+                                  not_before=first_booked if i == 0 else None,
+                                  duration=v.scheduled_end - v.scheduled_start))
+            if order:
+                here = visit_vid[order[-1].appointment_id]
+
+        # v3: pickups and drop-offs at their booked times, merged into the day by time
+        clock0 = datetime.combine(
+            body.route_date, self._cars.first_shift_start(body.patrol_car_id, postgres_day_of_week(day_start)) or time(8, 0),
+            tzinfo=tz,
+        )
+        legs: dict = {}
+        if trips:
+            fixed = []
+            for t in trips:
+                fixed.append(dict(kind="pickup", vid=self._snap(t.p_lon, t.p_lat), location_id=t.pickup_location_id,
+                                  appointment_id=None, trip_id=t.trip_id, planned=t.planned_pickup_at,
+                                  not_before=None, duration=timedelta(0)))
+                fixed.append(dict(kind="dropoff", vid=self._snap(t.d_lon, t.d_lat), location_id=t.destination_location_id,
+                                  appointment_id=None, trip_id=t.trip_id, planned=t.planned_arrival_at,
+                                  not_before=None, duration=timedelta(0)))
+            tentative, *_ = self._drive(items, start_vid, clock0, legs)
+            for item, eta in zip(items, tentative):
+                item["sort_at"] = eta["eta"]
+            for item in fixed:
+                item["sort_at"] = item["planned"]
+            items = sorted(items + fixed, key=lambda x: x["sort_at"])   # stable: visits keep their TSP order
+
+        timeline, coordinates, meters, seconds = self._drive(items, start_vid, clock0, legs)
+
+        stops: list[dict] = []
+        if start_location_id is not None:
+            stops.append(dict(stop_seq=0, location_id=start_location_id, appointment_id=None, trip_id=None, eta=clock0,
+                              delay_minutes=None, reachable=True, stop_type="depot" if v3 else None))
+        for item, result in zip(items, timeline):
+            stops.append(dict(stop_seq=len(stops), location_id=item["location_id"], appointment_id=item["appointment_id"],
+                              trip_id=item["trip_id"], eta=result["eta"], delay_minutes=result["delay"], reachable=True,
+                              stop_type=item["kind"] if v3 else None))
         for visit in unreachable:
             stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
-                              eta=None, delay_minutes=None, reachable=False, stop_type="home_visit" if v3 else None))
+                              trip_id=None, eta=None, delay_minutes=None, reachable=False,
+                              stop_type="home_visit" if v3 else None))
 
-        geojson = None
-        if len(coordinates) >= 2:
-            geojson = json.dumps({"type": "LineString", "coordinates": coordinates})
+        geojson = json.dumps({"type": "LineString", "coordinates": coordinates}) if len(coordinates) >= 2 else None
         with database_errors(self._session):
             previous = self._routes.active_for(body.patrol_car_id, body.route_date)
             if previous is not None:
@@ -421,6 +447,47 @@ class SpatialService:
             )
             self._session.commit()
         return self.get_route(route_id, None)
+
+    def _tsp_block(self, start_vid: int, block: list, visit_vid: dict) -> list:
+        """Visits of one block in pgr_TSP order (shortest total road distance) starting at `start_vid`."""
+        tour = sorted({visit_vid[v.appointment_id] for v in block} - {start_vid})
+        if len(tour) <= 1:
+            order = tour
+        else:
+            order = [n for n in self._routing.tsp_order([start_vid, *tour], start_vid) if n != start_vid]
+        rank = {vid: i for i, vid in enumerate(order)}
+        return sorted(block, key=lambda v: (rank.get(visit_vid[v.appointment_id], -1), v.scheduled_start))
+
+    def _drive(self, items: list[dict], start_vid: int, clock, legs: dict):
+        """Drive the stops in order: road path per leg, ETA per stop.
+
+        A home visit that opens a block is not reached before the block's first booked time; other
+        visits follow without waiting. A pickup or drop-off waits for its booked time and reports
+        how late it is. Returns (per-stop eta/delay, line coordinates, metres, seconds)."""
+        here, coordinates, meters, seconds, out = start_vid, [], 0.0, 0.0, []
+        for item in items:
+            key = (here, item["vid"])
+            if key not in legs:
+                legs[key] = self._routing.shortest_path(here, item["vid"], "length")
+            leg = legs[key]
+            if leg is not None and leg.geometry:
+                coordinates += leg.geometry["coordinates"][1 if coordinates else 0:]
+            leg_s = float(leg.seconds) if leg else 0.0
+            meters += float(leg.meters) if leg else 0.0
+            seconds += leg_s
+            arrival = clock + timedelta(seconds=leg_s)
+            delay = None
+            if item["kind"] == "home_visit":
+                eta = max(arrival, item["not_before"]) if item["not_before"] else arrival
+                clock = eta + item["duration"]
+            else:
+                late = (arrival - item["planned"]).total_seconds() / 60
+                delay = round(late, 1) if late > 0 else None
+                eta = max(arrival, item["planned"])
+                clock = eta
+            out.append({"eta": eta, "delay": delay})
+            here = item["vid"]
+        return out, coordinates, meters, seconds
 
     # ------------------------------------------------------------ SD-004 routes for the map
     def _crew_may_see(self, principal: Principal | None, patrol_car_id: int, route_date) -> bool:
@@ -505,6 +572,9 @@ class SpatialService:
                 affected_appointments=[AppointmentBrief.model_validate(v) for v in affected.values()],
             ))
         return CoverageGapReport(date=query.date, computed_at=now_in(tz), gaps=gaps, fully_covered_area_ids=fully_covered)
+
+
+NOON = time(12, 0)   # morning block: home visits booked before noon
 
 
 def _union(periods: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
