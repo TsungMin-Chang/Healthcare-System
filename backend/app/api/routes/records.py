@@ -82,39 +82,57 @@ def create_retention_rule(
 
 # ---------------------------------------------------------------- destruction
 @router.get("/destruction-requests", dependencies=[allow(R)])
-def list_destruction_requests(filters: Annotated[DestructionRequestFilter, Query()]) -> Page[DestructionRequestRead]:
+def list_destruction_requests(
+    filters: Annotated[DestructionRequestFilter, Query()],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> Page[DestructionRequestRead]:
     """List destruction requests by status. (DM-003)"""
-    raise NotImplementedYet()
+    return service.list_destruction_requests(filters)
 
 
 @router.post(
     "/destruction-requests", status_code=status.HTTP_201_CREATED, dependencies=[allow(R)], responses=NOT_FOUND_OR_CONFLICT
 )
-def create_destruction_request(body: DestructionRequestCreate) -> DestructionRequestRead:
+def create_destruction_request(
+    body: DestructionRequestCreate,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> DestructionRequestRead:
     """Request destruction of a record whose retention has ended; 409 `under_retention` otherwise. (DM-003)"""
-    raise NotImplementedYet()
+    return service.create_destruction_request(body, principal)
 
 
 @router.get("/destruction-requests/{request_id}", dependencies=[allow(R)], responses=NOT_FOUND)
-def get_destruction_request(request_id: PathId) -> DestructionRequestRead:
+def get_destruction_request(
+    request_id: PathId,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> DestructionRequestRead:
     """Get one destruction request. (DM-003)"""
-    raise NotImplementedYet()
+    return service.get_destruction_request(request_id)
 
 
 @router.patch("/destruction-requests/{request_id}", dependencies=[allow(R)], responses=NOT_FOUND_OR_CONFLICT)
-def decide_destruction_request(request_id: PathId, body: DestructionDecision) -> DestructionRequestRead:
+def decide_destruction_request(
+    request_id: PathId,
+    body: DestructionDecision,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> DestructionRequestRead:
     """Approve or reject a destruction request; approval destroys the record. (DM-003, DM-004)
 
     Approval deletes the stored file and the rows and writes `destruction_log` (IDs, hash,
     method, approver; no clinical content) in one transaction.
     """
-    raise NotImplementedYet()
+    return service.decide_destruction(request_id, body, principal)
 
 
 @router.get("/destruction-logs", dependencies=[allow(R)])
-def list_destruction_logs(page: Annotated[PageQuery, Query()]) -> Page[DestructionLogRead]:
+def list_destruction_logs(
+    page: Annotated[PageQuery, Query()],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> Page[DestructionLogRead]:
     """The append-only record of destroyed records. (DM-004)"""
-    raise NotImplementedYet()
+    return service.list_destruction_logs(page)
 
 
 # ---------------------------------------------------------------- signatures

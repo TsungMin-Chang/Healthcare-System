@@ -32,4 +32,8 @@ class EvidenceStore:
 
     def delete(self, storage_uri: str) -> None:
         """DM-004: remove the file so it cannot be recovered through the application."""
-        raise NotImplementedError
+        root = self._root.resolve()
+        path = (root / storage_uri).resolve()
+        if root not in path.parents:
+            raise ValueError(f"storage_uri is outside the evidence store: {storage_uri}")
+        path.unlink(missing_ok=True)

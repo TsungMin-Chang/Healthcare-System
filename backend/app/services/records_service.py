@@ -8,14 +8,19 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
+from app.core.storage import EvidenceStore
 from app.repositories.postgres.consent_repository import ConsentRepository
 from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
 from app.repositories.postgres.signature_repository import SignatureRepository
+from app.schemas.common import Page, PageQuery
 from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
-from app.schemas.enums import Role
+from app.schemas.enums import DestructionStatus, Role
 from app.schemas.records import (
     DestructionDecision,
+    DestructionLogRead,
+    DestructionRequestCreate,
+    DestructionRequestFilter,
     DestructionRequestRead,
     ExpiringRecord,
     ExpiringRecordQuery,
@@ -157,9 +162,94 @@ class RecordsService:
         self._session.commit()
         return NoticeAckRead.model_validate(row)
 
+        # ------------------------------------------------------------ destruction (DM-003, DM-004)
+    def list_destruction_requests(self, filters: DestructionRequestFilter) -> Page[DestructionRequestRead]:
+        repo = RetentionRepository(self._session)
+        status = filters.status.value if filters.status else None
+        rows = repo.list_requests(status, filters.limit, filters.offset)
+        return Page[DestructionRequestRead](
+            items=[DestructionRequestRead(**row._mapping) for row in rows],
+            total=repo.count_requests(status),
+            limit=filters.limit,
+            offset=filters.offset,
+        )
+
+    def get_destruction_request(self, request_id: int) -> DestructionRequestRead:
+        row = RetentionRepository(self._session).get_request(request_id)
+        if row is None:
+            raise NotFound("destruction_request", request_id)
+        return DestructionRequestRead(**row._mapping)
+
+    def create_destruction_request(self, body: DestructionRequestCreate, principal: Principal) -> DestructionRequestRead:
+        """DM-003: only records whose retention has ended can be requested."""
+        repo = RetentionRepository(self._session)
+        record_type = body.record_type.value
+        record = repo.get_record_for_destruction(record_type, body.record_id)
+        if record is None:
+            raise NotFound(record_type, body.record_id)
+        if record.under_retention:
+            raise Conflict(
+                "under_retention",
+                f"{record_type} {body.record_id} (or one of its evidence files) is still under retention.",
+            )
+        if repo.has_open_request(record_type, body.record_id):
+            raise Conflict("destruction_request_exists", f"{record_type} {body.record_id} already has an open request.")
+        request_id = repo.insert_request(record_type, body.record_id, principal.user_id)
+        self._session.commit()
+        return self.get_destruction_request(request_id)
+
     def decide_destruction(self, request_id: int, body: DestructionDecision, principal: Principal) -> DestructionRequestRead:
         """DM-003 / DM-004: on approval delete the stored file, then the rows, and write destruction_log."""
-        raise NotImplementedError
+        repo = RetentionRepository(self._session)
+        request = repo.get_request(request_id, for_update=True)
+        if request is None:
+            raise NotFound("destruction_request", request_id)
+        if request.status != DestructionStatus.pending:
+            raise Conflict("already_decided", f"Destruction request {request_id} is already {request.status}.")
+
+        if body.status == DestructionStatus.rejected:
+            repo.set_request_status(request_id, DestructionStatus.rejected.value, principal.user_id)
+            self._session.commit()
+            return self.get_destruction_request(request_id)
+
+        # Check again: the record may have changed since the request was made.
+        record = repo.get_record_for_destruction(request.record_type, request.record_id)
+        if record is None:
+            raise NotFound(request.record_type, request.record_id)
+        if record.under_retention:
+            raise Conflict("under_retention", f"{request.record_type} {request.record_id} is still under retention.")
+
+        repo.set_request_status(request_id, DestructionStatus.approved.value, principal.user_id)
+        self._destroy(repo, request.record_type, record, principal.user_id)
+        repo.set_request_status(request_id, DestructionStatus.done.value, principal.user_id)
+        self._session.commit()  # rows deleted + destruction_log written in one transaction
+        return self.get_destruction_request(request_id)
+
+    def _destroy(self, repo: RetentionRepository, record_type: str, record, approved_by: int) -> None:
+        """DM-004: delete the stored file(s) first, then the rows; log only IDs and hashes."""
+        store = EvidenceStore(self._settings.evidence_dir)
+        if record_type == "evidence":
+            store.delete(record.storage_uri)
+            repo.delete_evidence(record.record_id)
+            repo.insert_log("evidence", record.record_id, record.file_sha256, approved_by, "file_and_row_deleted")
+            return
+        # A diagnosis takes its evidence files with it (evidence_file.diagnosis_id is a FK).
+        for evidence in repo.list_diagnosis_evidence(record.record_id):
+            store.delete(evidence.storage_uri)
+            repo.delete_evidence(evidence.evidence_id)
+            repo.insert_log("evidence", evidence.evidence_id, evidence.sha256, approved_by, "file_and_row_deleted")
+        repo.delete_diagnosis(record.record_id)
+        repo.insert_log("diagnosis", record.record_id, record.file_sha256, approved_by, "row_deleted")
+
+    def list_destruction_logs(self, page: PageQuery) -> Page[DestructionLogRead]:
+        repo = RetentionRepository(self._session)
+        rows = repo.list_logs(page.limit, page.offset)
+        return Page[DestructionLogRead](
+            items=[DestructionLogRead(**row._mapping) for row in rows],
+            total=repo.count_logs(),
+            limit=page.limit,
+            offset=page.offset,
+        )
 
     def verify_integrity(self, evidence_id: int, principal: Principal) -> IntegrityCheckRead:
         """DM-010: re-hash the stored file; update integrity_status / last_verified_at."""
