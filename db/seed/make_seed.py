@@ -931,10 +931,10 @@ insert('resource_unavailability', ['unavailability_id', 'doctor_id', 'patrol_car
 emit('-- requests and bookings')
 insert('care_request', ['request_id', 'patient_id', 'location_id', 'modality', 'window_start', 'window_end', 'specialty_code',
                         'preferred_doctor_id', 'notes', 'status', 'submitted_by', 'submitted_at'], care_requests)
-# Demo for route planning (SD-003): six home visits for car 1 in the North area, 3 days after the load day,
-# four in the morning block and two in the afternoon block. Fixed values, so the rest of the data is unchanged.
+# Demo for route planning (SD-003): four morning home visits for car 1 in the North area, 3 days after the
+# load day, booked in the order of the shortest road route (pgr_TSP). Fixed values, so the rest of the data is unchanged.
 ROUTE_DEMO_DAY = 3
-for pid, doc, t in [(2, 1, 540), (3, 2, 570), (6, 1, 630), (10, 2, 660), (11, 1, 840), (12, 2, 900)]:
+for pid, doc, t in [(2, 1, 540), (6, 1, 570), (10, 2, 600), (3, 2, 630)]:
     clash = [b['appointment_id'] for b in appointments if b['day'] == ROUTE_DEMO_DAY and b['status'] in ('requested', 'confirmed')
              and (b['patient_id'] == pid or ((b['doctor_id'] == doc or b['patrol_car_id'] == 1) and abs(b['t'] - t) < 30))]
     assert not clash, f'route demo visit for patient {pid} clashes with appointment(s) {clash}'
