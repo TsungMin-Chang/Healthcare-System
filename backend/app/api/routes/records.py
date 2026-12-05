@@ -53,9 +53,12 @@ public = APIRouter(tags=["Records management"], responses=problem_responses(422,
 
 # ---------------------------------------------------------------- retention
 @router.get("/expiring-records", dependencies=[allow(R)])
-def list_expiring_records(query: Annotated[ExpiringRecordQuery, Query()]) -> list[ExpiringRecord]:
+def list_expiring_records(
+    query: Annotated[ExpiringRecordQuery, Query()],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> list[ExpiringRecord]:
     """Diagnosis records and evidence files whose retention ends within N days (default 30). (DM-002, DM-001)"""
-    raise NotImplementedYet()
+    return service.list_expiring_records(query)
 
 
 @router.get("/retention-rules", dependencies=[allow(R, A)])

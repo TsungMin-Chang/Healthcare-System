@@ -16,6 +16,8 @@ from app.schemas.enums import Role
 from app.schemas.records import (
     DestructionDecision,
     DestructionRequestRead,
+    ExpiringRecord,
+    ExpiringRecordQuery,
     IntegrityCheckRead,
     NoticeAckCreate,
     NoticeAckRead,
@@ -57,6 +59,14 @@ class RecordsService:
                 f"A {body.record_kind.value} rule effective from {body.effective_from} already exists.",
             )
         return RetentionRuleRead.model_validate(row)
+
+    def list_expiring_records(self, query: ExpiringRecordQuery) -> list[ExpiringRecord]:
+        """DM-002: diagnoses and evidence files whose retention ends within N days, read-only."""
+        rows = RetentionRepository(self._session).expiring_within(query.within_days)
+        records = [ExpiringRecord.model_validate(row) for row in rows]
+        if query.record_type is not None:
+            records = [record for record in records if record.record_type == query.record_type]
+        return records
 
     def list_processing_purposes(self) -> list[ProcessingPurposeRead]:
         """DM-006: every purpose with its lawful basis, read-only, so no commit."""

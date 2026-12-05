@@ -16,7 +16,32 @@ class RetentionRepository(PostgresRepository):
     """Data access only: no business rules, no commits (the service owns the transaction)."""
 
     def expiring_within(self, days: int) -> list[Row]:
-        raise NotImplementedError
+        """Diagnoses and evidence files whose retention ends within days days (DM-002)."""
+        sql = text(
+            "SELECT 'diagnosis' AS record_type, d.diagnosis_id AS record_id, d.patient_id, "
+            "NULL AS file_type, d.retention_until, "
+            "d.retention_until - current_date AS days_left, "
+            "dr.request_id AS pending_destruction_request_id "
+            "FROM diagnosis d "
+            "LEFT JOIN destruction_request dr "
+            "ON dr.diagnosis_id = d.diagnosis_id AND dr.status = 'pending' "
+            "WHERE d.retention_until BETWEEN current_date AND current_date + CAST(:days AS int) "
+            "UNION ALL "
+            "SELECT 'evidence', e.evidence_id, COALESCE(d.patient_id, a.patient_id), e.file_type, "
+            "COALESCE(e.retention_until, d.retention_until), "
+            "COALESCE(e.retention_until, d.retention_until) - current_date, "
+            "dr.request_id "
+            "FROM evidence_file e "
+            "LEFT JOIN diagnosis d ON d.diagnosis_id = e.diagnosis_id "
+            "LEFT JOIN appointment a ON a.appointment_id = e.appointment_id "
+            "LEFT JOIN destruction_request dr "
+            "ON dr.evidence_id = e.evidence_id AND dr.status = 'pending' "
+            "WHERE e.deleted_at IS NULL "
+            "AND COALESCE(e.retention_until, d.retention_until) "
+            "BETWEEN current_date AND current_date + CAST(:days AS int) "
+            "ORDER BY days_left"
+        )
+        return list(self.session.execute(sql, {"days": days}).all())
 
     def list_rules(self) -> list[Row]:
         """ All retention rules, grouped by kind, oldest first (DM-012). """
