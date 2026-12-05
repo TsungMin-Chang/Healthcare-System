@@ -493,6 +493,9 @@ class SpatialService:
             for start, end in uncovered:
                 for visit in self._appointments.home_visits_in_area(area.area_id, start, end, modality):
                     affected[visit.appointment_id] = visit
+                if is_v3(self._session):   # v3: hospital appointments whose pickup falls in the gap
+                    for visit in self._appointments.pickups_in_area(area.area_id, start, end):
+                        affected[visit.appointment_id] = visit
             gaps.append(CoverageGap(
                 area=CoverageAreaRead(area_id=area.area_id, area_name=area.area_name, area_type=area.area_type,
                                       geometry=area.geometry),

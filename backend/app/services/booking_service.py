@@ -97,6 +97,7 @@ class BookingService:
             modality=row.modality,
             scheduled_start=row.scheduled_start,
             scheduled_end=row.scheduled_end,
+            video_link=row.video_link,
             triage_level=row.triage_level,
             status=row.status,
             updated_at=row.updated_at,

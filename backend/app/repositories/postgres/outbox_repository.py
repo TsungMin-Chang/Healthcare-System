@@ -102,6 +102,9 @@ class OutboxRepository(PostgresRepository):
         return [r.k for r in rows]
 
     # ------------------------------------------------------------ reconciliation (GFR-006)
+    def table_exists(self, table: str) -> bool:
+        return self.session.execute(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": f"public.{table}"}).scalar_one()
+
     def ids(self, table: str, key: str) -> list[str]:
         """Every primary key of a projected table, as text (table and key come from the projection map)."""
         return [r[0] for r in self.session.execute(text(f"SELECT {key}::text FROM {table}")).all()]

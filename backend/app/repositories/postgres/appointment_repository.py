@@ -19,6 +19,7 @@ from app.repositories.postgres.sql import fetch_page, update_row
 APPOINTMENT_SELECT = """
 SELECT a.appointment_id, a.patient_id, a.doctor_id, a.patrol_car_id, a.location_id, a.slot_id, a.care_request_id,
        a.modality, a.scheduled_start, a.scheduled_end, a.triage_level, a.status, a.updated_at,
+       to_jsonb(a) ->> 'video_link' AS video_link,  -- v3 column; NULL on v2
        d.full_name AS doctor_name, d.specialty_code,
        c.plate_number, c.status AS car_status,
        l.address, l.location_type, ST_AsGeoJSON(l.geom)::json AS geometry, l.updated_at AS location_updated_at
@@ -146,5 +147,23 @@ class AppointmentRepository(PostgresRepository):
                     " ORDER BY a.scheduled_start"
                 ),
                 {"area": area_id, "s": start, "e": end, "modality": modality},
+            ).all()
+        )
+
+    def pickups_in_area(self, area_id: int, start: datetime, end: datetime) -> list[Row]:
+        """v3: hospital appointments whose pickup starts in the area during [start, end) (SD-006)."""
+        return list(
+            self.session.execute(
+                text(
+                    "SELECT a.appointment_id, a.patient_id, a.doctor_id, a.patrol_car_id, a.location_id, a.modality, "
+                    "       a.scheduled_start, a.scheduled_end, a.status "
+                    "  FROM trip t JOIN appointment a ON a.appointment_id = t.appointment_id "
+                    "  JOIN location l ON l.location_id = t.pickup_location_id "
+                    "  JOIN area ar ON ar.area_id = :area AND ST_Covers(ar.geom, l.geom) "
+                    " WHERE t.status IN ('requested', 'scheduled') "
+                    "   AND tstzrange(t.planned_pickup_at, t.planned_arrival_at) && tstzrange(:s, :e) "
+                    " ORDER BY t.planned_pickup_at"
+                ),
+                {"area": area_id, "s": start, "e": end},
             ).all()
         )

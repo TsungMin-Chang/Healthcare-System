@@ -164,6 +164,7 @@ class AppointmentRead(ApiModel):
     modality: Modality
     scheduled_start: AwareDatetime
     scheduled_end: AwareDatetime
+    video_link: str | None = Field(default=None, description="v3: video-call link from the hospital system (remote only).")
     triage_level: UrgencyLevel | None = None
     status: AppointmentStatus
     updated_at: AwareDatetime

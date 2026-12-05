@@ -77,8 +77,11 @@ class GraphService:
         graph = ReconciliationGraphRepository(self._graph, self._settings.neo4j_database)
         labels, relationships, requeued = [], [], 0
         try:
-            for table, (kind, name, key) in PROJECTION.items():
+            projection = {**PROJECTION, "trip": ("node", "Trip", "trip_id")}   # trip: v3 only
+            for table, (kind, name, key) in projection.items():
                 if table == "diagnosis" or (body.labels and name not in body.labels):
+                    continue
+                if not outbox.table_exists(table):
                     continue
                 pg_ids = set(outbox.ids(table, key))
                 if kind == "node":
