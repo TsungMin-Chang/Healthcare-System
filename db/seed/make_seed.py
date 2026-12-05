@@ -931,6 +931,17 @@ insert('resource_unavailability', ['unavailability_id', 'doctor_id', 'patrol_car
 emit('-- requests and bookings')
 insert('care_request', ['request_id', 'patient_id', 'location_id', 'modality', 'window_start', 'window_end', 'specialty_code',
                         'preferred_doctor_id', 'notes', 'status', 'submitted_by', 'submitted_at'], care_requests)
+# Demo for route planning (SD-003): six home visits for car 1 in the North area, 3 days after the load day,
+# four in the morning block and two in the afternoon block. Fixed values, so the rest of the data is unchanged.
+ROUTE_DEMO_DAY = 3
+for pid, doc, t in [(2, 1, 540), (3, 2, 570), (6, 1, 630), (10, 2, 660), (11, 1, 840), (12, 2, 900)]:
+    clash = [b['appointment_id'] for b in appointments if b['day'] == ROUTE_DEMO_DAY and b['status'] in ('requested', 'confirmed')
+             and (b['patient_id'] == pid or ((b['doctor_id'] == doc or b['patrol_car_id'] == 1) and abs(b['t'] - t) < 30))]
+    assert not clash, f'route demo visit for patient {pid} clashes with appointment(s) {clash}'
+    a = dict(appointment_id=len(appointments) + 1, patient_id=pid, doctor_id=doc, patrol_car_id=1, location_id=home[pid],
+             day=ROUTE_DEMO_DAY, t=t, modality='HomeVisit', status='confirmed', triage_level=3,
+             spec=next(d['specialty_code'] for d in doctors if d['doctor_id'] == doc), care_request_id=None)
+    appointments.append(a); A[a['appointment_id']] = a
 for a in appointments:
     if a['t'] is None: continue       # the urgent consult has its own times and no slot
     a['slot_id'] = S(f"(SELECT slot_id FROM doctor_slot WHERE doctor_id = {a['doctor_id']} AND starts_at = pg_temp.ts({a['day']}, '{hm(a['t'])}'))")

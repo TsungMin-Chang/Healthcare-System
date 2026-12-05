@@ -67,6 +67,8 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
   the English name (`name:en`) when the road has one, otherwise the Chinese name.
 * Besides their home, some patients have a work place, a day care centre or a relative's home
   (`patient_location`, not primary), and several alerts happen away from home (market, railway station, bike path).
+* Route planning demo (SD-003): patrol car 1 has six home visits in the North area 3 days after the load day,
+  four in the morning and two in the afternoon. Plan them with `POST /api/routes` for that date, area 1, car 1.
 * To change the data, edit `db/seed/make_seed.py` and run
   `docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/seed/make_seed.py`.
 * Add `db/roads/hsinchu.osm` and `db/roads/hsinchu_roads.sql` to `.gitignore` (large, re-creatable).
