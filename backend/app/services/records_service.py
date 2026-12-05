@@ -1,13 +1,17 @@
 """Records compliance (DM-001 ... DM-012): retention, destruction, signatures, privacy, backups, integrity."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import Conflict
+from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
 from app.repositories.postgres.consent_repository import ConsentRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
+from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
+from app.schemas.enums import Role
 from app.schemas.records import (
     DestructionDecision,
     DestructionRequestRead,
@@ -71,6 +75,23 @@ class RecordsService:
                 f"A processing purpose with code '{body.purpose_code}' already exists.",
             )
         return ProcessingPurposeRead.model_validate(row)
+
+    def consent_status(self, patient_id: int, query: ConsentStatusQuery, principal: Principal) -> ConsentStatus:
+        """DM-007: does an active consent cover this scope? Read-only, so no commit."""
+        if principal.role == Role.patient and principal.patient_id != patient_id:
+            raise ApiError(403, "forbidden", "Patients may only check their own consents.")
+        repo = ConsentRepository(self._session)
+        if not repo.patient_exists(patient_id):
+            raise NotFound("Patient", patient_id)
+        row = repo.active_consent(patient_id, query.consent_type.value, query.appointment_id)
+        return ConsentStatus(
+            patient_id = patient_id,
+            consent_type = query.consent_type,
+            appointment_id = query.appointment_id,
+            active = row is not None,
+            consent_id = row.consent_id if row is not None else None,
+            checked_at = datetime.now(UTC),
+        )
 
     def decide_destruction(self, request_id: int, body: DestructionDecision, principal: Principal) -> DestructionRequestRead:
         """DM-003 / DM-004: on approval delete the stored file, then the rows, and write destruction_log."""

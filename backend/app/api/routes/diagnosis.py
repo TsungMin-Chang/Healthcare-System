@@ -6,11 +6,13 @@ upload and download writes an `access_log` row, including denied attempts.
 
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from pydantic import AwareDatetime
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
+from app.api.routes.records import get_records_service
 from app.core.errors import NotImplementedYet
+from app.core.security import Principal, get_current_principal
 from app.schemas.common import Page, PathId
 from app.schemas.diagnosis import (
     AccessLogFilter,
@@ -31,6 +33,7 @@ from app.schemas.diagnosis import (
     StatusChangeRead,
 )
 from app.schemas.enums import EvidenceFileType
+from app.services.records_service import RecordsService
 
 router = APIRouter(tags=["Remote diagnosis"], responses=PROTECTED_RESPONSES)
 
@@ -195,9 +198,14 @@ def withdraw_consent(patient_id: PathId, consent_id: PathId) -> ConsentRead:
 
 
 @router.get("/patients/{patient_id}/consent-status", dependencies=[allow(P, D, A)], responses=NOT_FOUND)
-def check_consent(patient_id: PathId, query: Annotated[ConsentStatusQuery, Query()]) -> ConsentStatus:
+def check_consent(
+    patient_id: PathId,
+    query: Annotated[ConsentStatusQuery, Query()],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    service: Annotated[RecordsService, Depends(get_records_service)]
+) -> ConsentStatus:
     """Whether an active consent covers a scope, so the UI can enable recording/upload buttons. (DM-007)"""
-    raise NotImplementedYet()
+    return service.consent_status(patient_id, query, principal)
 
 
 # ---------------------------------------------------------------- access log

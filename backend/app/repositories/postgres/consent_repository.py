@@ -12,7 +12,32 @@ class ConsentRepository(PostgresRepository):
     """Data access only: no business rules, no commits (the service owns the transaction)."""
 
     def active_consent(self, patient_id: int, consent_type: str, appointment_id: int | None) -> Row | None:
-        raise NotImplementedError
+        """The consent that covers this scope right now, or None (DM-007).
+
+        Active = already given and not withdrawn. A consent for this appointment wins over a
+        standing one (appointment_id NULL); among equals, the most recent one wins.
+        """
+        sql = text(
+            """
+            SELECT consent_id
+            FROM consent
+            WHERE patient_id = :patient_id
+                AND consent_type = :consent_type
+                AND withdrawn_at IS NULL
+                AND given_at <= now()
+                AND (appointment_id IS NULL OR appointment_id = :appointment_id)
+            ORDER BY appointment_id IS NULL, given_at DESC
+            LIMIT 1
+            """
+        )
+        result = self.session.execute(
+            sql,
+            {"patient_id": patient_id,
+             "consent_type": consent_type,
+             "appointment_id": appointment_id,
+             },
+        )
+        return result.one_or_none()
 
     def list_purposes(self) -> list[Row]:
         """All processing purposes with their lawful basis (DM-006)."""
@@ -44,3 +69,9 @@ class ConsentRepository(PostgresRepository):
             },
         )
         return result.one()
+
+    def patient_exists(self, patient_id: int) -> bool:
+            """True if the patient exists, so the service can answer 404 (DM-007)."""
+            sql = text("SELECT EXISTS (SELECT 1 FROM patient WHERE patient_id = :patient_id)")
+            result = self.session.execute(sql, {"patient_id": patient_id})
+            return result.scalar_one()
