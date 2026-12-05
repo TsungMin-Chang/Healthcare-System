@@ -78,6 +78,18 @@ class PatientService:
         key = self._settings.jwt_secret.get_secret_value().encode()
         return hmac.new(key, national_id.encode(), hashlib.sha256).hexdigest()
 
+    def check_access(self, patient_id: int, principal: Principal) -> None:
+        """Raise 404 unless this user may read the patient (used by other services too)."""
+        self._check_access(patient_id, principal)
+
+    def current_point(self, patient_id: int) -> tuple[float, float, int]:
+        """(lon, lat, location_id) of the patient's current primary location; 404 if there is none."""
+        row = self._patients.primary_location(patient_id)
+        if row is None:
+            raise NotFound("Primary location of patient", patient_id)
+        lon, lat = row.geometry["coordinates"][:2]
+        return lon, lat, row.location_id
+
     def _check_access(self, patient_id: int, principal: Principal, write: bool = False) -> None:
         """Raise 404 when this user may not see (or change) the patient."""
         if principal.role == Role.admin:

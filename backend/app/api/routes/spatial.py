@@ -6,7 +6,6 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
 from app.api.session import AppSettings, CurrentUser, DbSession
-from app.core.errors import NotImplementedYet
 from app.schemas.common import Page, PathId
 from app.schemas.spatial import (
     AreaCreate,
@@ -123,24 +122,28 @@ def delete_patrol_schedule(patrol_schedule_id: PathId, db: DbSession, settings: 
 
 # ---------------------------------------------------------------- queries
 @router.get("/coverages", dependencies=[allow(A, D, P)], responses=NOT_FOUND)
-def find_coverage(query: Annotated[CoverageQuery, Query()]) -> CoverageResult:
+def find_coverage(
+    query: Annotated[CoverageQuery, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
+) -> CoverageResult:
     """Find the service areas covering a location and the patrol cars assigned there at a time. (SD-002, SD-004)
 
     `ST_Covers(area.geom, location.geom)` joined with `patrol_schedule` on weekday and
     time, excluding cars with a `resource_unavailability` window at that time (RT-009).
     Returns `covered=false` and a message when no assigned car covers the location.
     """
-    raise NotImplementedYet()
+    return SpatialService(db, settings).find_coverage(query, user)
 
 
 @router.get("/coverage-gaps", dependencies=[allow(A)])
-def find_coverage_gaps(query: Annotated[CoverageGapQuery, Query()]) -> CoverageGapReport:
+def find_coverage_gaps(
+    query: Annotated[CoverageGapQuery, Query()], db: DbSession, settings: AppSettings
+) -> CoverageGapReport:
     """Compare required coverage with assignments for a day; list uncovered periods and affected visits. (SD-006, SD-004)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).find_coverage_gaps(query)
 
 
 @router.post("/routes", status_code=status.HTTP_201_CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def plan_route(body: RoutePlanCreate) -> RouteRead:
+def plan_route(body: RoutePlanCreate, db: DbSession, settings: AppSettings) -> RouteRead:
     """Plan the visit order and driving route for a car's appointments in an area on a day. (SD-003)
 
     pgRouting: snap stops to the network, `pgr_dijkstraCostMatrix` (cost = length),
@@ -148,26 +151,30 @@ def plan_route(body: RoutePlanCreate) -> RouteRead:
     (reason `planned`) with ordered `route_stop` rows; a replanned day becomes a new
     version. Stops missing from the cost matrix are returned in `unreachable`.
     """
-    raise NotImplementedYet()
+    return SpatialService(db, settings).plan_route(body)
 
 
 @router.get("/routes", dependencies=[allow(A, C)])
-def list_routes(filters: Annotated[RouteFilter, Query()]) -> Page[RouteSummary]:
+def list_routes(
+    filters: Annotated[RouteFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
+) -> Page[RouteSummary]:
     """List routes by car and date (crew see only their car's routes). (SD-004, SD-003)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).list_routes(filters, user)
 
 
 @router.get("/routes/{route_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def get_route(route_id: PathId) -> RouteRead:
+def get_route(route_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> RouteRead:
     """Get a route with its geometry, ordered stops, ETAs, delays and unreachable stops. (SD-004, SD-003, RT-007)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).get_route(route_id, user)
 
 
 @router.get("/travel-estimates", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def estimate_travel(query: Annotated[TravelEstimateQuery, Query()]) -> TravelEstimate:
+def estimate_travel(
+    query: Annotated[TravelEstimateQuery, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
+) -> TravelEstimate:
     """Fastest road route and travel time from a patrol car to a patient or location. (SD-005, RT-001)
 
     `pgr_dijkstra` with cost = travel time; uses live speeds and active traffic events
     when available (RT-001, RT-002), otherwise static costs.
     """
-    raise NotImplementedYet()
+    return SpatialService(db, settings).estimate_travel(query, user)

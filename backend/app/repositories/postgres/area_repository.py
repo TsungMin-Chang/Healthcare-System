@@ -58,5 +58,15 @@ class AreaRepository(PostgresRepository):
         params = {"geojson": geojson} if geojson else None
         return update_row(self.session, "area", "area_id", area_id, values, AREA_COLUMNS, extra, params)
 
-    def areas_covering(self, location_id: int) -> list[Row]:
-        raise NotImplementedError  # SD-002 (step B2)
+    def areas_covering(self, lon: float, lat: float) -> list[Row]:
+        """Every area (patrol and practice) whose boundary covers the point (SD-002)."""
+        return list(
+            self.session.execute(
+                text(
+                    f"SELECT {AREA_COLUMNS} FROM area "
+                    "WHERE ST_Covers(geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)) "
+                    "ORDER BY area_type, area_id"
+                ),
+                {"lon": lon, "lat": lat},
+            ).all()
+        )

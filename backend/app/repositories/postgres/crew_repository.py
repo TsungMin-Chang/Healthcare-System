@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row
+from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
 from app.repositories.postgres.sql import delete_row, fetch_page, get_row, insert_row, update_row
@@ -77,4 +77,25 @@ class CrewRepository(PostgresRepository):
         return delete_row(self.session, "car_crew_assignment", "assignment_id", assignment_id)
 
     def crew_on_shift(self, patrol_car_id: int, at: datetime) -> list[Row]:
-        raise NotImplementedError  # ADM-001 (step B7)
+        """Crew members whose shift on the car covers `at` (ADM-001, GFR-008)."""
+        return list(
+            self.session.execute(
+                text(
+                    "SELECT m.crew_member_id, m.full_name, m.role FROM car_crew_assignment a "
+                    "  JOIN crew_member m ON m.crew_member_id = a.crew_member_id "
+                    " WHERE a.patrol_car_id = :car AND a.shift_start <= :at AND a.shift_end > :at "
+                    " ORDER BY m.crew_member_id"
+                ),
+                {"car": patrol_car_id, "at": at},
+            ).all()
+        )
+
+    def works_on_car(self, crew_member_id: int, patrol_car_id: int, start: datetime, end: datetime) -> bool:
+        """True when the crew member has a shift on the car that overlaps [start, end)."""
+        return self.session.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM car_crew_assignment WHERE crew_member_id = :m AND patrol_car_id = :c "
+                "AND tstzrange(shift_start, shift_end) && tstzrange(:s, :e))"
+            ),
+            {"m": crew_member_id, "c": patrol_car_id, "s": start, "e": end},
+        ).scalar_one()

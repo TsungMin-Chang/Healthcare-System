@@ -48,6 +48,41 @@ class PatrolCarRepository(PostgresRepository):
     def update(self, patrol_car_id: int, values: Mapping[str, Any]) -> Row | None:
         return update_row(self.session, "patrol_car", "patrol_car_id", patrol_car_id, values, CAR_COLUMNS)
 
+    def origin(self, patrol_car_id: int) -> Row | None:
+        """Where the car starts from: its last GPS position, else its depot.
+
+        Columns: lon, lat (NULL if neither is known), depot_location_id, from_gps.
+        """
+        return self.session.execute(
+            text(
+                "SELECT ST_X(coalesce(c.current_geom, l.geom)) AS lon, ST_Y(coalesce(c.current_geom, l.geom)) AS lat, "
+                "       c.depot_location_id, (c.current_geom IS NOT NULL) AS from_gps "
+                "  FROM patrol_car c LEFT JOIN location l ON l.location_id = c.depot_location_id "
+                " WHERE c.patrol_car_id = :id"
+            ),
+            {"id": patrol_car_id},
+        ).one_or_none()
+
+    def depot(self, patrol_car_id: int) -> Row | None:
+        """The car's depot location: location_id, lon, lat (None if the car has no depot)."""
+        return self.session.execute(
+            text(
+                "SELECT l.location_id, ST_X(l.geom) AS lon, ST_Y(l.geom) AS lat "
+                "  FROM patrol_car c JOIN location l ON l.location_id = c.depot_location_id WHERE c.patrol_car_id = :id"
+            ),
+            {"id": patrol_car_id},
+        ).one_or_none()
+
+    def first_shift_start(self, patrol_car_id: int, day_of_week: int):
+        """Earliest routine schedule start of the car on that weekday (local TIME), or None."""
+        return self.session.execute(
+            text(
+                "SELECT min(start_time) FROM patrol_schedule "
+                "WHERE patrol_car_id = :id AND day_of_week = :dow AND coverage_type = 'routine'"
+            ),
+            {"id": patrol_car_id, "dow": day_of_week},
+        ).scalar_one()
+
     def update_position(self, patrol_car_id: int, lon: float, lat: float, status: str | None) -> bool:
         raise NotImplementedError  # RT-013
 
