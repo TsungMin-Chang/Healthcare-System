@@ -37,3 +37,20 @@ INSERT INTO processing_purpose (purpose_code, description, lawful_basis) VALUES
    'PDPA Art. 6(1)(4): statistics or research where no patient can be identified')
 ON CONFLICT (purpose_code) DO NOTHING;
 
+-- ---------------------------------------------------------------- privacy notice (DM-008)
+-- Version 1 of the privacy notice shown before any personal or medical data is collected.
+-- Patients acknowledge a version in notice_ack, and PAT-001 registration requires that.
+-- Never edit a published version: publish a new one (POST /privacy-notices), so every
+-- acknowledgement still points to the exact text the patient saw.
+INSERT INTO privacy_notice (notice_version, body) VALUES
+  (1, 'Purpose: we collect your personal and medical data to provide home and remote medical care, '
+      'keep your clinical record, and coordinate patrol car visits. '
+      'Data categories: identity and contact details, guardian details, home location, diagnoses, '
+      'prescriptions, and image or video evidence. '
+      'Use: only authorized doctors, crew and staff can see your data, and only for these purposes '
+      'or others you consent to. '
+      'Retention: clinical records are kept at least 7 years (for minors, at least 7 years after '
+      'they come of age), as required by the Medical Care Act Art. 70. '
+      'Your rights (PDPA Art. 3): you may ask to see, copy, correct, stop the processing of, or '
+      'delete your data, and you may withdraw your consent at any time.')
+ON CONFLICT (notice_version) DO NOTHING;

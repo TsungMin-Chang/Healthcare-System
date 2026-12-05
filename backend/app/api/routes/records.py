@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db_session
+from app.core.security import Principal, get_current_principal
 from app.services.records_service import RecordsService
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
@@ -154,21 +155,29 @@ def create_processing_purpose(
 
 # ---------------------------------------------------------------- privacy notices
 @public.get("/privacy-notices")
-def list_privacy_notices() -> list[PrivacyNoticeRead]:
+def list_privacy_notices(
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> list[PrivacyNoticeRead]:
     """Published privacy notices, newest first. Public: shown before any data is collected. (DM-008)"""
-    raise NotImplementedYet()
+    return service.list_privacy_notices()
 
 
 @public.get("/privacy-notices/{notice_version}", responses=problem_responses(404))
-def get_privacy_notice(notice_version: PathId) -> PrivacyNoticeRead:
+def get_privacy_notice(
+    notice_version: PathId,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> PrivacyNoticeRead:
     """One privacy notice version. Public. (DM-008)"""
-    raise NotImplementedYet()
+    return service.get_privacy_notice(notice_version)
 
 
-@router.post("/privacy-notices", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)])
-def publish_privacy_notice(body: PrivacyNoticeCreate) -> PrivacyNoticeRead:
+@router.post("/privacy-notices", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)], responses=problem_responses(409))
+def publish_privacy_notice(
+    body: PrivacyNoticeCreate,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> PrivacyNoticeRead:
     """Publish a new privacy notice version. (DM-008)"""
-    raise NotImplementedYet()
+    return service.publish_privacy_notice(body)
 
 
 @router.post(
@@ -177,9 +186,14 @@ def publish_privacy_notice(body: PrivacyNoticeCreate) -> PrivacyNoticeRead:
     dependencies=[allow(P, A)],
     responses=NOT_FOUND_OR_CONFLICT,
 )
-def acknowledge_privacy_notice(patient_id: PathId, body: NoticeAckCreate) -> NoticeAckRead:
+def acknowledge_privacy_notice(
+    patient_id: PathId,
+    body: NoticeAckCreate,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> NoticeAckRead:
     """Record that the patient saw a notice version, and when (database time). (DM-008)"""
-    raise NotImplementedYet()
+    return service.acknowledge_privacy_notice(patient_id, body, principal)
 
 
 # ---------------------------------------------------------------- backups

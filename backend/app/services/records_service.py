@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
 from app.repositories.postgres.consent_repository import ConsentRepository
+from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
 from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
 from app.schemas.enums import Role
@@ -16,6 +17,10 @@ from app.schemas.records import (
     DestructionDecision,
     DestructionRequestRead,
     IntegrityCheckRead,
+    NoticeAckCreate,
+    NoticeAckRead,
+    PrivacyNoticeCreate,
+    PrivacyNoticeRead,
     ProcessingPurposeCreate,
     ProcessingPurposeRead,
     RetentionRuleCreate,
@@ -92,6 +97,50 @@ class RecordsService:
             consent_id = row.consent_id if row is not None else None,
             checked_at = datetime.now(UTC),
         )
+
+    def list_privacy_notices(self) -> list[PrivacyNoticeRead]:
+        """DM-008: every published version, newest first. Read-only, so no commit."""
+        rows = PrivacyRepository(self._session).list_notices()
+        return [PrivacyNoticeRead.model_validate(row) for row in rows]
+
+    def get_privacy_notice(self, notice_version: int) -> PrivacyNoticeRead:
+        """DM-008: one version, or 404 if it was never published."""
+        row = PrivacyRepository(self._session).get_notice(notice_version)
+        if row is None:
+            raise NotFound("Privacy notice", notice_version)
+        return PrivacyNoticeRead.model_validate(row)
+
+    def publish_privacy_notice(self, body: PrivacyNoticeCreate) -> PrivacyNoticeRead:
+        """DM-008: the database assigns the next version; published versions are never edited."""
+        repo = PrivacyRepository(self._session)
+        try:
+            row = repo.insert_notice(body.body)
+            self._session.commit()
+        except IntegrityError:
+            self._session.rollback()
+            raise Conflict(
+                "privacy_notice_version_taken",
+                "Another privacy notice was published at the same moment. Please try again.",
+            )
+        return PrivacyNoticeRead.model_validate(row)
+
+    def acknowledge_privacy_notice(self, patient_id: int, body: NoticeAckCreate, principal: Principal) -> NoticeAckRead:
+        """DM-008: store which notice version the patient saw, and when (database time)."""
+        if principal.role == Role.patient and principal.patient_id != patient_id:
+            raise ApiError(403, "forbidden", "Patients may only acknowledge notices for themselves.")
+        if not ConsentRepository(self._session).patient_exists(patient_id):
+            raise NotFound("Patient", patient_id)
+        repo = PrivacyRepository(self._session)
+        if repo.get_notice(body.notice_version) is None:
+            raise NotFound("Privacy notice", body.notice_version)
+        row = repo.insert_ack(patient_id, body.notice_version)
+        if row is None:
+            raise Conflict(
+                "notice_already_acknowledged",
+                f"Patient {patient_id} already acknowledged privacy notice version {body.notice_version}.",
+            )
+        self._session.commit()
+        return NoticeAckRead.model_validate(row)
 
     def decide_destruction(self, request_id: int, body: DestructionDecision, principal: Principal) -> DestructionRequestRead:
         """DM-003 / DM-004: on approval delete the stored file, then the rows, and write destruction_log."""
