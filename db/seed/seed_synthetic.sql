@@ -95,17 +95,17 @@ INSERT INTO location (location_id, address, location_type, geom) VALUES
   (47, 'Synthetic address, Xiangshan District, Hsinchu City', 'home', ST_SetSRID(ST_MakePoint(120.929816, 24.773334), 4326)),
   (48, 'Synthetic address, Xiangshan District, Hsinchu City', 'home', ST_SetSRID(ST_MakePoint(120.953715, 24.766319), 4326)),
   (49, 'Synthetic address, Xiangshan District, Hsinchu City', 'home', ST_SetSRID(ST_MakePoint(120.941894, 24.7714), 4326)),
-  (50, 'Office building, North District, Hsinchu City (synthetic)', 'other', ST_SetSRID(ST_MakePoint(120.96, 24.824), 4326)),
-  (51, 'Office park, East District, Hsinchu City (synthetic)', 'other', ST_SetSRID(ST_MakePoint(121.005, 24.78), 4326)),
-  (52, 'Day care centre for seniors, North District, Hsinchu City (synthetic)', 'other', ST_SetSRID(ST_MakePoint(120.955, 24.818), 4326)),
-  (53, 'Day care centre for seniors, East District, Hsinchu City (synthetic)', 'other', ST_SetSRID(ST_MakePoint(120.99, 24.8), 4326)),
-  (54, 'Day care centre for seniors, Xiangshan District, Hsinchu City (synthetic)', 'other', ST_SetSRID(ST_MakePoint(120.935, 24.77), 4326)),
+  (50, 'Office building, Synthetic address, North District, Hsinchu City', 'other', ST_SetSRID(ST_MakePoint(120.96, 24.824), 4326)),
+  (51, 'Office park, Synthetic address, East District, Hsinchu City', 'other', ST_SetSRID(ST_MakePoint(121.005, 24.78), 4326)),
+  (52, 'Day care centre for seniors, Synthetic address, North District, Hsinchu City', 'other', ST_SetSRID(ST_MakePoint(120.955, 24.818), 4326)),
+  (53, 'Day care centre for seniors, Synthetic address, East District, Hsinchu City', 'other', ST_SetSRID(ST_MakePoint(120.99, 24.8), 4326)),
+  (54, 'Day care centre for seniors, Synthetic address, Xiangshan District, Hsinchu City', 'other', ST_SetSRID(ST_MakePoint(120.935, 24.77), 4326)),
   (55, 'Synthetic address, East District, Hsinchu City', 'home', ST_SetSRID(ST_MakePoint(121.01, 24.79), 4326)),
-  (56, 'Riverside park, East District, Hsinchu City (synthetic)', 'emergency', ST_SetSRID(ST_MakePoint(121.012834, 24.793732), 4326)),
-  (57, 'Traditional market, East District, Hsinchu City (synthetic)', 'emergency', ST_SetSRID(ST_MakePoint(120.995, 24.795), 4326)),
-  (58, 'Morning market, North District, Hsinchu City (synthetic)', 'emergency', ST_SetSRID(ST_MakePoint(120.9625, 24.83), 4326)),
-  (59, 'Railway station plaza, East District, Hsinchu City (synthetic)', 'emergency', ST_SetSRID(ST_MakePoint(120.986, 24.805), 4326)),
-  (60, 'Seaside bike path, Xiangshan District, Hsinchu City (synthetic)', 'emergency', ST_SetSRID(ST_MakePoint(120.93, 24.79), 4326));
+  (56, 'Riverside park, Synthetic address, East District, Hsinchu City', 'emergency', ST_SetSRID(ST_MakePoint(121.012834, 24.793732), 4326)),
+  (57, 'Traditional market, Synthetic address, East District, Hsinchu City', 'emergency', ST_SetSRID(ST_MakePoint(120.995, 24.795), 4326)),
+  (58, 'Morning market, Synthetic address, North District, Hsinchu City', 'emergency', ST_SetSRID(ST_MakePoint(120.9625, 24.83), 4326)),
+  (59, 'Railway station plaza, Synthetic address, East District, Hsinchu City', 'emergency', ST_SetSRID(ST_MakePoint(120.986, 24.805), 4326)),
+  (60, 'Seaside bike path, Synthetic address, Xiangshan District, Hsinchu City', 'emergency', ST_SetSRID(ST_MakePoint(120.93, 24.79), 4326));
 
 -- With the Hsinchu road network loaded: move every location onto the nearest road node and give it a real street name.
 DO $$
@@ -116,10 +116,10 @@ BEGIN
   END IF;
   UPDATE location l SET geom = (SELECT v.the_geom FROM ways_vertices_pgr v ORDER BY v.the_geom <-> l.geom LIMIT 1);
   -- Street name of the nearest road: English (OSM name:en) when the map has one, otherwise the Chinese name.
-  UPDATE location l SET address = regexp_replace(l.address, '^Synthetic address',
+  UPDATE location l SET address = regexp_replace(l.address, 'Synthetic address',
            concat_ws(', ', 'No. ' || ((l.location_id * 37) % 280 + 1),
                   (SELECT w.name FROM ways w WHERE w.name IS NOT NULL ORDER BY w.the_geom <-> l.geom LIMIT 1)))
-   WHERE l.address LIKE 'Synthetic address%';
+   WHERE l.address LIKE '%Synthetic address%';
 END $$;
 
 INSERT INTO clinic (clinic_id, name, phone, location_id) VALUES
