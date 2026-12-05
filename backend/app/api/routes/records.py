@@ -5,6 +5,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.database import get_db_session
+from app.services.records_service import RecordsService
+
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
 from app.core.errors import NotImplementedYet, problem_responses
 from app.schemas.common import Page, PageQuery, PathId
@@ -32,11 +38,6 @@ from app.schemas.records import (
     UnsignedDiagnosisQuery,
 )
 
-from sqlalchemy.orm import Session
-
-from app.core.config import Settings, get_settings
-from app.core.database import get_db_session
-from app.services.records_service import RecordsService
 
 def get_records_service(
         session: Annotated[Session, Depends(get_db_session)],
@@ -135,15 +136,20 @@ def list_unsigned_diagnoses(query: Annotated[UnsignedDiagnosisQuery, Query()]) -
 
 # ---------------------------------------------------------------- processing purposes
 @router.get("/processing-purposes", dependencies=[allow()])
-def list_processing_purposes() -> list[ProcessingPurposeRead]:
+def list_processing_purposes(
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> list[ProcessingPurposeRead]:
     """Processing purposes with their lawful basis. (DM-006)"""
-    raise NotImplementedYet()
-
+    return service.list_processing_purposes()
+    
 
 @router.post("/processing-purposes", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)], responses=problem_responses(409))
-def create_processing_purpose(body: ProcessingPurposeCreate) -> ProcessingPurposeRead:
+def create_processing_purpose(
+    body: ProcessingPurposeCreate,
+    service: Annotated[RecordsService, Depends(get_records_service)],
+) -> ProcessingPurposeRead:
     """Register a purpose of sensitive data processing and its lawful basis. (DM-006)"""
-    raise NotImplementedYet()
+    return service.create_processing_purpose(body)
 
 
 # ---------------------------------------------------------------- privacy notices

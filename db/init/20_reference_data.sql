@@ -21,3 +21,19 @@ INSERT INTO retention_rule (record_kind, min_years, years_after_majority, basis,
   ('image',     7, 7, 'Medical Care Act Art. 70 (DM-012 default: same as diagnosis records)', DATE '1900-01-01'),
   ('video',     7, 7, 'Medical Care Act Art. 70 (DM-012 default until the 2026 MOHW video rule is final)', DATE '1900-01-01')
 ON CONFLICT (record_kind, effective_from) DO NOTHING;
+
+-- ---------------------------------------------------------------- processing purposes (DM-006)
+-- One row per type of sensitive data processing, with its lawful basis under the PDPA.
+-- consent.purpose_code and access_log.purpose_code reference these codes (FK), so they must
+-- exist before any consent is recorded. Add new purposes with POST /processing-purposes.
+INSERT INTO processing_purpose (purpose_code, description, lawful_basis) VALUES
+  ('clinical_record', 'Create and keep the clinical record of a remote or in-person diagnosis',
+   'PDPA Art. 6(1)(1): records required by law (Medical Care Act Arts. 67 and 70)'),
+  ('recording', 'Record video consultations and store images or videos as evidence',
+   'PDPA Art. 6(1)(6): written consent of the patient or guardian'),
+  ('sharing', 'Share diagnosis records or evidence with another doctor or institution',
+   'PDPA Art. 6(1)(6): written consent of the patient or guardian'),
+  ('statistics', 'De-identified statistics on medical care and public health',
+   'PDPA Art. 6(1)(4): statistics or research where no patient can be identified')
+ON CONFLICT (purpose_code) DO NOTHING;
+
