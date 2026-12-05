@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
+from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.errors import NotImplementedYet
 from app.schemas.common import Page, PathId
 from app.schemas.spatial import (
@@ -29,79 +30,84 @@ from app.schemas.spatial import (
     TravelEstimate,
     TravelEstimateQuery,
 )
+from app.services.spatial_service import SpatialService
 
 router = APIRouter(tags=["Spatial"], responses=PROTECTED_RESPONSES)
 
 
 # ---------------------------------------------------------------- areas
 @router.get("/areas", dependencies=[allow()])
-def list_areas(filters: Annotated[AreaFilter, Query()]) -> Page[AreaRead]:
+def list_areas(filters: Annotated[AreaFilter, Query()], db: DbSession, settings: AppSettings) -> Page[AreaRead]:
     """List patrol and practice areas with their boundaries. (SD-001, SD-004)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).list_areas(filters)
 
 
 @router.post("/areas", status_code=status.HTTP_201_CREATED, dependencies=[allow(A)])
-def create_area(body: AreaCreate) -> AreaRead:
+def create_area(body: AreaCreate, db: DbSession, settings: AppSettings) -> AreaRead:
     """Create a service area polygon. (SD-001)
 
     Rejects invalid geometries (`ST_IsValid`) and anything outside SRID 4326; a Polygon
     is stored as a one-part MultiPolygon.
     """
-    raise NotImplementedYet()
+    return SpatialService(db, settings).create_area(body)
 
 
 @router.get("/areas/{area_id}", dependencies=[allow()], responses=NOT_FOUND)
-def get_area(area_id: PathId) -> AreaRead:
+def get_area(area_id: PathId, db: DbSession, settings: AppSettings) -> AreaRead:
     """Get one area with its boundary. (SD-001, SD-004)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).get_area(area_id)
 
 
 @router.patch("/areas/{area_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def update_area(area_id: PathId, body: AreaUpdate) -> AreaRead:
+def update_area(area_id: PathId, body: AreaUpdate, db: DbSession, settings: AppSettings) -> AreaRead:
     """Rename an area, change its required hours, or redraw its boundary. (SD-001, SD-006)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).update_area(area_id, body)
 
 
 # ---------------------------------------------------------------- locations
 @router.post("/locations", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, D, C, P)])
-def create_location(body: LocationCreate) -> LocationRead:
+def create_location(body: LocationCreate, db: DbSession, settings: AppSettings) -> LocationRead:
     """Create a location from a point and/or an address (geocoded when no point is given). (SD-001, PAT-001)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).create_location(body)
 
 
 @router.get("/locations/{location_id}", dependencies=[allow(A, D, C, P)], responses=NOT_FOUND)
-def get_location(location_id: PathId) -> LocationRead:
+def get_location(location_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> LocationRead:
     """Get one location. (SD-001)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).get_location(location_id, user)
 
 
 # ---------------------------------------------------------------- patrol schedules (assignments of cars to areas)
 @router.get("/patrol-schedules", dependencies=[allow(A, C)])
-def list_patrol_schedules(filters: Annotated[PatrolScheduleFilter, Query()]) -> Page[PatrolScheduleRead]:
+def list_patrol_schedules(
+    filters: Annotated[PatrolScheduleFilter, Query()], db: DbSession, settings: AppSettings
+) -> Page[PatrolScheduleRead]:
     """List weekly patrol car -> area assignments. (SD-001)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).list_patrol_schedules(filters)
 
 
 @router.post("/patrol-schedules", status_code=status.HTTP_201_CREATED, dependencies=[allow(A)], responses=NOT_FOUND)
-def create_patrol_schedule(body: PatrolScheduleCreate) -> PatrolScheduleRead:
+def create_patrol_schedule(body: PatrolScheduleCreate, db: DbSession, settings: AppSettings) -> PatrolScheduleRead:
     """Assign a patrol car to an area for a weekday and time window. (SD-001)
 
     The administrator assigns; the system only validates (car and area exist, area is a
     patrol area, start < end).
     """
-    raise NotImplementedYet()
+    return SpatialService(db, settings).create_patrol_schedule(body)
 
 
 @router.get("/patrol-schedules/{patrol_schedule_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def get_patrol_schedule(patrol_schedule_id: PathId) -> PatrolScheduleRead:
+def get_patrol_schedule(patrol_schedule_id: PathId, db: DbSession, settings: AppSettings) -> PatrolScheduleRead:
     """Get one patrol schedule entry. (SD-001)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).get_patrol_schedule(patrol_schedule_id)
 
 
 @router.patch("/patrol-schedules/{patrol_schedule_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def update_patrol_schedule(patrol_schedule_id: PathId, body: PatrolScheduleUpdate) -> PatrolScheduleRead:
+def update_patrol_schedule(
+    patrol_schedule_id: PathId, body: PatrolScheduleUpdate, db: DbSession, settings: AppSettings
+) -> PatrolScheduleRead:
     """Change a patrol schedule entry. (SD-001)"""
-    raise NotImplementedYet()
+    return SpatialService(db, settings).update_patrol_schedule(patrol_schedule_id, body)
 
 
 @router.delete(
@@ -110,9 +116,9 @@ def update_patrol_schedule(patrol_schedule_id: PathId, body: PatrolScheduleUpdat
     dependencies=[allow(A)],
     responses=NOT_FOUND,
 )
-def delete_patrol_schedule(patrol_schedule_id: PathId) -> None:
+def delete_patrol_schedule(patrol_schedule_id: PathId, db: DbSession, settings: AppSettings) -> None:
     """Remove a patrol schedule entry. (SD-001)"""
-    raise NotImplementedYet()
+    SpatialService(db, settings).delete_patrol_schedule(patrol_schedule_id)
 
 
 # ---------------------------------------------------------------- queries
