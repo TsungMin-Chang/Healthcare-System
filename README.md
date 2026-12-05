@@ -62,6 +62,10 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
 * The demo data is the **v2 model**: home visits (`Offline`) and remote appointments, no hospital pickups or ER trips.
 * Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
+* People and clinic names are in English or Hanyu Pinyin (e.g. `Chen Yijun`). Street names come from OpenStreetMap:
+  the English name (`name:en`) when the road has one, otherwise the Chinese name.
+* Besides their home, some patients have a work place, a day care centre or a relative's home
+  (`patient_location`, not primary), and several alerts happen away from home (market, railway station, bike path).
 * To change the data, edit `db/seed/make_seed.py` and run
   `docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/seed/make_seed.py`.
 * Add `db/roads/hsinchu.osm` and `db/roads/hsinchu_roads.sql` to `.gitignore` (large, re-creatable).

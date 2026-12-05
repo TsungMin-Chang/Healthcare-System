@@ -113,7 +113,7 @@ def main():
             if i == len(refs) - 1 or uses[refs[i]] > 1:
                 part = refs[start:i + 1]
                 if part[0] != part[-1] or len(part) > 2:
-                    segs.append((wid, tags.get('name') or tags.get('name:en'), tags['highway'], part, oneway, sp))
+                    segs.append((wid, tags.get('name:en') or tags.get('name'), tags['highway'], part, oneway, sp))
                 start = i
 
     # keep the largest connected component
