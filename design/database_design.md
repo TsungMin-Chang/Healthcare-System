@@ -1,6 +1,6 @@
-# Database design v2: PostgreSQL/PostGIS + Neo4j
+# Database design v3.1: PostgreSQL/PostGIS + Neo4j
 
-This design implements [`docs/functional_requirements_v2.md`](../docs/functional_requirements_v2.md). All files are generated from `model.py`. To change the model:
+This design implements [`docs/functional_requirements_v3.md`](../docs/functional_requirements_v3.md). All files are generated from `model.py`. To change the model:
 
 1. Edit `model.py`.
 2. In `design/`, run `python model.py .`.
@@ -8,8 +8,8 @@ This design implements [`docs/functional_requirements_v2.md`](../docs/functional
 
 | File | What it is |
 | --- | --- |
-| `schema_tables.sql` | PostgreSQL DDL: 43 tables, indexes, the graph sync outbox trigger, and the retention and deletion triggers. Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
-| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (15 uniqueness constraints, 2 indexes). |
+| `schema_tables.sql` | PostgreSQL DDL: 44 tables, indexes, the graph sync outbox trigger, and the retention and deletion triggers. Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
+| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (16 uniqueness constraints, 2 indexes). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
 The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-11-27).
@@ -24,9 +24,9 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | --- | --- | --- | --- |
 | Entities: patients, doctors, clinics, cars, crew, equipment, areas, locations | Full rows | Node with its ID and a few properties | The graph needs the entities to traverse; the full details stay relational. |
 | Geometry: areas, points, routes, traffic events | `geometry` columns with GiST indexes | Not stored (a point is kept for display only) | PostGIS does spatial queries; Neo4j gets their results as relationships (`IN_AREA`, `AFFECTS`). |
-| Road network and routing | `ways` (osm2pgrouting), pgRouting, `live_edge_speed`, `tdx_section_map` | None | Routing is pgRouting's job (SD-003, SD-005, RT-001). |
+| Road network and routing | `ways`, `ways_vertices_pgr` (built by `db/roads/osm_to_pgrouting.py` from OpenStreetMap, osm2pgrouting column names), pgRouting, `live_edge_speed`, `tdx_section_map` | None | Routing is pgRouting's job (SD-003, SD-005, RT-001). |
 | Scheduling: slots, appointments, patrol schedules, shifts, equipment, unavailability | Full rows; EXCLUDE constraints prevent double booking | Nodes and relationships | GFR-007 to GFR-010 traverse these to list options and alternatives. |
-| Real-time: alerts, dispatch proposals, routes | Full rows | Alert and Route nodes, `DISPATCHED`, `STOP` | Lets the graph view show the current situation. |
+| Real-time: alerts, dispatch proposals, routes, trips (pickups and ER transports) | Full rows | Alert, Route and Trip nodes, `DISPATCHED`, `STOP`, `ASSIGNED_TO` | Lets the graph view show the current situation and which car is busy. |
 | Clinical data: diagnosis, medication, evidence, consent | Full rows | **Only** `(:Doctor)-[:TREATED {first_at, last_at, count}]->(:Patient)` | Clinical reads must be logged (RD-009). A copy in Neo4j would bypass the log, so the graph holds no clinical content. |
 | Compliance and logs: access, destruction, backup, auth, retention, privacy notice, plan changes | Append-only tables | None | These are audit records, not relationships. |
 | Patient name, phone, national ID | Yes | **No** | Data minimisation (PDPA). Graph views show record IDs (GFR-012). |
@@ -55,6 +55,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | `resource_unavailability` | `unavailability_id` | node `:Unavailability` |
 | `appointment` | `appointment_id` | node `:Appointment` |
 | `emergency_alert` | `alert_id` | node `:EmergencyAlert` |
+| `trip` | `trip_id` | node `:Trip` |
 | `route` | `route_id` | node `:Route` |
 | `traffic_event` | `traffic_event_id` | node `:TrafficEvent` |
 | `patient_location` | `patient_location_id` | `(:Patient)-[:LIVES_AT]->(:Location)` |
@@ -75,14 +76,21 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | `appointment.patient_id` | endpoint ids | `(:Appointment)-[:FOR]->(:Patient)` |
 | `appointment.doctor_id` | endpoint ids | `(:Appointment)-[:WITH]->(:Doctor)` |
 | `appointment.slot_id` | endpoint ids | `(:Appointment)-[:USES]->(:TimeSlot)` |
-| `appointment.patrol_car_id` | endpoint ids | `(:Appointment)-[:SERVED_BY]->(:PatrolCar)` |
+| `appointment.patrol_car_id (home visits only)` | endpoint ids | `(:Appointment)-[:SERVED_BY]->(:PatrolCar)` |
 | `appointment.location_id` | endpoint ids | `(:Appointment)-[:AT]->(:Location)` |
 | `emergency_alert.patient_id` | endpoint ids | `(:EmergencyAlert)-[:FOR]->(:Patient)` |
 | `emergency_alert.location_id` | endpoint ids | `(:EmergencyAlert)-[:AT]->(:Location)` |
 | `dispatch` | `dispatch_id` | `(:EmergencyAlert)-[:DISPATCHED]->(:PatrolCar)` |
+| `emergency_alert.assigned_doctor_id` | endpoint ids | `(:EmergencyAlert)-[:ASSIGNED_TO]->(:Doctor)` |
+| `trip.patient_id` | endpoint ids | `(:Trip)-[:FOR]->(:Patient)` |
+| `trip.patrol_car_id` | endpoint ids | `(:Trip)-[:BY]->(:PatrolCar)` |
+| `trip.pickup_location_id` | endpoint ids | `(:Trip)-[:PICKUP_AT]->(:Location)` |
+| `trip.destination_location_id` | endpoint ids | `(:Trip)-[:DROPOFF_AT]->(:Location)` |
+| `trip.appointment_id` | endpoint ids | `(:Trip)-[:BRINGS_TO]->(:Appointment)` |
+| `trip.alert_id` | endpoint ids | `(:Trip)-[:RESPONDS_TO]->(:EmergencyAlert)` |
 | `route.patrol_car_id` | endpoint ids | `(:Route)-[:DRIVEN_BY]->(:PatrolCar)` |
-| `route_stop` | `route_stop_id` | `(:Route)-[:STOP]->(:Appointment)` |
-| `route_stop` | `route_stop_id` | `(:Route)-[:STOP]->(:EmergencyAlert)` |
+| `route_stop (home visits)` | `route_stop_id` | `(:Route)-[:STOP]->(:Appointment)` |
+| `route_stop (pickups and drop-offs)` | `route_stop_id` | `(:Route)-[:STOP]->(:Trip)` |
 | `PostGIS: ST_Intersects(traffic_event.geom, route.geom)` | endpoint ids | `(:TrafficEvent)-[:AFFECTS]->(:Route)` |
 
 ## 3. How they stay in sync
@@ -92,7 +100,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 3. **Spatial relationships are computed in PostGIS during sync:**
    - When a `location` or `area` changes, the worker runs `ST_Covers(area.geom, location.geom)` and rewrites the `IN_AREA` edges of the affected nodes.
    - When a `traffic_event` or `route` changes, it runs `ST_Intersects` and rewrites `AFFECTS`.
-4. **`TREATED` is recalculated** from `diagnosis` (IDs and dates only) whenever a diagnosis is inserted or deleted. Open issue: a delete event carries only `diagnosis_id`, so the worker can't tell which (doctor, patient) pair to recompute (section 5).
+4. **`TREATED` is recalculated** from `diagnosis` (IDs and dates only) whenever a diagnosis is inserted or deleted. A delete event carries only `diagnosis_id`, so after a diagnosis is destroyed its `TREATED` edge is recomputed by the reconciliation job (point 6).
 5. **Failures (GFR-005).** Failed rows stay `failed` with `attempts` and `last_error`, and are retried with backoff. While a failed row exists for an entity, graph answers about that entity carry a "may be stale" flag.
 6. **Reconciliation (GFR-006).** An admin job compares the ID sets of each label in PostgreSQL and Neo4j, reports missing, extra or duplicate items, and re-queues them. The same job can rebuild the whole graph from scratch, because Neo4j holds nothing that isn't in PostgreSQL.
 7. **Booking (GFR-011).** Bookings always go to PostgreSQL. The appointment EXCLUDE constraints reject a double booking even if the graph was briefly out of date. The new appointment then reaches Neo4j through the outbox.
@@ -106,6 +114,17 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | Sync status and reconciliation | `GET /api/graph/sync-status`, `GET /api/graph/sync-events`, `POST /api/graph/sync-events/{id}/retries`, `POST /api/graph/reconciliations`. |
 
 ## 4. Main changes
+
+**v3 and v3.1 (2026-12-05): six services and one hospital**
+
+- New table `trip`: a pickup to the hospital for a booked hospital appointment (`appointment_pickup`) or an emergency transport to the ER (`emergency_to_er`), one patient, one way. Projected as node `:Trip`.
+- `appointment.modality` and `care_request.modality`: `Hospital` / `HomeVisit` / `Remote` (was `Offline` / `Remote`); `diagnosis.modality` also allows `Emergency`. Only a home visit can have a car; only a remote appointment can have a `video_link`.
+- `emergency_alert`: `alert_type` (`to_er` / `urgent_doctor`), `assigned_doctor_id`, `doctor_assigned_at`.
+- `route_stop`: `stop_type` (`depot` / `home_visit` / `pickup` / `dropoff`) and `trip_id` (replaces `alert_id`).
+- `location_type` `hospital`; the one `clinic` row is the hospital.
+- Triggers: `check_car_free` (no home visit and trip of one car at the same time; pickups only for hospital appointments), `evidence_retention` (evidence retention date), and deleting a diagnosis deletes its evidence rows (still blocked while under retention).
+
+**v2**
 
 **New tables:**
 
@@ -144,22 +163,24 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 - **Time slots:** `doctor_slot` is generated for the next 14 days from `doctor_availability` by the scheduler's `slot_generation` job (daily at 01:00; still a placeholder), for example using `generate_series` in 30-minute steps. Slot length is a team choice.
 - **Alternative to Neo4j:** Apache AGE would put the graph inside PostgreSQL and remove the sync step. The spec allows either, but the design above assumes Neo4j, as recommended.
 
-### Schema gaps (found 2026-11-27 when loading the schema)
+### Schema gaps found 2026-11-27: status on 2026-12-05
 
-Items 1–6 were reproduced against the running database, in a transaction that was rolled back.
+| # | Gap | Status |
+| --- | --- | --- |
+| 1 | Diagnoses couldn't be inserted | Fixed 2026-12-02 (`20_reference_data.sql`) |
+| 2 | Evidence retention never set | Fixed in v3.1 (`evidence_retention` trigger) |
+| 3 | Destroying a diagnosis blocked by its evidence | Fixed in v3.1 (cascade; still blocked under retention) |
+| 4 | Outbox loses the keys `TREATED` needs on delete | Simplified: reconciliation recomputes `TREATED` |
+| 5 | Append-only logs not enforced by the database | Simplified: the backend only inserts log rows |
+| 6 | Backend connects as a superuser | Accepted for this project; stated in the report |
+| 7 | Functions and views named in the requirements | Removed from the requirements; the backend runs these queries |
+| 8 | Consent can't store the acknowledgement | `consent.method` records how consent was given |
+| 9 | `patrol_schedule` has no date range | Accepted: weekly pattern |
+| 10 | No token denylist | Accepted: short token expiry |
+| 11 | Road network not loaded | Fixed: `db/roads/osm_to_pgrouting.py` |
+| 12 | Required coverage the same every day | Accepted |
 
-1. **Fixed 2026-12-02: diagnoses couldn't be inserted.** `retention_rule` started empty, so the `diagnosis_retention` trigger set `retention_until = NULL` and the CHECK `is_human_trial OR retention_until IS NOT NULL` failed. `db/init/20_reference_data.sql` now seeds the default rules (Medical Care Act Art. 70: 7 years, or age 18 + 7) for `diagnosis`, `image` and `video`. Tested on a fresh volume: an adult's diagnosis gets +7 years, a minor's gets birth + 25 years, a human-trial record gets NULL, the date is recomputed when `diagnosed_at` changes, and an early delete is blocked. (DM-001)
-2. **Evidence retention is never set.** Nothing fills `evidence_file.retention_until`. `block_early_delete` treats NULL as "forever", so evidence files can never be deleted, and DM-002's evidence list stays empty. (DM-001, DM-012)
-3. **Destroying a diagnosis is blocked by its evidence.** `evidence_file.diagnosis_id` has no `ON DELETE` action, so deleting an expired diagnosis fails while evidence rows exist. Either define the deletion order (evidence first) or change the FK. (DM-004)
-4. **The outbox loses the keys `TREATED` needs on delete.** A `diagnosis` delete enqueues only `diagnosis_id`. Once the row is gone, the worker can't tell which (doctor, patient) `TREATED` edge to recompute. Add the old FK IDs (or a payload) to `graph_sync_outbox` for deletes. (GFR-004)
-5. **Append-only logs aren't enforced.** `UPDATE access_log ...` succeeds. Add `REVOKE UPDATE, DELETE` for the app role (or a trigger) on `access_log`, `auth_log`, `destruction_log`, `plan_change_log` and `backup_log`. (RD-009)
-6. **The backend connects as a superuser.** `POSTGRES_USER` is the database owner and a superuser. RD-009 needs an application role with no direct `SELECT` on clinical tables, reading through logged `SECURITY DEFINER` functions. Neither the role nor those functions exist yet.
-7. **Database objects named in the requirements are missing:** `cars_covering(location_id, ts)` (SD-002), `has_consent(...)` (DM-007), the logged read function (RD-001), the `diagnosis_update` history trigger (RD-005), and views for DM-002, DM-005 and ADM-001.
-8. **`consent` can't store the signature or checkbox acknowledgement;** it only has `method`. (RD-006)
-9. **`patrol_schedule` has no effective date range,** although SD-001 says "effective time intervals". Nothing stops one car being scheduled in two areas at overlapping times.
-10. **Logout can't revoke a JWT before it expires:** there is no token denylist table. (SY-002)
-11. **The road network isn't loaded.** `ways` / `ways_vertices_pgr` come from `osm2pgrouting`, which isn't part of the Docker setup yet. SD-003, SD-005 and RT-001 need an OSM import step, and `tdx_section_map.way_gid` / `live_edge_speed.way_gid` have no FK to it.
-12. **Required coverage is the same every day:** `area.required_from` / `required_to` has no weekday. (SD-006)
+The accepted simplifications are listed in `docs/functional_requirements_v3.md`, "Design status".
 
 ## 6. Runtime settings
 

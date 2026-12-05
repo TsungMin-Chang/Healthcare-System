@@ -1,7 +1,9 @@
 # ADB Final Project: Mobile Healthcare System
 
-Backend for the 2026 Advanced Database Systems final project: a mobile healthcare system
-with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
+Backend for the 2026 Advanced Database Systems final project: a healthcare system for Hsinchu City with
+one hospital, patrol cars, spatial routing and graph-based scheduling. Six services: hospital appointments,
+home care visits (the doctor travels in the patrol car), remote diagnosis (video-call link from the hospital
+system), pickups to the hospital, emergency transport to the ER, and urgent doctor assignment.
 
 * **PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8** is the system of record.
 * **Neo4j 5 (LTS)** is a read-only projection for relationship and scheduling queries.
@@ -13,7 +15,7 @@ Every endpoint except `GET /health` returns `501 Not Implemented` with the requi
 it serves. Business logic comes next.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md),
+[`docs/functional_requirements_v3.md`](docs/functional_requirements_v3.md),
 [`design/database_design.md`](design/database_design.md).
 
 ## Quick start
@@ -29,9 +31,9 @@ curl http://localhost:8000/health
 
 On first start:
 
-* PostgreSQL runs `design/schema_tables.sql` (43 tables, triggers, extensions), then
+* PostgreSQL runs `design/schema_tables.sql` (44 tables, triggers, extensions), then
   `db/init/20_reference_data.sql` (the default retention rules; without them no diagnosis can be saved).
-* The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
+* The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (16 uniqueness constraints and 2 indexes).
 
 Both happen **only when the data volumes are empty**. After changing the design, reset with
 `docker compose down -v && docker compose up -d`. This **deletes all data**.
@@ -59,7 +61,6 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
 ```
 
 * The seed empties the data tables and refills them; dates move to the day you load it. Run it again for a clean demo.
-* The demo data is the **v2 model**: home visits (`Offline`) and remote appointments, no hospital pickups or ER trips.
 * Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
 * To change the data, edit `db/seed/make_seed.py` and run
@@ -86,13 +87,6 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
 `supabase_lockdown.sql` closes Supabase's automatic public API on the tables; the backend is not affected.
 The free plan pauses a project after about a week without use: check it the day before the demo.
 Re-run only the seed line to refresh the demo data.
-
-**v2 behaviour the backend must handle** (the v2 schema stays unchanged):
-
-* **Evidence retention date:** the database doesn't set `evidence_file.retention_until`. The upload code must
-  fill it, e.g. `retention_date('image', captured_at::date, patient.birth_date)`; otherwise the file is kept forever
-  and never appears in the expiring list (DM-001, DM-002). The demo data already has the dates.
-* **Destroying a diagnosis:** delete its `evidence_file` rows first, then the diagnosis; the other order fails (DM-004).
 
 Optional services (Compose profiles):
 
@@ -135,8 +129,21 @@ The backend reloads on code changes (source is bind-mounted; polling is enabled 
 file events don't cross Windows bind mounts).
 
 **Changing the schema:** edit `design/model.py`, then run `cd design && python model.py .`
-to regenerate `schema_tables.sql` and `graph_schema.cypher`, then reset the volumes.
-Never hand-edit the generated SQL.
+to regenerate `schema_tables.sql`, `graph_schema.cypher` and the diagrams, then reset the volumes and reload
+the road network and the demo data. Never hand-edit the generated SQL.
+
+## What to build first
+
+Build what the course spec's queries and the demo need, in this order; everything else can stay 501 until then.
+
+1. Login (SY-002) and the access log helper (RD-009): every clinical read, change, upload and download writes a row.
+2. Spec queries: car coverage (SD-002), visit route (SD-003), options for a request (GFR-010, Neo4j),
+   a patient's diagnoses in time order with evidence and viewers (RD-001), evidence expiring in 30 days (DM-002).
+3. Booking (GFR-011), pickup requests (PAT-003), diagnosis and evidence upload with consent, identity and hash checks
+   (RD-002 to RD-004, DM-007, DM-010, DM-011).
+4. The Neo4j sync worker (GFR-004): about 7,800 pending outbox events after the seed build the whole graph.
+5. Real-time: TDX fetch (RT-001), road blocks and rerouting (RT-002, RT-003), ER dispatch (RT-005, RT-006),
+   unavailability and notifications (RT-008 to RT-012).
 
 ## Project layout
 
@@ -312,12 +319,12 @@ Paths are relative to `/api`, except `/health`.
 | DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 
-## Known schema gaps
+## Known simplifications
 
-The schema gaps found while loading schema v2 (evidence that can never be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
-[`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
-Their effect on each requirement is summarised in the "Design status" section of
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md#design-status-checked-2026-11-27).
+The database covers every requirement. Where this project is simpler than a production hospital system
+(access log enforced by the backend, owner database user, weekly patrol schedules, logout by token expiry,
+cloud region outside Taiwan), the list is in `docs/functional_requirements_v3.md`, "Design status".
+State them in the report.
 
 ## Notes
 
