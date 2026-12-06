@@ -43,3 +43,6 @@ db/roads/hsinchu_roads.sql
 # per-version database settings (contain passwords)
 .env.v2
 .env.v3
+
+# local test
+backend/app/api_test/
