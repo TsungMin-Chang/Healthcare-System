@@ -105,7 +105,30 @@ Optional services (Compose profiles):
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile tools up -d` | pgAdmin |
-| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync) and `scheduler` (TDX fetch every 5 min, daily backup, slot generation, integrity check, unsigned-record check). Both are placeholders for now: the outbox worker logs "not implemented" and exits; each scheduled job logs a warning when it fires. |
+| `docker compose --profile workers up -d` | `outbox-worker` syncs committed PostgreSQL changes to Neo4j. `scheduler` runs independently and includes doctor slot generation. |
+
+### Neo4j Aura with the v2 Supabase database
+
+Use the team's v2 Supabase database with its demo data and a Neo4j Aura instance for v2.
+Get `.env.v2` from the team privately and keep it out of Git. Check that it includes the
+Supabase session-pooler settings (`APP_DB_HOST`, `APP_DB_USER`, `APP_DB_PASSWORD`,
+`APP_DB_PORT=5432`, `APP_DB_SSLMODE=require`), `JWT_SECRET`, and the Aura settings
+(`NEO4J_URI=neo4j+s://<instance>.databases.neo4j.io`, `NEO4J_USER`, `NEO4J_PASSWORD`,
+`NEO4J_DATABASE`).
+
+From the project root, apply the graph constraints and indexes, then start the backend and worker.
+
+```powershell
+docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile init run --rm neo4j-init
+docker compose --env-file .env.v2 -f docker-compose.aura.yml up -d --build backend
+docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile workers up -d outbox-worker
+curl.exe http://127.0.0.1:8001/health
+```
+
+Open Swagger UI at http://127.0.0.1:8001/docs. Use the admin endpoint
+`GET /api/graph/sync-status` to track the first sync. The worker and backend must point to
+the same Aura instance. Use one Neo4j destination per shared PostgreSQL outbox because
+workers consume the same queue.
 
 ## URLs
 

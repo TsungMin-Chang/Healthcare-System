@@ -89,6 +89,95 @@ class PatrolCarRepository(PostgresRepository):
     def nearest_available(self, lon: float, lat: float, at: datetime, limit: int) -> list[Row]:
         raise NotImplementedError  # RT-005
 
+    def available_for_visit(
+        self, schedule_ids: list[int], location_id: int, local_start: datetime, local_end: datetime,
+        required_equipment_type: str | None, *, excluded_appointment_id: int | None = None,
+    ) -> list[Row]:
+        """Validate graph candidates against current resource commitments and rank by distance."""
+        if not schedule_ids or local_start.date() != local_end.date():
+            return []
+        return self.session.execute(
+            text("""
+                SELECT p.patrol_car_id, p.plate_number, p.status, schedule.area_id,
+                       schedule.patrol_schedule_id, crew.members AS crew_on_shift,
+                       ST_Distance(
+                           COALESCE(CASE WHEN NOT ST_IsEmpty(p.current_geom) THEN p.current_geom END, depot.geom)::geography,
+                           visit.geom::geography
+                       ) AS distance_m
+                FROM patrol_schedule AS schedule
+                JOIN patrol_car AS p ON p.patrol_car_id = schedule.patrol_car_id
+                JOIN area AS service_area ON service_area.area_id = schedule.area_id
+                JOIN location AS visit ON visit.location_id = :location_id
+                LEFT JOIN location AS depot ON depot.location_id = p.depot_location_id
+                CROSS JOIN LATERAL (
+                    SELECT jsonb_agg(jsonb_build_object('crew_member_id', c.crew_member_id,
+                                                       'full_name', c.full_name, 'role', c.role)
+                                     ORDER BY c.crew_member_id) AS members
+                    FROM car_crew_assignment AS shift
+                    JOIN crew_member AS c ON c.crew_member_id = shift.crew_member_id
+                    WHERE shift.patrol_car_id = p.patrol_car_id AND c.status = 'active'
+                      AND shift.shift_start <= :starts_at AND shift.shift_end >= :ends_at
+                      AND NOT EXISTS (
+                          SELECT 1 FROM resource_unavailability AS unavailable
+                          WHERE unavailable.crew_member_id = c.crew_member_id
+                            AND unavailable.starts_at < :ends_at AND unavailable.ends_at > :starts_at
+                      )
+                ) AS crew
+                WHERE schedule.patrol_schedule_id = ANY(:schedule_ids)
+                  AND schedule.coverage_type = 'routine' AND schedule.day_of_week = :weekday
+                  AND schedule.start_time <= :local_start AND schedule.end_time >= :local_end
+                  AND ST_Covers(service_area.geom, visit.geom)
+                  AND p.status <> 'unavailable' AND crew.members IS NOT NULL
+                  AND (CAST(:equipment_type AS text) IS NULL OR EXISTS (
+                      SELECT 1 FROM car_equipment AS loadout
+                      JOIN equipment AS e ON e.equipment_id = loadout.equipment_id
+                      WHERE loadout.patrol_car_id = p.patrol_car_id AND e.equipment_type = :equipment_type
+                        AND loadout.status = 'ok' AND loadout.quantity > 0
+                        AND (loadout.expiration_date IS NULL OR loadout.expiration_date >= :local_date)
+                  ))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM resource_unavailability AS unavailable
+                      WHERE unavailable.patrol_car_id = p.patrol_car_id
+                        AND unavailable.starts_at < :ends_at AND unavailable.ends_at > :starts_at
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM appointment AS booking
+                      WHERE booking.patrol_car_id = p.patrol_car_id AND booking.status IN ('requested', 'confirmed')
+                        AND booking.appointment_id IS DISTINCT FROM CAST(:excluded_appointment_id AS bigint)
+                        AND booking.scheduled_start < :ends_at AND booking.scheduled_end > :starts_at
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM route AS planned
+                      JOIN route_stop AS stop ON stop.route_id = planned.route_id
+                      LEFT JOIN appointment AS booking ON booking.appointment_id = stop.appointment_id
+                      LEFT JOIN emergency_alert AS alert ON alert.alert_id = stop.alert_id
+                      WHERE planned.patrol_car_id = p.patrol_car_id AND planned.is_active
+                        AND (stop.appointment_id IS NULL
+                             OR stop.appointment_id IS DISTINCT FROM CAST(:excluded_appointment_id AS bigint))
+                        AND stop.arrived_at IS NULL AND stop.reachable
+                        AND (booking.appointment_id IS NULL OR booking.status IN ('requested', 'confirmed'))
+                        AND (alert.alert_id IS NULL OR alert.status IN ('open', 'dispatched'))
+                        AND (
+                            (stop.eta >= :starts_at AND stop.eta < :ends_at)
+                            OR (booking.scheduled_start < :ends_at AND booking.scheduled_end > :starts_at)
+                        )
+                  )
+                ORDER BY distance_m NULLS LAST, p.patrol_car_id, schedule.area_id, schedule.patrol_schedule_id
+            """),
+            {
+                "schedule_ids": schedule_ids,
+                "location_id": location_id,
+                "weekday": local_start.isoweekday() % 7,
+                "local_start": local_start.time(),
+                "local_end": local_end.time(),
+                "local_date": local_end.date(),
+                "starts_at": local_start,
+                "ends_at": local_end,
+                "equipment_type": required_equipment_type,
+                "excluded_appointment_id": excluded_appointment_id,
+            },
+        ).all()
+
     # ------------------------------------------------------------ equipment carried by a car
     def list_equipment(self, patrol_car_id: int) -> list[Row]:
         return list(

@@ -7,10 +7,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import ApiError, Conflict, NotFound
+from app.core.security import Principal
 from app.core.timeutils import now_in
+from app.repositories.graph.exploration_repository import NODE_ENTITIES, START_NODES, ExplorationGraphRepository
 from app.repositories.graph.reconciliation_repository import ReconciliationGraphRepository
+from app.repositories.postgres.appointment_repository import AppointmentRepository
+from app.repositories.postgres.graph_scope_repository import GraphScopeRepository
 from app.repositories.postgres.outbox_repository import OutboxRepository
 from app.schemas.common import Page
+from app.schemas.enums import Role
 from app.schemas.graph import (
     GraphNeighborhood,
     LabelDifference,
@@ -35,9 +40,43 @@ class GraphService:
         self._graph = graph
         self._settings = settings
 
-    def neighborhood(self, query: NeighborhoodQuery) -> GraphNeighborhood:
-        """GFR-012: bounded traversal; `graph_may_be_stale` if outbox rows are pending/failed for these ids."""
-        raise NotImplementedError
+    def neighborhood(self, query: NeighborhoodQuery, principal: Principal) -> GraphNeighborhood:
+        label, _ = START_NODES[query.entity_type]
+        allowed = None
+        if principal.role != Role.admin:
+            field = {Role.patient: "patient_id", Role.doctor: "doctor_id", Role.crew: "crew_member_id"}.get(principal.role)
+            value = getattr(principal, field) if field is not None else None
+            if field is None or value is None:
+                raise NotFound(label, query.entity_id)
+            allowed = AppointmentRepository(self._session).graph_visibility({field: value})
+            if query.entity_id not in allowed[label]:
+                raise NotFound(label, query.entity_id)
+        if query.starts_from and query.starts_before and query.starts_before <= query.starts_from:
+            raise ApiError(422, "invalid_graph_window", "starts_before must be after starts_from.")
+
+        keys = {node_label: key for kind, node_label, key in PROJECTION.values() if kind == "node"}
+        outbox = OutboxRepository(self._session)
+        unresolved = outbox.unresolved_keys()
+        scope = GraphScopeRepository(self._session)
+        scope_args = (
+            f"{NODE_ENTITIES[label]}:{query.entity_id}", query.depth, query.relationship_types,
+            query.starts_from, query.starts_before,
+            {NODE_ENTITIES[node_label]: ids for node_label, ids in (allowed or {}).items()},
+        )
+        # Check PostgreSQL too: an incoming relationship may be missing from the graph.
+        current_keys = scope.neighborhood_keys(*scope_args) if unresolved else set()
+        match = ExplorationGraphRepository(self._graph, self._settings.neo4j_database).neighborhood(
+            query.entity_type, query.entity_id, query.depth, query.max_nodes, query.relationship_types,
+            query.starts_from, query.starts_before, keys=keys, allowed=allowed,
+        )
+        if match is None:
+            raise NotFound(label, query.entity_id)
+        result, projected_keys = match
+        after = outbox.unresolved_keys()
+        if after:
+            current_keys.update(scope.neighborhood_keys(*scope_args))
+        result.graph_may_be_stale = bool((unresolved | after) & (projected_keys | current_keys))
+        return result
 
     def sync_status(self) -> SyncStatusSummary:
         """GFR-004: counts per outbox status and the age of the oldest pending event."""

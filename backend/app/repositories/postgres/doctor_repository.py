@@ -115,5 +115,14 @@ class DoctorRepository(PostgresRepository):
             {"id": slot_id},
         ).one_or_none()
 
+    def get_visit_slot(self, slot_id: int) -> Row | None:
+        return self.session.execute(text("""
+            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, sp.required_equipment_type
+            FROM doctor_slot AS s
+            JOIN doctor AS d ON d.doctor_id = s.doctor_id
+            JOIN specialty AS sp ON sp.specialty_code = d.specialty_code
+            WHERE s.slot_id = :id
+        """), {"id": slot_id}).one_or_none()
+
     def free_slots(self, doctor_id: int, starts_from: datetime, starts_before: datetime) -> list[Row]:
         return self.slots(doctor_id, starts_from, starts_before, free_only=True)

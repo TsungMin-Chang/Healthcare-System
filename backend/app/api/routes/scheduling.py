@@ -3,11 +3,12 @@ appointments (ADM-001) and doctor slots."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
+from neo4j import Driver
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
 from app.api.session import AppSettings, CurrentUser, DbSession
-from app.core.errors import NotImplementedYet
+from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
 from app.schemas.scheduling import (
     AlternativesQuery,
@@ -27,8 +28,11 @@ from app.schemas.scheduling import (
     SlotRead,
 )
 from app.services.booking_service import BookingService
+from app.services.scheduling_service import SchedulingService
 
 router = APIRouter(tags=["Graph & scheduling"], responses=PROTECTED_RESPONSES)
+
+GraphDriver = Annotated[Driver, Depends(get_graph_driver)]
 
 
 # ---------------------------------------------------------------- care requests
@@ -62,37 +66,42 @@ def update_care_request(request_id: PathId, body: CareRequestUpdate, user: Curre
 
 
 @router.get("/care-requests/{request_id}/doctor-candidates", dependencies=[allow(P, A)], responses=NOT_FOUND)
-def list_doctor_candidates(request_id: PathId) -> DoctorCandidateList:
+def list_doctor_candidates(
+    request_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings, graph: GraphDriver,
+) -> DoctorCandidateList:
     """Doctors with the specialty, practising in the patient's area, with a free slot in the window. (GFR-007, GFR-009, GFR-005)
 
     Cypher: Patient -LIVES_AT-> Location -IN_AREA-> Area <-PRACTICES_IN- Doctor -HAS_SLOT->
     free TimeSlot; busy and unavailable doctors are excluded (GFR-009). Ranked by fit to the
     requested time, then by a previous TREATED relationship.
     """
-    raise NotImplementedYet()
+    return SchedulingService(db, graph, settings).list_doctor_candidates(request_id, user)
 
 
 @router.get("/care-requests/{request_id}/patrol-car-candidates", dependencies=[allow(A)], responses=NOT_FOUND)
 def list_patrol_car_candidates(
-    request_id: PathId, query: Annotated[PatrolCarCandidateQuery, Query()]
+    request_id: PathId, query: Annotated[PatrolCarCandidateQuery, Query()], user: CurrentUser,
+    db: DbSession, settings: AppSettings, graph: GraphDriver,
 ) -> PatrolCarCandidateList:
     """Patrol cars eligible for a home visit in a candidate slot. (GFR-008, GFR-009)
 
     PatrolCar -COVERS-> the patient's Area at the slot time, STAFFED_BY crew on shift,
     CARRIES the specialty's required equipment, not busy and not unavailable (RT-009).
     """
-    raise NotImplementedYet()
+    return SchedulingService(db, graph, settings).list_patrol_car_candidates(request_id, query.slot_id, user)
 
 
 @router.get("/care-requests/{request_id}/options", dependencies=[allow(P, A)], responses=NOT_FOUND)
-def list_booking_options(request_id: PathId) -> BookingOptionList:
+def list_booking_options(
+    request_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings, graph: GraphDriver,
+) -> BookingOptionList:
     """All feasible doctor + slot (+ car) combinations, with alternatives. (GFR-010, GFR-007, GFR-008, GFR-009, GFR-005)
 
     Options are labelled `as_requested` or `alternative` (nearest other times with the
     same doctor, other qualified doctors at the requested time). This is the main graph
     query of the demo.
     """
-    raise NotImplementedYet()
+    return SchedulingService(db, graph, settings).list_options(request_id, user)
 
 
 # ---------------------------------------------------------------- appointments
@@ -131,10 +140,11 @@ def update_appointment(appointment_id: PathId, body: AppointmentUpdate, user: Cu
 
 @router.get("/appointments/{appointment_id}/alternatives", dependencies=[allow(P, A)], responses=NOT_FOUND)
 def list_appointment_alternatives(
-    appointment_id: PathId, query: Annotated[AlternativesQuery, Query()]
+    appointment_id: PathId, query: Annotated[AlternativesQuery, Query()], user: CurrentUser,
+    db: DbSession, settings: AppSettings, graph: GraphDriver,
 ) -> BookingOptionList:
     """Alternative options for an existing appointment, e.g. after the doctor became unavailable. (GFR-010, RT-008, RT-012)"""
-    raise NotImplementedYet()
+    return SchedulingService(db, graph, settings).list_appointment_alternatives(appointment_id, query, user)
 
 
 # ---------------------------------------------------------------- slots

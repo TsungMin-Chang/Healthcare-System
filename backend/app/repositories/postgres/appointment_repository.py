@@ -39,6 +39,40 @@ class AppointmentRepository(PostgresRepository):
             text(f"{APPOINTMENT_SELECT} WHERE a.appointment_id = :id"), {"id": appointment_id}
         ).one_or_none()
 
+    def graph_visibility(self, scope: Mapping[str, int]) -> dict[str, list[int]]:
+        """IDs for the same appointment scopes used by booking and detail reads."""
+        patient_id = scope.get("patient_id")
+        doctor_id = scope.get("doctor_id")
+        crew_member_id = scope.get("crew_member_id")
+        row = self.session.execute(text("""
+            WITH visible AS (
+                SELECT a.appointment_id, a.patient_id, a.patrol_car_id, a.location_id
+                FROM appointment AS a
+                WHERE a.patient_id = CAST(:patient AS int) OR a.doctor_id = CAST(:doctor AS int)
+                   OR EXISTS (
+                       SELECT 1 FROM car_crew_assignment AS shift
+                       WHERE shift.crew_member_id = CAST(:crew AS int)
+                         AND shift.patrol_car_id = a.patrol_car_id
+                         AND shift.shift_start <= a.scheduled_start AND shift.shift_end >= a.scheduled_end
+                   )
+            )
+            SELECT ARRAY(SELECT appointment_id FROM visible) AS appointments,
+                   ARRAY(SELECT patient_id FROM visible UNION SELECT CAST(:patient AS int)
+                         WHERE CAST(:patient AS int) IS NOT NULL) AS patients,
+                   ARRAY(SELECT patrol_car_id FROM visible WHERE patrol_car_id IS NOT NULL
+                         UNION SELECT patrol_car_id FROM car_crew_assignment
+                         WHERE crew_member_id = CAST(:crew AS int) AND now() >= shift_start AND now() < shift_end) AS cars,
+                   ARRAY(SELECT location_id FROM visible UNION SELECT location_id FROM patient_location
+                         WHERE patient_id = CAST(:patient AS int)) AS locations,
+                   ARRAY(SELECT alert_id FROM emergency_alert WHERE patient_id = CAST(:patient AS int)) AS alerts
+        """), {"patient": patient_id, "doctor": doctor_id, "crew": crew_member_id}).one()
+        return {
+            "Appointment": row.appointments, "Patient": row.patients, "PatrolCar": row.cars,
+            "Location": row.locations, "EmergencyAlert": row.alerts,
+            "CrewMember": [crew_member_id] if crew_member_id is not None else [],
+            "Route": [], "Unavailability": [],
+        }
+
     def search(
         self,
         day_start: datetime | None,

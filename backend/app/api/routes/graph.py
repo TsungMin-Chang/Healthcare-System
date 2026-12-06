@@ -6,8 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 from neo4j import Driver
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
-from app.api.session import AppSettings, DbSession
-from app.core.errors import NotImplementedYet
+from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
 from app.schemas.graph import (
@@ -25,14 +24,17 @@ router = APIRouter(prefix="/graph", tags=["Graph & scheduling"], responses=PROTE
 
 
 @router.get("/neighborhoods", dependencies=[allow(A, D, C, P)], responses=NOT_FOUND)
-def get_neighborhood(query: Annotated[NeighborhoodQuery, Query()]) -> GraphNeighborhood:
+def get_neighborhood(
+    query: Annotated[NeighborhoodQuery, Query()], user: CurrentUser, db: DbSession,
+    settings: AppSettings, graph: Annotated[Driver, Depends(get_graph_driver)],
+) -> GraphNeighborhood:
     """Relationships around a patient, appointment or patrol car, up to 2 hops and 50 nodes. (GFR-012)
 
     Variable-length Cypher match from the node keyed by its PostgreSQL id, filtered by
     relationship type and date. Nodes carry record IDs only; opening a clinical record
     goes through RD-001 so the read is logged.
     """
-    raise NotImplementedYet()
+    return GraphService(db, graph, settings).neighborhood(query, user)
 
 
 @router.get("/sync-status", dependencies=[allow(A)])

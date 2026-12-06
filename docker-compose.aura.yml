@@ -1,0 +1,58 @@
+# v2 Supabase + Aura. Pass --env-file .env.v2 -f docker-compose.aura.yml.
+# Run neo4j-init explicitly, then start backend and outbox-worker.
+name: adb-healthcare-v2-aura
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-development}
+  APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Taipei}
+  TZ: ${APP_TIMEZONE:-Asia/Taipei}
+  POSTGRES_HOST: ${APP_DB_HOST:?set the v2 Supabase host}
+  POSTGRES_PORT: "${APP_DB_PORT:-5432}"
+  POSTGRES_DB: ${APP_DB_NAME:-postgres}
+  POSTGRES_USER: ${APP_DB_USER:?set the v2 Supabase user}
+  POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?set the v2 Supabase password}
+  POSTGRES_SSLMODE: ${APP_DB_SSLMODE:-require}
+  NEO4J_URI: ${NEO4J_URI:?set the v2 Aura URI}
+  NEO4J_USER: ${NEO4J_USER:-neo4j}
+  NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set the v2 Aura password}
+  JWT_SECRET: ${JWT_SECRET:?set the backend signing secret}
+  JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+
+services:
+  backend:
+    build: ./backend
+    image: adb-healthcare-v2-aura:0.1.0
+    environment: *app-env
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLOUD_BACKEND_PORT:-8001}:8000"
+    volumes:
+      - evidence_data:/data/evidence
+      - backup_data:/data/backups
+
+  outbox-worker:
+    image: adb-healthcare-v2-aura:0.1.0
+    environment: *app-env
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers", "outbox"]
+
+  neo4j-init:
+    image: neo4j:5.26.32-community
+    profiles: ["init"]
+    environment:
+      NEO4J_ADDRESS: ${NEO4J_URI:?set the v2 Aura URI}
+      NEO4J_USERNAME: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set the v2 Aura password}
+      NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+    volumes:
+      - ./design/graph_schema.cypher:/init/graph_schema.cypher:ro
+    entrypoint:
+      - sh
+      - -ec
+      - exec cypher-shell --fail-fast -d "$${NEO4J_DATABASE}" -f /init/graph_schema.cypher
+
+volumes:
+  evidence_data:
+  backup_data:

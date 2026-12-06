@@ -12,6 +12,17 @@ from app.repositories.postgres.base import PostgresRepository
 from app.repositories.postgres.sql import fetch_page
 
 EVENT_COLUMNS = "event_id, entity, entity_id, op, status, attempts, last_error, created_at, processed_at"
+UNRESOLVED_EVENTS = """
+    SELECT event.entity || ':' || event.entity_id AS key
+    FROM graph_sync_outbox AS event
+    WHERE event.status IN ('pending', 'failed')
+      AND (CAST(:entities AS text[]) IS NULL OR event.entity = ANY(:entities))
+      AND NOT EXISTS (
+          SELECT 1 FROM graph_sync_outbox AS newer
+          WHERE newer.entity = event.entity AND newer.entity_id = event.entity_id
+            AND newer.event_id > event.event_id AND newer.status = 'done'
+      )
+"""
 
 
 class OutboxRepository(PostgresRepository):
@@ -88,18 +99,18 @@ class OutboxRepository(PostgresRepository):
             {"id": event_id},
         ).one_or_none()
 
+    def unresolved_keys(self, entities: tuple[str, ...] | None = None) -> set[str]:
+        """GFR-005: records that may still differ from the graph."""
+        return set(self.session.execute(text(UNRESOLVED_EVENTS), {
+            "entities": list(entities) if entities is not None else None,
+        }).scalars())
+
     def stale_entities(self, keys: list[tuple[str, str]]) -> list[str]:
-        """GFR-005: which of these (entity, id) pairs still have pending or failed events."""
+        """Which of the requested records still have unresolved events."""
         if not keys:
             return []
-        rows = self.session.execute(
-            text(
-                "SELECT DISTINCT entity || ':' || entity_id AS k FROM graph_sync_outbox "
-                "WHERE status <> 'done' AND (entity || ':' || entity_id) = ANY(:keys)"
-            ),
-            {"keys": [f"{e}:{i}" for e, i in keys]},
-        ).all()
-        return [r.k for r in rows]
+        entities = tuple({entity for entity, _ in keys})
+        return sorted(self.unresolved_keys(entities) & {f"{entity}:{source_id}" for entity, source_id in keys})
 
     # ------------------------------------------------------------ reconciliation (GFR-006)
     def table_exists(self, table: str) -> bool:
