@@ -9,7 +9,7 @@ from app.schemas.enums import GraphEntityType, SyncOp, SyncStatus
 
 
 # ---------------------------------------------------------------- exploration (GFR-012)
-class NeighborhoodQuery(QueryModel):
+class GraphSelection(QueryModel):
     entity_type: GraphEntityType
     entity_id: Id
     depth: int = Field(default=2, ge=1, le=2, description="Hops from the starting node (max 2).")
@@ -19,10 +19,15 @@ class NeighborhoodQuery(QueryModel):
     starts_before: AwareDatetime | None = None
 
 
+class GraphQueryRequest(GraphSelection, ApiRequest):
+    pass
+
+
 class GraphNode(ApiModel):
     id: str = Field(description="`<Label>:<source id>`, e.g. `Patient:42`.", examples=["Patient:42"])
     label: str
     source_id: int | str = Field(description="The PostgreSQL primary key (GFR-003).")
+    display_name: str | None = Field(default=None, description="Name when the current caller may see it.")
     properties: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -41,6 +46,15 @@ class GraphNeighborhood(ApiModel):
     depth: int
     truncated: bool = Field(description="True when max_nodes cut the result.")
     graph_may_be_stale: bool = False
+
+
+class GraphPath(ApiModel):
+    node_ids: list[str] = Field(description="Nodes in traversal order, starting with the center.")
+    edge_ids: list[str] = Field(description="Edges in traversal order.")
+
+
+class GraphQueryRead(GraphNeighborhood):
+    paths: list[GraphPath] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- sync status (GFR-004, GFR-005)
@@ -83,6 +97,7 @@ class LabelDifference(ApiModel):
     missing_in_graph: list[str]
     orphaned_in_graph: list[str]
     duplicated_in_graph: list[str]
+    invalid_keys_in_graph: list[str] = Field(default_factory=list, description="Neo4j IDs with a missing or invalid source key.")
 
 
 class RelationshipDifference(ApiModel):
@@ -90,6 +105,9 @@ class RelationshipDifference(ApiModel):
     missing_in_graph: int
     orphaned_in_graph: int
     duplicated_in_graph: list[str] = Field(default_factory=list)
+    invalid_keys_in_graph: list[str] = Field(default_factory=list)
+    wrong_endpoints_in_graph: list[str] = Field(default_factory=list)
+    outdated_source_ids_in_graph: list[str] = Field(default_factory=list, description="TREATED pairs with outdated diagnosis IDs.")
 
 
 class ReconciliationReport(ApiModel):

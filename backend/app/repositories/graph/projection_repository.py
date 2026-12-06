@@ -244,6 +244,69 @@ class ProjectionGraphRepository:
             database_=self._database,
         )
 
+    def delete_invalid_key_item(
+        self, kind: str, label: str, key: str, key_type: str, element_id: str,
+    ) -> None:
+        if not label.isidentifier() or not key.isidentifier():
+            raise ValueError("Invalid projection label or key")
+        if kind == "node":
+            pattern, removal = f"(item:{label})", "DETACH DELETE"
+        else:
+            pattern, removal = f"()-[item:`{label}`]->()", "DELETE"
+        self._driver.execute_query(f"""
+            MATCH {pattern}
+            WHERE elementId(item) = $id AND (item.{key} IS NULL OR NOT (item.{key} IS :: {key_type}))
+            {removal} item
+        """, id=element_id, database_=self._database)
+
+    def delete_invalid_edge_shape(self, relationship: str, element_id: str, allowed: list[list[str]]) -> None:
+        if not relationship.isidentifier():
+            raise ValueError("Invalid graph relationship type")
+        self._driver.execute_query(f"""
+            MATCH (s)-[r:`{relationship}`]->(t)
+            WHERE elementId(r) = $id
+              AND NOT any(pair IN $allowed WHERE pair[0] IN labels(s) AND pair[1] IN labels(t))
+            DELETE r
+        """, id=element_id, allowed=allowed, database_=self._database)
+
+    def consolidate_duplicate_nodes(self, label: str, key: str, source_id: int | str) -> None:
+        """Keep one node for a source key and move links atomically before refreshing its projection."""
+        pattern = self._node_pattern(label, key)
+
+        def write(tx: ManagedTransaction) -> None:
+            id_rows = tx.run(f"""
+                MATCH {pattern}
+                RETURN elementId(n) AS id ORDER BY id
+            """, source_id=source_id)
+            ids = [row["id"] for row in id_rows]
+            if len(ids) < 2:
+                return
+            survivor, *duplicates = ids
+            rows = tx.run("""
+                MATCH (s)-[r]->(t)
+                WHERE elementId(s) IN $duplicates OR elementId(t) IN $duplicates
+                RETURN CASE WHEN elementId(s) IN $duplicates THEN $survivor ELSE elementId(s) END AS source,
+                       CASE WHEN elementId(t) IN $duplicates THEN $survivor ELSE elementId(t) END AS target,
+                       type(r) AS type, properties(r) AS properties
+                ORDER BY elementId(r)
+            """, duplicates=duplicates, survivor=survivor).data()
+            tx.run("""
+                MATCH (n) WHERE elementId(n) IN $duplicates DETACH DELETE n
+            """, duplicates=duplicates).consume()
+            for edge in rows:
+                tx.run("""
+                    MATCH (s), (t) WHERE elementId(s) = $source AND elementId(t) = $target
+                    OPTIONAL MATCH (s)-[previous:$($type)]->(t)
+                    WHERE properties(previous) = $properties
+                    WITH s, t, count(previous) AS existing
+                    WHERE existing = 0
+                    CREATE (s)-[r:$($type)]->(t)
+                    SET r = $properties
+                """, **edge).consume()
+
+        with self._driver.session(database=self._database) as session:
+            session.execute_write(write)
+
     def treated_pairs(self, diagnosis_id: int) -> set[tuple[int, int]]:
         records = self._driver.execute_query("""
             MATCH (d:Doctor)-[r:TREATED]->(p:Patient)

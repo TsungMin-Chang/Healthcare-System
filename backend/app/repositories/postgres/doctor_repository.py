@@ -26,6 +26,17 @@ class DoctorRepository(PostgresRepository):
     """Data access only: no business rules, no commits (the service owns the transaction)."""
 
     # ------------------------------------------------------------ doctors
+    def display_names(self, doctor_ids: set[int], *, patient_id: int | None = None) -> dict[int, str]:
+        if not doctor_ids:
+            return {}
+        rows = self.session.execute(text("""
+            SELECT d.doctor_id, d.full_name FROM doctor AS d WHERE d.doctor_id = ANY(:ids)
+              AND (CAST(:patient_id AS int) IS NULL OR EXISTS (
+                  SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND a.patient_id = :patient_id
+              ))
+        """), {"ids": sorted(doctor_ids), "patient_id": patient_id})
+        return {doctor_id: name for doctor_id, name in rows}
+
     def get(self, doctor_id: int) -> Row | None:
         return get_row(self.session, f"SELECT {DOCTOR_COLUMNS} FROM doctor", "doctor_id", doctor_id)
 
@@ -114,6 +125,22 @@ class DoctorRepository(PostgresRepository):
             text("SELECT slot_id, doctor_id, starts_at, ends_at, slot_type FROM doctor_slot WHERE slot_id = :id"),
             {"id": slot_id},
         ).one_or_none()
+
+    def lock_bookable_slot(
+        self, slot_id: int, doctor_id: int, location_id: int, starts_from: datetime, ends_before: datetime,
+    ) -> Row | None:
+        return self.session.execute(text("""
+            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, sp.required_equipment_type
+            FROM doctor_slot AS s
+            JOIN doctor AS d ON d.doctor_id = s.doctor_id
+            JOIN specialty AS sp ON sp.specialty_code = d.specialty_code
+            JOIN area AS a ON a.area_id = d.practice_area_id
+            JOIN location AS l ON l.location_id = :location AND ST_Covers(a.geom, l.geom)
+            WHERE s.slot_id = :slot AND s.doctor_id = :doctor AND s.slot_type = 'regular'
+              AND s.starts_at >= :starts_from AND s.ends_at <= :ends_before
+            FOR SHARE OF s, d, sp, a, l
+        """), {"slot": slot_id, "doctor": doctor_id, "location": location_id,
+                 "starts_from": starts_from, "ends_before": ends_before}).one_or_none()
 
     def free_regular_slots_for_request(
         self, slot_ids: list[int], patient_id: int, *, excluded_appointment_id: int | None = None,

@@ -1,0 +1,331 @@
+"""GFR regression suite for the isolated v2 Compose stack.
+
+Seed healthcare_gfr_test with db/seed/seed_synthetic.sql before running.
+Run with RUN_GFR_INTEGRATION=1 and start with fresh PostgreSQL and Neo4j volumes.
+The suite writes synthetic appointments and temporarily alters graph relations.
+"""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+from fastapi.testclient import TestClient
+from neo4j.exceptions import ServiceUnavailable
+from sqlalchemy import text
+
+from app.core.config import get_settings
+from app.core.database import create_db_engine
+from app.core.graph import create_graph_driver
+from app.core.security import Principal, create_access_token
+from app.main import create_app
+from app.repositories.postgres.plan_change_repository import PlanChangeRepository
+from app.schemas.enums import Role
+from app.workers.jobs.slot_generation import generate_slots
+from app.workers.outbox_sync import OutboxSyncWorker
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("RUN_GFR_INTEGRATION") != "1",
+    reason="Run against freshly seeded local GFR test databases",
+)
+
+
+def headers(settings, role=Role.admin, **scope):
+    principal = Principal(user_id=1, username="gfr-test", role=role, **scope)
+    token, _ = create_access_token(principal, settings)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def drain(worker):
+    while worker.process_batch():
+        pass
+
+
+@pytest.fixture(scope="module")
+def stack():
+    settings = get_settings()
+    assert settings.postgres_host == "postgres"
+    assert settings.postgres_db == "healthcare_gfr_test"
+    assert settings.neo4j_uri == "bolt://neo4j:7687"
+    engine = create_db_engine(settings)
+    try:
+        with create_graph_driver(settings) as graph, TestClient(create_app(settings)) as api:
+            api.headers.update(headers(settings))
+            worker = OutboxSyncWorker(engine, graph, settings)
+            drain(worker)
+            for event in api.get("/api/graph/sync-events", params={"status": "failed"}).json()["items"]:
+                response = api.post(f"/api/graph/sync-events/{event['event_id']}/retries")
+                assert response.status_code == 202, response.text
+            drain(worker)
+            yield settings, engine, graph, api, worker
+    finally:
+        engine.dispose()
+
+
+def selection(option):
+    car = option["patrol_car"]
+    return {
+        "doctor_id": option["doctor"]["doctor_id"],
+        "slot_id": option["slot"]["slot_id"],
+        "patrol_car_id": car["patrol_car_id"] if car else None,
+    }
+
+
+@pytest.fixture
+def home_request(stack):
+    _, engine, _, api, _ = stack
+    with engine.begin() as conn:
+        request_id = conn.execute(text("""
+            INSERT INTO care_request (patient_id, location_id, modality, window_start,
+                                     window_end, specialty_code, preferred_doctor_id, submitted_by)
+            SELECT patient_id, location_id, modality, window_start, window_end,
+                   specialty_code, preferred_doctor_id, submitted_by
+            FROM care_request WHERE request_id = 67
+            RETURNING request_id
+        """)).scalar_one()
+    response = api.get(f"/api/care-requests/{request_id}/options")
+    assert response.status_code == 200, response.text
+    assert response.json()["options"]
+    return request_id, selection(response.json()["options"][0])
+
+
+@pytest.mark.parametrize("same_patient", [True, False], ids=["same-patient", "different-patients"])
+def test_gfr_009_011_concurrent_bookings_use_one_slot(stack, home_request, same_patient):
+    _, engine, _, api, _ = stack
+    request_id, choice = home_request
+    with engine.begin() as conn:
+        second = conn.execute(text("""
+            INSERT INTO care_request (patient_id, location_id, modality, window_start, window_end,
+                                      specialty_code, preferred_doctor_id, submitted_by)
+            SELECT CASE WHEN :same_patient THEN patient_id WHEN patient_id = 1 THEN 2 ELSE 1 END,
+                   location_id, modality, window_start, window_end,
+                   specialty_code, preferred_doctor_id, submitted_by
+            FROM care_request WHERE request_id = :request_id RETURNING request_id
+        """), {"request_id": request_id, "same_patient": same_patient}).scalar_one()
+    barrier = Barrier(2, timeout=10)
+
+    def book(id_):
+        barrier.wait()
+        return api.post("/api/appointments", json={"care_request_id": id_, **choice})
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(book, [request_id, second]))
+    assert sorted(r.status_code for r in results) == [201, 409], [r.text for r in results]
+    with engine.connect() as conn:
+        assert conn.execute(text("""
+            SELECT count(*) FROM appointment WHERE care_request_id = ANY(:ids)
+        """), {"ids": [request_id, second]}).scalar_one() == 1
+    booked = next(r.json()["appointment_id"] for r in results if r.status_code == 201)
+    assert api.patch(f"/api/appointments/{booked}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_gfr_011_reschedule_rolls_back_after_replacement_insert(stack, home_request, monkeypatch):
+    settings, engine, _, api, worker = stack
+    request_id, choice = home_request
+    response = api.post("/api/appointments", json={"care_request_id": request_id, **choice})
+    assert response.status_code == 201, response.text
+    appointment_id = response.json()["appointment_id"]
+    drain(worker)
+    response = api.get(f"/api/appointments/{appointment_id}/alternatives")
+    assert response.status_code == 200 and response.json()["options"], response.text
+    new_selection = selection(response.json()["options"][0])
+
+    def state():
+        with engine.connect() as conn:
+            rows = conn.execute(text("""
+                SELECT appointment_id, status FROM appointment WHERE care_request_id = :request_id
+            """), {"request_id": request_id}).all()
+            log_count = conn.execute(text("""
+                SELECT count(*) FROM plan_change_log WHERE trigger_ref = :ref
+            """), {"ref": f"appointment:{appointment_id}"}).scalar_one()
+            outbox_count = conn.execute(text("""
+                SELECT count(*) FROM graph_sync_outbox WHERE entity = 'appointment'
+            """)).scalar_one()
+            return rows, log_count, outbox_count
+
+    before = state()
+
+    def fail_after_writes(self, *args):
+        raise RuntimeError("Injected plan log failure")
+
+    with monkeypatch.context() as patch, TestClient(create_app(settings), raise_server_exceptions=False) as failing_api:
+        patch.setattr(PlanChangeRepository, "append", fail_after_writes)
+        failing_api.headers.update(api.headers)
+        failed = failing_api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
+        assert failed.status_code == 500
+    assert state() == before
+    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "requested"
+
+    response = api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
+    assert response.status_code == 200, response.text
+    replacement_id = response.json()["appointment_id"]
+    assert replacement_id != appointment_id
+    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "rescheduled"
+    assert state()[1] == before[1] + 1
+    assert api.patch(f"/api/appointments/{replacement_id}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monkeypatch):
+    _, engine, graph, api, worker = stack
+    request_id, choice = home_request
+    response = api.post("/api/appointments", json={"care_request_id": request_id, **choice})
+    assert response.status_code == 201, response.text
+    appointment_id = response.json()["appointment_id"]
+    apply_event = worker._apply_event
+
+    def unavailable(pg, entity, key):
+        if (entity, key) == ("appointment", str(appointment_id)):
+            raise ServiceUnavailable("Synthetic Neo4j connection failure")
+        return apply_event(pg, entity, key)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_apply_event", unavailable)
+        drain(worker)
+    with engine.connect() as conn:
+        failed = conn.execute(text("""
+            SELECT event_id, status, attempts FROM graph_sync_outbox
+            WHERE entity = 'appointment' AND entity_id = :id ORDER BY event_id DESC LIMIT 1
+        """), {"id": str(appointment_id)}).one()
+        assert (failed.status, failed.attempts) == ("failed", 1)
+        assert conn.execute(text("SELECT status FROM appointment WHERE appointment_id = :id"),
+                            {"id": appointment_id}).scalar_one() == "requested"
+    retry = api.post(f"/api/graph/sync-events/{failed.event_id}/retries")
+    assert retry.status_code == 202, retry.text
+    drain(worker)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT status FROM graph_sync_outbox WHERE event_id = :id"),
+                            {"id": failed.event_id}).scalar_one() == "done"
+    records, _, _ = graph.execute_query("""
+        MATCH (a:Appointment {appointment_id: $id})-[:USES]->(:TimeSlot)
+        RETURN count(*) AS total
+    """, id=appointment_id)
+    assert records[0]["total"] == 1
+    assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_gfr_012_scoped_graph_and_ordered_http_paths(stack):
+    settings, engine, _, api, worker = stack
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO graph_sync_outbox (entity, entity_id, op)
+            VALUES ('appointment', '112', 'upsert')
+        """))
+    query = {"entity_type": "appointment", "entity_id": 112, "depth": 1}
+    patient = headers(settings, Role.patient, patient_id=6)
+    other_patient = headers(settings, Role.patient, patient_id=1)
+    for requester, expected in [(patient, 200), (other_patient, 404)]:
+        bolt = api.get("/api/graph/neighborhoods", params=query, headers=requester)
+        http = api.post("/api/graph/queries", json=query, headers=requester)
+        assert bolt.status_code == http.status_code == expected
+        if expected == 200:
+            graph = http.json()
+            assert graph["graph_may_be_stale"] and bolt.json()["graph_may_be_stale"]
+            assert {n["id"] for n in graph["nodes"]} == {n["id"] for n in bolt.json()["nodes"]}
+            assert graph["paths"]
+            edges = {edge["id"]: edge for edge in graph["edges"]}
+            for path in graph["paths"]:
+                assert path["node_ids"][0] == graph["center"]["id"]
+                for source, target, edge_id in zip(path["node_ids"][:-1], path["node_ids"][1:],
+                                                  path["edge_ids"], strict=True):
+                    assert {source, target} == {edges[edge_id]["source"], edges[edge_id]["target"]}
+    assert api.post("/api/graph/reconciliations", json={}, headers=patient).status_code == 403
+    assert api.post("/api/graph/queries", json=query | {"statement": "RETURN 1"}).status_code == 422
+    assert api.get("/api-test/").status_code == 404
+    drain(worker)
+
+
+def test_gfr_011_012_role_specific_appointment_and_graph_fields(stack):
+    settings, engine, _, api, _ = stack
+    with engine.connect() as conn:
+        assigned, unassigned = conn.execute(text("""
+            WITH visit AS (SELECT * FROM appointment WHERE appointment_id = 112),
+            eligible AS (
+                SELECT DISTINCT shift.crew_member_id FROM car_crew_assignment shift, visit
+                WHERE shift.patrol_car_id = visit.patrol_car_id
+                  AND shift.shift_start <= visit.scheduled_start AND shift.shift_end >= visit.scheduled_end
+            )
+            SELECT (SELECT min(crew_member_id) FROM eligible),
+                   (SELECT min(crew_member_id) FROM crew_member
+                    WHERE crew_member_id NOT IN (SELECT crew_member_id FROM eligible))
+        """)).one()
+    assert assigned is not None and unassigned is not None
+    crew = headers(settings, Role.crew, crew_member_id=assigned)
+    other_crew = headers(settings, Role.crew, crew_member_id=unassigned)
+    doctor = headers(settings, Role.doctor, doctor_id=1)
+    patient = headers(settings, Role.patient, patient_id=6)
+    detail = "/api/appointments/112"
+    assert api.get(detail, headers=other_crew).status_code == 404
+    for requester in (headers(settings), doctor, patient):
+        response = api.get(detail, headers=requester)
+        assert response.status_code == 200, response.text
+        assert response.json()["patient_id"] == 6 and response.json()["doctor"]["doctor_id"] == 1
+    response = api.get(detail, headers=crew)
+    assert response.status_code == 200, response.text
+    public = response.json()
+    assert set(public) == {"appointment_id", "patrol_car", "location", "scheduled_start", "scheduled_end", "status"}
+    response = api.get("/api/appointments", headers=crew, params={"patrol_car_id": 1, "limit": 200})
+    assert response.status_code == 200, response.text
+    assert public in response.json()["items"]
+    for key in ("patient_id", "doctor_id"):
+        assert api.get("/api/appointments", headers=crew, params={key: 1}).status_code == 403
+
+    selector = {"entity_type": "appointment", "entity_id": 112, "depth": 1}
+    for requester, expect_names in [(headers(settings), True), (doctor, True), (patient, True), (crew, False)]:
+        for response in (api.get("/api/graph/neighborhoods", params=selector, headers=requester),
+                         api.post("/api/graph/queries", json=selector, headers=requester)):
+            assert response.status_code == 200, response.text
+            nodes = {node["id"]: node for node in response.json()["nodes"]}
+            for id_ in ("Patient:6", "Doctor:1"):
+                if expect_names:
+                    assert nodes[id_]["display_name"], nodes[id_]
+                else:
+                    assert nodes[id_]["display_name"] is None
+                assert nodes[id_]["properties"] == {}
+
+
+def test_gfr_006_repair_outdated_diagnosis_ids(stack):
+    _, _, graph, api, worker = stack
+    records, _, _ = graph.execute_query("""
+        MATCH (d:Doctor)-[r:TREATED]->(p:Patient)
+        WHERE size(r.diagnosis_ids) > 0
+        WITH d, r, p LIMIT 1
+        SET r.diagnosis_ids = []
+        RETURN d.doctor_id AS doctor, p.patient_id AS patient
+    """)
+    pair = f"{records[0]['doctor']}:{records[0]['patient']}"
+    body = {"labels": ["TREATED"]}
+    response = api.post("/api/graph/reconciliations", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["requeued_events"] == 0
+    assert pair in response.json()["relationships"][0]["outdated_source_ids_in_graph"]
+    response = api.post("/api/graph/reconciliations", json=body | {"requeue": True})
+    assert response.status_code == 200 and response.json()["requeued_events"] >= 1, response.text
+    drain(worker)
+    response = api.post("/api/graph/reconciliations", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["relationships"][0]["outdated_source_ids_in_graph"] == []
+
+
+
+def test_gfr_001_slot_generation_fills_one_gap_without_duplicates(stack):
+    settings, engine, _, _, _ = stack
+    with engine.connect() as conn, conn.begin() as transaction:
+        removed = conn.execute(text("""
+            DELETE FROM doctor_slot WHERE slot_id = (
+                SELECT s.slot_id FROM doctor_slot s
+                WHERE s.starts_at > now() + interval '1 day' AND s.starts_at < now() + interval '9 days'
+                  AND NOT EXISTS (SELECT FROM appointment a WHERE a.slot_id = s.slot_id)
+                  AND EXISTS (
+                      SELECT FROM doctor_availability d WHERE d.doctor_id = s.doctor_id
+                        AND d.day_of_week = extract(dow FROM s.starts_at AT TIME ZONE :tz)
+                        AND d.start_time <= (s.starts_at AT TIME ZONE :tz)::time
+                        AND d.end_time >= (s.ends_at AT TIME ZONE :tz)::time
+                        AND d.slot_type = s.slot_type
+                  )
+                ORDER BY s.slot_id LIMIT 1
+            ) RETURNING slot_id
+        """), {"tz": settings.tz.key}).scalar_one()
+        assert removed > 0
+        assert generate_slots(conn, settings.tz.key) == 1
+        assert generate_slots(conn, settings.tz.key) == 0
+        transaction.rollback()

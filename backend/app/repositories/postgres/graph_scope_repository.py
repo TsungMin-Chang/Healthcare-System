@@ -115,7 +115,7 @@ def _graph_link_queries() -> list[str]:
         """SELECT 'doctor:' || doctor_id, 'patient:' || patient_id,
                   'TREATED', 'diagnosis:' || diagnosis_id, NULL FROM diagnosis""",
         """SELECT DISTINCT 'doctor:' || doctor_id, 'patient:' || patient_id,
-                  'TREATED', 'diagnosis_pair:' || doctor_id || ':' || patient_id, NULL FROM diagnosis""",
+                  'TREATED', 'diagnosis_pair:' || doctor_id || ':' || patient_id, NULL::timestamptz FROM diagnosis""",
         """SELECT 'location:' || l.location_id, 'area:' || a.area_id, 'IN_AREA', NULL, NULL
            FROM location AS l JOIN area AS a ON ST_Covers(a.geom, l.geom)""",
         """SELECT 'traffic_event:' || t.traffic_event_id, 'route:' || r.route_id, 'AFFECTS', NULL, NULL

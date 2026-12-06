@@ -19,6 +19,7 @@ from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.schemas.briefs import PatrolCarBrief
 from app.schemas.enums import AppointmentStatus, Modality
 from app.schemas.scheduling import (
+    OPTION_SEARCH_DAYS,
     AlternativesQuery,
     AppointmentRead,
     BookingOption,
@@ -32,7 +33,6 @@ from app.schemas.scheduling import (
 )
 from app.services.booking_service import BookingService
 
-OPTION_SEARCH_DAYS = 3
 ACTIVE_APPOINTMENTS = {AppointmentStatus.requested, AppointmentStatus.confirmed}
 FLEET_GRAPH_ENTITIES = (
     "area", "patrol_car", "patrol_schedule", "crew_member", "car_crew_assignment", "equipment", "car_equipment",

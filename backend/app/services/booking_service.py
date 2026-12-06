@@ -10,6 +10,7 @@ Anything not visible is answered with 404.
 """
 
 import secrets
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -25,12 +26,15 @@ from app.repositories.postgres.crew_repository import CrewRepository
 from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.patient_repository import PatientRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
+from app.repositories.postgres.plan_change_repository import PlanChangeRepository
 from app.repositories.postgres.schema_version import home_visit_modality, is_v3
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
 from app.schemas.common import Page
 from app.schemas.enums import AppointmentStatus, CareRequestStatus, Role
 from app.schemas.scheduling import (
+    MAX_RESCHEDULE_DAYS,
+    OPTION_SEARCH_DAYS,
     AppointmentCreate,
     AppointmentFilter,
     AppointmentRead,
@@ -48,6 +52,10 @@ from app.services.paging import to_page
 # The hospital system's video-call address for remote appointments (v3). Synthetic for the demo.
 VIDEO_BASE = "https://video.hsinchu-hospital.example/room/"
 
+APPOINTMENT_TRANSITIONS = {
+    AppointmentStatus.requested: {AppointmentStatus.confirmed, AppointmentStatus.cancelled},
+    AppointmentStatus.confirmed: {AppointmentStatus.done, AppointmentStatus.cancelled},
+}
 
 class BookingService:
     def __init__(self, session: Session, settings: Settings) -> None:
@@ -176,25 +184,16 @@ class BookingService:
             ).scalar_one()
             if status != CareRequestStatus.open:
                 raise Conflict("request_not_open", f"Care request {request.request_id} is already {status}.")
-            self._check_free("doctor_id", body.doctor_id, start, end, "Doctor")
-            self._check_free("patient_id", request.patient_id, start, end, "Patient")
             if not v3:
-                free = self._doctors.free_regular_slots_for_request([slot.slot_id], request.patient_id)
-                current = free.get(slot.slot_id)
-                if current is None or (current.doctor_id, current.starts_at, current.ends_at) != (
-                    slot.doctor_id, start, end,
-                ):
-                    raise Conflict("booking_conflict", "The selected time slot is no longer available.")
-            if body.patrol_car_id is not None:
-                self._check_free("patrol_car_id", body.patrol_car_id, start, end, "Patrol car")
-                if not v3:
-                    requirements = self._doctors.get_visit_slot(slot.slot_id)
-                    if requirements is None or not PatrolCarRepository(self._session).available_for_visit(
-                        None, request.location_id, start.astimezone(self._settings.tz),
-                        end.astimezone(self._settings.tz), requirements.required_equipment_type,
-                        patrol_car_id=body.patrol_car_id,
-                    ):
-                        raise Conflict("booking_conflict", "The patrol car, route, crew or equipment is no longer eligible.")
+                start, end = self._validate_v2_selection(
+                    slot.slot_id, body.doctor_id, request.patient_id, request.location_id, body.patrol_car_id,
+                    request.window_start, request.window_end, request.specialty_code, OPTION_SEARCH_DAYS,
+                )
+            else:
+                self._check_free("doctor_id", body.doctor_id, start, end, "Doctor")
+                self._check_free("patient_id", request.patient_id, start, end, "Patient")
+                if body.patrol_car_id is not None:
+                    self._check_free("patrol_car_id", body.patrol_car_id, start, end, "Patrol car")
             values = dict(
                 patient_id=request.patient_id, doctor_id=body.doctor_id, patrol_car_id=body.patrol_car_id,
                 location_id=request.location_id, slot_id=body.slot_id, care_request_id=request.request_id,
@@ -206,6 +205,33 @@ class BookingService:
             self._requests.update(request.request_id, {"status": CareRequestStatus.booked.value})
             self._session.commit()
         return self._to_read(self._appointments.get(appointment_id))
+
+    def _validate_v2_selection(
+        self, slot_id: int, doctor_id: int, patient_id: int, location_id: int, car_id: int | None,
+        window_start: datetime, window_end: datetime, specialty_code: str | None, search_days: int,
+        *, except_id: int | None = None,
+    ) -> tuple[datetime, datetime]:
+        # Serialize reservations for this patient across different care requests.
+        self._session.execute(text("SELECT patient_id FROM patient WHERE patient_id = :id FOR NO KEY UPDATE"),
+                              {"id": patient_id}).one()
+        margin = timedelta(days=search_days)
+        slot = self._doctors.lock_bookable_slot(
+            slot_id, doctor_id, location_id, window_start.astimezone(UTC) - margin,
+            window_end.astimezone(UTC) + margin,
+        )
+        doctor = self._doctors.get(doctor_id) if specialty_code is not None else None
+        if slot is None or (specialty_code is not None and (doctor is None or doctor.specialty_code != specialty_code)):
+            raise Conflict("booking_conflict", "The doctor or slot no longer fits the request's area, specialty or time window.")
+        free = self._doctors.free_regular_slots_for_request([slot_id], patient_id, excluded_appointment_id=except_id)
+        if slot_id not in free:
+            raise Conflict("booking_conflict", "The doctor, patient or selected time slot is no longer available.")
+        if car_id is not None and not PatrolCarRepository(self._session).available_for_visit(
+            None, location_id, slot.starts_at.astimezone(self._settings.tz),
+            slot.ends_at.astimezone(self._settings.tz), slot.required_equipment_type,
+            patrol_car_id=car_id, excluded_appointment_id=except_id,
+        ):
+            raise Conflict("booking_conflict", "The patrol car, route, crew or equipment is no longer eligible.")
+        return slot.starts_at, slot.ends_at
 
     def _check_free(self, column: str, resource_id: int, start, end, what: str) -> None:
         """GFR-009: busy with another active appointment, or an unavailability window -> 409."""
@@ -221,18 +247,26 @@ class BookingService:
         if filters.date is not None:
             day_start, day_end = local_day_bounds(filters.date, self._settings.tz)
         patient_id, doctor_id = filters.patient_id, filters.doctor_id
+        crew_member_id = None
         if principal.role == Role.patient:
             patient_id = principal.patient_id
+            if patient_id is None:
+                raise ApiError(403, "forbidden", "A linked patient is required.")
         elif principal.role == Role.doctor:
             doctor_id = principal.doctor_id
+            if doctor_id is None:
+                raise ApiError(403, "forbidden", "A linked doctor is required.")
+        elif principal.role == Role.crew:
+            crew_member_id = principal.crew_member_id
+            if crew_member_id is None:
+                raise ApiError(403, "forbidden", "A linked crew member is required.")
+            if patient_id is not None or doctor_id is not None:
+                raise ApiError(403, "forbidden", "Crew cannot filter visits by patient or doctor.")
         rows, total = self._appointments.search(
             day_start, day_end, filters.area_id, patient_id, doctor_id, filters.patrol_car_id,
             filters.modality.value if filters.modality else None, filters.status.value if filters.status else None,
-            filters.limit, filters.offset,
+            filters.limit, filters.offset, crew_member_id=crew_member_id,
         )
-        if principal.role == Role.crew:   # crew: only their car's visits
-            rows = [r for r in rows if self._appointment_visible(r, principal)]
-            total = len(rows)
         return to_page(rows, total, filters, AppointmentRead, self._to_read)
 
     def get_appointment(self, appointment_id: int, principal: Principal) -> AppointmentRead:
@@ -242,17 +276,70 @@ class BookingService:
         return self._to_read(row)
 
     def update_appointment(self, appointment_id: int, body: AppointmentUpdate, principal: Principal) -> AppointmentRead:
-        row = self._appointments.get(appointment_id)
-        if row is None or not self._appointment_visible(row, principal):
-            raise NotFound("Appointment", appointment_id)
-        changes = body.model_dump(exclude_unset=True, mode="json")
-        if principal.role == Role.patient and (set(changes) - {"status"} or changes.get("status") != "cancelled"):
-            raise ApiError(403, "forbidden", "Patients can only cancel their own appointments.")
-        if changes:
-            with database_errors(self._session, overlap_code="booking_conflict"):
-                self._appointments.update(appointment_id, changes)
-                self._session.commit()
-        return self._to_read(self._appointments.get(appointment_id))
+        with database_errors(self._session, overlap_code="booking_conflict"):
+            row = self._appointments.get(appointment_id, for_update=True)
+            if row is None or not self._appointment_visible(row, principal):
+                raise NotFound("Appointment", appointment_id)
+            status = AppointmentStatus(row.status)
+            new_status = body.status or status
+            has_triage = "triage_level" in body.model_fields_set
+            if principal.role == Role.patient and (
+                has_triage or (body.slot_id is None and body.status != AppointmentStatus.cancelled)
+            ):
+                raise ApiError(403, "forbidden", "Patients can only cancel or reschedule their own appointments.")
+            triage = body.triage_level if has_triage else row.triage_level
+            result_id = appointment_id
+            if body.slot_id is not None:
+                result_id = self._replace_appointment(row, body, principal, triage)
+            else:
+                if new_status != status and new_status not in APPOINTMENT_TRANSITIONS.get(status, set()):
+                    raise Conflict("invalid_appointment_status", "This appointment cannot move to the requested status.")
+                if triage != row.triage_level and status not in APPOINTMENT_TRANSITIONS:
+                    raise Conflict("appointment_not_active", "Only active appointments can be re-triaged.")
+                if new_status != status or triage != row.triage_level:
+                    self._appointments.update(appointment_id, {"status": new_status.value, "triage_level": triage})
+                if new_status != status and new_status == AppointmentStatus.cancelled:
+                    self._log_plan_change(row, self._appointments.get(appointment_id), principal)
+            self._session.commit()
+        return self._to_read(self._appointments.get(result_id))
+
+    def _replace_appointment(self, row, body: AppointmentUpdate, principal: Principal, triage: int | None) -> int:
+        if is_v3(self._session):
+            raise ApiError(422, "unsupported_modality", "This replacement workflow applies to v2 appointments.")
+        if row.status not in APPOINTMENT_TRANSITIONS:
+            raise Conflict("appointment_not_active", "Only active appointments can be rescheduled.")
+        if body.slot_id == row.slot_id:
+            raise Conflict("booking_conflict", "Choose a different slot for the replacement.")
+        doctor_id = body.doctor_id or row.doctor_id
+        if principal.role == Role.doctor and doctor_id != principal.doctor_id:
+            raise ApiError(403, "forbidden", "Doctors can only reschedule to their own slots.")
+        car_id = body.patrol_car_id if body.patrol_car_id is not None else row.patrol_car_id
+        if (row.modality == home_visit_modality(self._session)) != (car_id is not None):
+            raise ApiError(422, "invalid_car_selection", "A patrol car is required for home visits only.")
+        request = self._requests.get(row.care_request_id) if row.care_request_id is not None else None
+        specialty = request.specialty_code if request is not None else row.specialty_code
+        start, end = self._validate_v2_selection(
+            body.slot_id, doctor_id, row.patient_id, row.location_id, car_id, row.scheduled_start,
+            row.scheduled_end, specialty, MAX_RESCHEDULE_DAYS, except_id=row.appointment_id,
+        )
+        self._appointments.update(row.appointment_id, {"status": AppointmentStatus.rescheduled.value})
+        replacement_id = self._appointments.insert({
+            "patient_id": row.patient_id, "doctor_id": doctor_id, "patrol_car_id": car_id,
+            "location_id": row.location_id, "slot_id": body.slot_id, "care_request_id": row.care_request_id,
+            "modality": row.modality, "scheduled_start": start, "scheduled_end": end, "triage_level": triage,
+            "status": AppointmentStatus.requested.value,
+        })
+        self._log_plan_change(row, self._appointments.get(replacement_id), principal)
+        return replacement_id
+
+    def _log_plan_change(self, old, new, principal: Principal) -> None:
+        fields = {"appointment_id", "slot_id", "scheduled_start", "scheduled_end", "status", "triage_level"}
+        old_plan = self._to_read(old).model_dump(mode="json", include=fields)
+        new_plan = self._to_read(new).model_dump(mode="json", include=fields)
+        old_plan.update(doctor_id=old.doctor_id, patrol_car_id=old.patrol_car_id)
+        new_plan.update(doctor_id=new.doctor_id, patrol_car_id=new.patrol_car_id)
+        PlanChangeRepository(self._session).append("manual", f"appointment:{old.appointment_id}",
+                                                   old_plan, new_plan, principal.user_id)
 
     # ------------------------------------------------------------ doctor slots
     def list_slots(self, doctor_id: int, filters: SlotFilter) -> list[SlotRead]:

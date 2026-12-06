@@ -15,15 +15,14 @@ x-app-env: &app-env
   NEO4J_URI: ${NEO4J_URI:?set the v2 Aura URI}
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+  NEO4J_QUERY_API_URL: ${NEO4J_QUERY_API_URL:-}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set the v2 Aura password}
   JWT_SECRET: ${JWT_SECRET:?set the backend signing secret}
   JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
 
 services:
   backend:
-    build:
-      context: ./backend
-      target: aura
+    build: ./backend
     image: adb-healthcare-v2-aura:0.1.0
     environment: *app-env
     restart: unless-stopped

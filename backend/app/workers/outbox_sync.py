@@ -17,6 +17,7 @@ Run: `python -m app.workers outbox` (compose service `outbox-worker`, profile `w
 import logging
 import signal
 import time
+from json import loads
 from types import FrameType
 from typing import Any
 
@@ -32,6 +33,10 @@ from app.repositories.graph.projection_repository import NodeLink, ProjectionGra
 
 log = logging.getLogger(__name__)
 TREATED_PAIR_ENTITY = "diagnosis_pair"
+REPAIR_INVALID_KEY = "repair_invalid_graph_key"
+REPAIR_EDGE_SHAPE = "repair_invalid_edge_shape"
+REPAIR_DUPLICATE_NODE = "repair_duplicate_graph_node"
+REPAIR_ENTITIES = (REPAIR_INVALID_KEY, REPAIR_EDGE_SHAPE, REPAIR_DUPLICATE_NODE)
 
 # outbox `entity` (= PostgreSQL table with a sync trigger) -> how it appears in Neo4j.
 # ("node", label, key) or ("rel", relationship type, key). Keep in sync with design/model.py.
@@ -284,6 +289,24 @@ NODE_LINKS = {
 }
 
 
+def projection_key_type(entity: str) -> str:
+    return "STRING" if entity == "specialty" else "INTEGER"
+
+
+DERIVED_EDGE_SHAPES: dict[str, list[list[str]]] = {
+    "AFFECTS": [["TrafficEvent", "Route"]],
+    "IN_AREA": [["Location", "Area"]],
+    "TREATED": [["Doctor", "Patient"]],
+    "HAS_UNAVAILABILITY": [[owner, "Unavailability"] for owner in ("Doctor", "PatrolCar", "CrewMember")],
+}
+for owner, _links in NODE_LINKS.items():
+    for _, _relationship, _target in _links:
+        target = PROJECTION[_target][1]
+        DERIVED_EDGE_SHAPES.setdefault(_relationship, []).append(
+            [target, owner] if owner == "TimeSlot" else [owner, target]
+        )
+
+
 class OutboxSyncWorker:
     def __init__(self, engine: Engine, driver: Driver, settings: Settings) -> None:
         self._engine = engine
@@ -384,7 +407,7 @@ class OutboxSyncWorker:
                     FOR UPDATE SKIP LOCKED
                 """).bindparams(bindparam("supported_entities", expanding=True)),
                 {
-                    "supported_entities": [*SOURCE_QUERIES, TREATED_PAIR_ENTITY],
+                    "supported_entities": [*SOURCE_QUERIES, TREATED_PAIR_ENTITY, *REPAIR_ENTITIES],
                     "batch_size": self._settings.outbox_batch_size,
                 },
             ).mappings().all()
@@ -393,7 +416,7 @@ class OutboxSyncWorker:
                 entity = event["entity"]
                 try:
                     error = self._apply_event(pg, entity, event["entity_id"])
-                except (DriverError, Neo4jError, ValueError) as exc:
+                except (DriverError, Neo4jError, KeyError, TypeError, ValueError) as exc:
                     error = str(exc)[:500]
                 status = "done" if error is None else "failed"
 
@@ -414,6 +437,9 @@ class OutboxSyncWorker:
             doctor_id, patient_id = map(int, event_key.split(":"))
             return self._sync_treated_pairs(pg, {(doctor_id, patient_id)})
 
+        if entity in REPAIR_ENTITIES:
+            return self._apply_repair(pg, entity, event_key)
+
         id_type, source_query = SOURCE_QUERIES[entity]
         kind, label, key = PROJECTION[entity]
         source_id = id_type(event_key)
@@ -427,6 +453,22 @@ class OutboxSyncWorker:
             return self._upsert_node(label, key, dict(row))
         self._projection.delete_node(label, key, source_id)
         return None
+
+    def _apply_repair(self, pg: Connection, repair: str, payload: str) -> str | None:
+        entity, key_value = loads(payload)
+        if repair == REPAIR_EDGE_SHAPE:
+            self._projection.delete_invalid_edge_shape(entity, key_value, DERIVED_EDGE_SHAPES[entity])
+            return None
+
+        kind, label, key = PROJECTION[entity]
+        if repair == REPAIR_INVALID_KEY:
+            self._projection.delete_invalid_key_item(kind, label, key, projection_key_type(entity), key_value)
+            return None
+        if kind != "node":
+            raise ValueError("Duplicate-node repair requires a node label")
+        id_type, _ = SOURCE_QUERIES[entity]
+        self._projection.consolidate_duplicate_nodes(label, key, id_type(key_value))
+        return self._apply_event(pg, entity, key_value)
 
     def _sync_treated(
         self, pg: Connection, diagnosis_id: int, pair: tuple[int, int] | None,

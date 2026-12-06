@@ -3,6 +3,7 @@
 import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from json import dumps
 
 from neo4j import Driver
 from sqlalchemy.orm import Session
@@ -14,14 +15,16 @@ from app.core.timeutils import now_in
 from app.repositories.graph.exploration_repository import NODE_ENTITIES, START_NODES, ExplorationGraphRepository
 from app.repositories.graph.reconciliation_repository import ReconciliationGraphRepository
 from app.repositories.postgres.appointment_repository import AppointmentRepository
+from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.graph_scope_repository import GraphScopeRepository
 from app.repositories.postgres.outbox_repository import OutboxRepository
+from app.repositories.postgres.patient_repository import PatientRepository
 from app.schemas.common import Page
 from app.schemas.enums import Role
 from app.schemas.graph import (
-    GraphNeighborhood,
+    GraphQueryRead,
+    GraphSelection,
     LabelDifference,
-    NeighborhoodQuery,
     ReconciliationCreate,
     ReconciliationReport,
     RelationshipDifference,
@@ -30,7 +33,17 @@ from app.schemas.graph import (
     SyncStatusSummary,
 )
 from app.services.paging import to_page
-from app.workers.outbox_sync import NODE_LINKS, PROJECTION, TREATED_PAIR_ENTITY
+from app.workers.outbox_sync import (
+    DERIVED_EDGE_SHAPES,
+    NODE_LINKS,
+    PROJECTION,
+    RELATIONSHIP_ENDPOINTS,
+    REPAIR_DUPLICATE_NODE,
+    REPAIR_EDGE_SHAPE,
+    REPAIR_INVALID_KEY,
+    TREATED_PAIR_ENTITY,
+    projection_key_type,
+)
 
 log = logging.getLogger(__name__)
 LIST_LIMIT = 100   # at most this many ids per list in a reconciliation report
@@ -62,7 +75,7 @@ class GraphService:
         self._graph = graph
         self._settings = settings
 
-    def neighborhood(self, query: NeighborhoodQuery, principal: Principal) -> GraphNeighborhood:
+    def neighborhood(self, query: GraphSelection, principal: Principal, *, use_query_api: bool = False) -> GraphQueryRead:
         label, _ = START_NODES[query.entity_type]
         allowed = None
         if principal.role != Role.admin:
@@ -87,9 +100,9 @@ class GraphService:
         )
         # Check PostgreSQL too: an incoming relationship may be missing from the graph.
         current_keys = scope.neighborhood_keys(*scope_args) if unresolved else set()
-        match = ExplorationGraphRepository(self._graph, self._settings.neo4j_database).neighborhood(
+        match = ExplorationGraphRepository(self._graph, self._settings).neighborhood(
             query.entity_type, query.entity_id, query.depth, query.max_nodes, query.relationship_types,
-            query.starts_from, query.starts_before, keys=keys, allowed=allowed,
+            query.starts_from, query.starts_before, keys=keys, allowed=allowed, use_query_api=use_query_api,
         )
         if match is None:
             raise NotFound(label, query.entity_id)
@@ -98,7 +111,30 @@ class GraphService:
         if after:
             current_keys.update(scope.neighborhood_keys(*scope_args))
         result.graph_may_be_stale = bool((unresolved | after) & (projected_keys | current_keys))
+        self._add_display_names(result, principal, allowed)
         return result
+
+    def _add_display_names(
+        self, result: GraphQueryRead, principal: Principal, allowed: dict[str, list[int]] | None,
+    ) -> None:
+        if principal.role not in (Role.admin, Role.doctor, Role.patient):
+            return
+        nodes = [result.center, *result.nodes]
+        patients = {node.source_id for node in nodes if node.label == "Patient" and isinstance(node.source_id, int)}
+        doctors = {node.source_id for node in nodes if node.label == "Doctor" and isinstance(node.source_id, int)}
+        if allowed is not None:
+            patients.intersection_update(allowed["Patient"])
+        if principal.role == Role.patient:
+            patients.intersection_update({principal.patient_id})
+        if principal.role == Role.doctor:
+            doctors.intersection_update({principal.doctor_id})
+        patient_names = PatientRepository(self._session).display_names(patients)
+        doctor_names = DoctorRepository(self._session).display_names(
+            doctors, patient_id=principal.patient_id if principal.role == Role.patient else None,
+        )
+        names = {"Patient": patient_names, "Doctor": doctor_names}
+        for node in nodes:
+            node.display_name = names.get(node.label, {}).get(node.source_id)
 
     def sync_status(self) -> SyncStatusSummary:
         """GFR-004: counts per outbox status and the age of the oldest pending event."""
@@ -146,10 +182,12 @@ class GraphService:
                 _, target_label, target_key = PROJECTION[link.target_table]
                 pg_keys = (outbox.spatial_link_ids(link.relationship) if link.foreign_key is None
                            else outbox.link_ids(link.owner_table, owner_key, link.foreign_key))
-                counts = Counter(graph.link_ids(
-                    link.relationship, (owner_label, owner_key), (target_label, target_key),
-                    incoming=link.incoming,
-                ))
+                endpoints = ((owner_label, owner_key), (target_label, target_key))
+                types = (projection_key_type(link.owner_table), projection_key_type(link.target_table))
+                if link.incoming:
+                    endpoints, types = endpoints[::-1], types[::-1]
+                graph_counts = graph.edge_counts(link.relationship, *endpoints, source_type=types[0], target_type=types[1])
+                counts = {f"{b}:{a}" if link.incoming else f"{a}:{b}": count for (a, b), count in graph_counts.items()}
                 missing = pg_keys - counts.keys()
                 orphaned = counts.keys() - pg_keys
                 duplicates = {key for key, count in counts.items() if count > 1}
@@ -163,45 +201,82 @@ class GraphService:
                     duplicated_in_graph=sorted(key for _, _, duplicates in differences for key in duplicates)[:LIST_LIMIT],
                 ))
 
+            shapes = {kind: shapes for kind, shapes in DERIVED_EDGE_SHAPES.items()
+                      if not body.labels or kind in body.labels}
+            shape_errors: dict[str, list[str]] = defaultdict(list)
+            for kind, element_id in graph.invalid_edge_shapes(shapes):
+                shape_errors[kind].append(element_id)
+            if body.requeue:
+                for kind, ids in shape_errors.items():
+                    requeued += outbox.enqueue(REPAIR_EDGE_SHAPE, [dumps([kind, id_]) for id_ in ids], "delete")
+            for difference in relationships:
+                difference.wrong_endpoints_in_graph = sorted(shape_errors[difference.type])[:LIST_LIMIT]
+
             projection = {**PROJECTION, "trip": ("node", "Trip", "trip_id")}   # trip: v3 preview only
+            node_keys = {label: key for kind, label, key in projection.values() if kind == "node"}
             for table, (kind, name, key) in projection.items():
                 if body.labels and name not in body.labels:
                     continue
                 if not outbox.table_exists(table):
                     continue
                 entity = table
+                invalid: list[str] = []
+                wrong = set()
+                outdated = set()
                 if table == "diagnosis":
                     entity = TREATED_PAIR_ENTITY
-                    pg_ids = set(outbox.treated_pair_ids())
-                    graph_list = graph.treated_pair_ids()
+                    expected_sources = outbox.treated_sources()
+                    pg_ids = set(expected_sources)
+                    actual_sources = graph.treated_source_ids()
+                    counts = Counter({f"{d}:{p}": len(edges) for (d, p), edges in actual_sources.items()})
+                    wrong.update(shape_errors[name])
+                    for (doctor_id, patient_id), memberships in actual_sources.items():
+                        pair = f"{doctor_id}:{patient_id}"
+                        if pair in expected_sources and any(sorted(ids) != expected_sources[pair] for ids in memberships):
+                            outdated.add(pair)
                 else:
-                    pg_ids = set(outbox.ids(table, key))
-                    graph_list = (graph.ids_for_label(name, key) if kind == "node"
-                                  else graph.ids_for_relationship(name, key))
-                counts = Counter(graph_list)
+                    key_type = projection_key_type(table)
+                    invalid = graph.invalid_key_items(name, key, key_type, relationship=kind == "rel")
+                    if kind == "node":
+                        pg_ids = set(outbox.ids(table, key))
+                        counts = Counter(graph.counts_by_id(name, key, key_type))
+                    else:
+                        left, right = RELATIONSHIP_ENDPOINTS.get(table, ("route", None))
+                        expected = outbox.relationship_endpoints(
+                            table, key, PROJECTION[left][1:], PROJECTION[right][1:] if right is not None else None,
+                        )
+                        pg_ids = set(expected)
+                        rows = graph.row_edges(name, key, node_keys)
+                        counts = Counter(row_id for row_id, _ in rows)
+                        wrong = {row_id for row_id, endpoints in rows if row_id in expected and endpoints != expected[row_id]}
                 graph_ids = set(counts)
                 missing = sorted(pg_ids - graph_ids, key=_id_order)
                 orphaned = sorted(graph_ids - pg_ids, key=_id_order)
                 duplicated = sorted((k for k, count in counts.items() if count > 1), key=_id_order)
                 if body.requeue and table != "trip":
-                    # Node uniqueness is enforced by schema constraints; relationship upserts can deduplicate.
-                    updates = missing + ([k for k in duplicated if k in pg_ids] if kind == "rel" else [])
+                    requeued += outbox.enqueue(REPAIR_INVALID_KEY, [dumps([table, id_]) for id_ in invalid], "delete")
+                    duplicates = set(duplicated) & pg_ids
                     if kind == "node":
-                        repairs[entity].update(updates)
-                        repairs[entity].difference_update(orphaned)
+                        requeued += outbox.enqueue(
+                            REPAIR_DUPLICATE_NODE, [dumps([table, id_]) for id_ in sorted(duplicates)], "upsert",
+                        )
+                        repairs[entity].update(missing)
+                        repairs[entity].difference_update(set(orphaned) | duplicates)
                     else:
-                        requeued += outbox.enqueue(entity, updates, "upsert")
+                        updates = set(missing) | duplicates | (wrong & pg_ids) | outdated
+                        requeued += outbox.enqueue(entity, sorted(updates, key=_id_order), "upsert")
                     requeued += outbox.enqueue(entity, orphaned, "delete")
                 if kind == "node":
                     labels.append(LabelDifference(
-                        label=name, postgres_count=len(pg_ids), graph_count=len(graph_list),
+                        label=name, postgres_count=len(pg_ids), graph_count=sum(counts.values()) + len(invalid),
                         missing_in_graph=missing[:LIST_LIMIT], orphaned_in_graph=orphaned[:LIST_LIMIT],
-                        duplicated_in_graph=duplicated[:LIST_LIMIT],
+                        duplicated_in_graph=duplicated[:LIST_LIMIT], invalid_keys_in_graph=sorted(invalid)[:LIST_LIMIT],
                     ))
                 else:
                     relationships.append(RelationshipDifference(
                         type=name, missing_in_graph=len(missing), orphaned_in_graph=len(orphaned),
-                        duplicated_in_graph=duplicated[:LIST_LIMIT],
+                        duplicated_in_graph=duplicated[:LIST_LIMIT], invalid_keys_in_graph=sorted(invalid)[:LIST_LIMIT],
+                        wrong_endpoints_in_graph=sorted(wrong)[:LIST_LIMIT], outdated_source_ids_in_graph=sorted(outdated)[:LIST_LIMIT],
                     ))
             if body.requeue:
                 for entity, keys in repairs.items():

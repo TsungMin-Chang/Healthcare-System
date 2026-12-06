@@ -10,6 +10,7 @@ from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, 
 from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
+from app.schemas.enums import Role
 from app.schemas.scheduling import (
     AlternativesQuery,
     AppointmentCreate,
@@ -21,6 +22,7 @@ from app.schemas.scheduling import (
     CareRequestFilter,
     CareRequestRead,
     CareRequestUpdate,
+    CrewAppointmentRead,
     DoctorCandidateList,
     PatrolCarCandidateList,
     PatrolCarCandidateQuery,
@@ -118,23 +120,39 @@ def book_appointment(body: AppointmentCreate, user: CurrentUser, db: DbSession, 
 @router.get("/appointments", dependencies=[allow(A, D, C, P)])
 def list_appointments(
     filters: Annotated[AppointmentFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings
-) -> Page[AppointmentRead]:
+) -> Page[AppointmentRead] | Page[CrewAppointmentRead]:
     """Visits of a day with the patrol car, crew and doctor assigned to each. (ADM-001)
 
-    Patients see their own, doctors theirs, crew their car's (SY-002).
+    Patients see their own visits, doctors see theirs, and crew receive only
+    the address, car, schedule and status for their assigned visits (SY-002).
     """
-    return BookingService(db, settings).list_appointments(filters, user)
+    page = BookingService(db, settings).list_appointments(filters, user)
+    if user.role == Role.crew:
+        return Page[CrewAppointmentRead](
+            items=[CrewAppointmentRead.model_validate(item) for item in page.items],
+            total=page.total, limit=page.limit, offset=page.offset,
+        )
+    return page
 
 
 @router.get("/appointments/{appointment_id}", dependencies=[allow(A, D, C, P)], responses=NOT_FOUND)
-def get_appointment(appointment_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> AppointmentRead:
-    """Get one appointment with doctor, car and crew. (ADM-001)"""
-    return BookingService(db, settings).get_appointment(appointment_id, user)
+def get_appointment(
+    appointment_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> AppointmentRead | CrewAppointmentRead:
+    """Get one authorized appointment. Crew receive only visit logistics. (ADM-001, SY-002)"""
+    appointment = BookingService(db, settings).get_appointment(appointment_id, user)
+    if user.role == Role.crew:
+        return CrewAppointmentRead.model_validate(appointment)
+    return appointment
 
 
 @router.patch("/appointments/{appointment_id}", dependencies=[allow(A, D, P)], responses=NOT_FOUND_OR_CONFLICT)
 def update_appointment(appointment_id: PathId, body: AppointmentUpdate, user: CurrentUser, db: DbSession, settings: AppSettings) -> AppointmentRead:
-    """Confirm, cancel, complete or re-triage an appointment. (GFR-011, RT-012)"""
+    """Confirm, cancel, complete, re-triage or replace an appointment. (GFR-011, RT-012, SY-001)
+
+    To reschedule, send the slot_id and optionally the doctor_id and patrol_car_id from an alternative.
+    The response is the newly created appointment. A conflicting replacement leaves the original intact.
+    """
     return BookingService(db, settings).update_appointment(appointment_id, body, user)
 
 

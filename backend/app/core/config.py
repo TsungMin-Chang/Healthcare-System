@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr
     neo4j_database: str = "neo4j"
+    neo4j_query_api_url: str | None = None
 
     # --- auth (SY-002)
     jwt_secret: SecretStr = Field(min_length=32)

@@ -1,13 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS nvl-build
-WORKDIR /build
-COPY app/api_test/package.json app/api_test/package-lock.json ./
-RUN npm ci --no-audit --no-fund
-COPY app/api_test/neighborhood-nvl.js ./
-COPY app/api_test/assets/relationships.js ./assets/
-RUN npm run build
-
-FROM python:3.12.15-slim-bookworm AS backend
+FROM python:3.12.15-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -33,9 +25,3 @@ USER app
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-
-FROM backend AS aura
-COPY --from=nvl-build /build/dist/neighborhood-nvl.js /app/app/api_test/assets/
-COPY --from=nvl-build /build/node_modules/@neo4j-nvl/base/LICENSE.txt /app/app/api_test/assets/nvl-license.txt
-
-FROM backend AS local

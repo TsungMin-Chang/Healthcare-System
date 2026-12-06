@@ -57,6 +57,15 @@ class PatientRepository(PostgresRepository):
             self.session, f"SELECT {PATIENT_COLUMNS} FROM patient p", where, params, "p.patient_id", limit, offset
         )
 
+    def display_names(self, patient_ids: set[int]) -> dict[int, str]:
+        if not patient_ids:
+            return {}
+        rows = self.session.execute(
+            text("SELECT patient_id, full_name FROM patient WHERE patient_id = ANY(:ids)"),
+            {"ids": sorted(patient_ids)},
+        )
+        return {patient_id: name for patient_id, name in rows}
+
     def doctor_has_patient(self, doctor_id: int, patient_id: int) -> bool:
         return self.session.execute(
             text("SELECT EXISTS (SELECT 1 FROM appointment WHERE doctor_id = :d AND patient_id = :p)"),

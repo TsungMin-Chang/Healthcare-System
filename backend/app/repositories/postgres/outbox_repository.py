@@ -136,10 +136,28 @@ class OutboxRepository(PostgresRepository):
         }
         return set(self.session.execute(text(queries[relationship])).scalars())
 
-    def treated_pair_ids(self) -> list[str]:
-        return list(self.session.execute(text("""
-            SELECT DISTINCT doctor_id::text || ':' || patient_id::text FROM diagnosis
-        """)).scalars())
+    def treated_sources(self) -> dict[str, list[int]]:
+        rows = self.session.execute(text("""
+            SELECT doctor_id::text || ':' || patient_id::text AS pair,
+                   array_agg(diagnosis_id ORDER BY diagnosis_id) AS diagnosis_ids
+            FROM diagnosis GROUP BY doctor_id, patient_id
+        """))
+        return {row.pair: row.diagnosis_ids for row in rows}
+
+    def relationship_endpoints(self, table: str, row_key: str, source: tuple[str, str],
+                               target: tuple[str, str] | None) -> dict[str, tuple[str, int, str, int]]:
+        source_label, source_key = source
+        if target is None:
+            rows = self.session.execute(text("""
+                SELECT route_stop_id, route_id,
+                       CASE WHEN appointment_id IS NOT NULL THEN 'Appointment' ELSE 'EmergencyAlert' END,
+                       COALESCE(appointment_id, alert_id)
+                FROM route_stop WHERE appointment_id IS NOT NULL OR alert_id IS NOT NULL
+            """))
+            return {str(row_id): (source_label, left, label, right) for row_id, left, label, right in rows}
+        target_label, target_key = target
+        rows = self.session.execute(text(f"SELECT {row_key}, {source_key}, {target_key} FROM {table}"))
+        return {str(row_id): (source_label, left, target_label, right) for row_id, left, right in rows}
 
     def enqueue(self, entity: str, entity_ids: list[str], op: str) -> int:
         """Queue repair events for the sync worker."""

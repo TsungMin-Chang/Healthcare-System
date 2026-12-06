@@ -34,9 +34,10 @@ ACTIVE = "('requested', 'confirmed')"   # statuses that hold the doctor's and th
 class AppointmentRepository(PostgresRepository):
     """Data access only: no business rules, no commits (the service owns the transaction)."""
 
-    def get(self, appointment_id: int) -> Row | None:
+    def get(self, appointment_id: int, *, for_update: bool = False) -> Row | None:
+        lock = " FOR UPDATE OF a" if for_update else ""
         return self.session.execute(
-            text(f"{APPOINTMENT_SELECT} WHERE a.appointment_id = :id"), {"id": appointment_id}
+            text(f"{APPOINTMENT_SELECT} WHERE a.appointment_id = :id{lock}"), {"id": appointment_id}
         ).one_or_none()
 
     def graph_visibility(self, scope: Mapping[str, int]) -> dict[str, list[int]]:
@@ -85,8 +86,18 @@ class AppointmentRepository(PostgresRepository):
         status: str | None,
         limit: int,
         offset: int,
+        *,
+        crew_member_id: int | None = None,
     ) -> tuple[list[Row], int]:
         where, params = [], {}
+        if crew_member_id is not None:
+            where.append("""EXISTS (
+                SELECT 1 FROM car_crew_assignment AS shift
+                WHERE shift.crew_member_id = :crew_member_id
+                  AND shift.patrol_car_id = a.patrol_car_id
+                  AND tstzrange(shift.shift_start, shift.shift_end) && tstzrange(a.scheduled_start, a.scheduled_end)
+            )""")
+            params["crew_member_id"] = crew_member_id
         if day_start is not None and day_end is not None:
             where.append("a.scheduled_start >= :day_start AND a.scheduled_start < :day_end")
             params.update(day_start=day_start, day_end=day_end)

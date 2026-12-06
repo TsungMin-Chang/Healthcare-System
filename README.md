@@ -122,6 +122,8 @@ From the project root, apply the graph constraints and indexes, then start the b
 docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile init run --rm neo4j-init
 docker compose --env-file .env.v2 -f docker-compose.aura.yml up -d --build backend
 docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile workers up -d outbox-worker
+# Run one doctor-slot scheduler per shared Supabase database (daily at 01:00 in APP_TIMEZONE).
+docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile slots up -d slot-scheduler
 curl.exe http://127.0.0.1:8001/health
 ```
 
@@ -129,6 +131,28 @@ Open Swagger UI at http://127.0.0.1:8001/docs. Use the admin endpoint
 `GET /api/graph/sync-status` to track the first sync. The worker and backend must point to
 the same Aura instance. Use one Neo4j destination per shared PostgreSQL outbox because
 workers consume the same queue.
+
+### v2 scheduling and graph handoff
+
+- **Book and reschedule.** Start at `GET /api/care-requests/{id}/options` and book the chosen IDs with
+  `POST /api/appointments`. For an existing active appointment, call
+  `GET /api/appointments/{id}/alternatives`, then PATCH the appointment with
+  `{"slot_id": 123, "doctor_id": 4, "patrol_car_id": 2}` using the real IDs from the choice.
+  Omit the car for remote visits. Omitted doctor and home-visit car IDs default to the existing ones.
+  The replacement receives a new appointment ID. PostgreSQL marks the original as rescheduled and
+  writes the plan change in the same transaction. A conflict returns 409 and preserves the original.
+  Follow `backend/app/api/routes/scheduling.py` into `services/booking_service.py`.
+- **Read a graph.** Use `GET /api/graph/neighborhoods` for nodes and directed edges. Use
+  `POST /api/graph/queries` with `{"entity_type":"appointment","entity_id":112,"depth":2}`
+  to get those nodes and edges plus ordered traversal paths. Both calls apply the same role and record
+  visibility checks. The POST sends a parameterized read query to the Neo4j HTTP Query API. The default
+  uses the host in `NEO4J_URI` (HTTPS port 443 for Aura and HTTP port 7474 for local Compose).
+  Set `NEO4J_QUERY_API_URL` to the trusted Neo4j HTTP origin only when your deployment uses a different one.
+  See `backend/app/api/routes/graph.py` and `repositories/graph/exploration_repository.py`.
+- **Reconcile.** With an admin token, send `{}` to `POST /api/graph/reconciliations` to preview missing,
+  duplicate, orphaned or malformed graph data and stale diagnosis IDs on TREATED edges. After reviewing
+  the result, submit `{"requeue":true}` to queue repairs and rerun the preview after the outbox drains.
+  The API reads Neo4j. `backend/app/workers/outbox_sync.py` applies the repair events.
 
 ## URLs
 
