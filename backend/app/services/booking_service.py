@@ -24,6 +24,7 @@ from app.repositories.postgres.care_request_repository import CareRequestReposit
 from app.repositories.postgres.crew_repository import CrewRepository
 from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.patient_repository import PatientRepository
+from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.repositories.postgres.schema_version import home_visit_modality, is_v3
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
@@ -158,6 +159,7 @@ class BookingService:
             raise ApiError(422, "slot_not_of_doctor", f"Slot {body.slot_id} belongs to doctor {slot.doctor_id}.")
         if request.specialty_code and doctor.specialty_code != request.specialty_code:
             raise ApiError(422, "wrong_specialty", f"Doctor {body.doctor_id} is not a {request.specialty_code} doctor.")
+        v3 = is_v3(self._session)
         home_visit = request.modality == home_visit_modality(self._session)
         if home_visit and body.patrol_car_id is None:
             raise ApiError(422, "car_required", "A home visit needs a patrol_car_id.")
@@ -165,6 +167,8 @@ class BookingService:
             raise ApiError(422, "car_not_allowed", "Only home visits use a patrol car.")
 
         start, end = slot.starts_at, slot.ends_at
+        if not v3 and slot.slot_type != "regular":
+            raise Conflict("unavailable", "Only regular slots can be selected for a care request.")
         with database_errors(self._session, overlap_code="booking_conflict"):
             # lock the request so two people cannot book it at the same moment
             status = self._session.execute(
@@ -174,14 +178,29 @@ class BookingService:
                 raise Conflict("request_not_open", f"Care request {request.request_id} is already {status}.")
             self._check_free("doctor_id", body.doctor_id, start, end, "Doctor")
             self._check_free("patient_id", request.patient_id, start, end, "Patient")
+            if not v3:
+                free = self._doctors.free_regular_slots_for_request([slot.slot_id], request.patient_id)
+                current = free.get(slot.slot_id)
+                if current is None or (current.doctor_id, current.starts_at, current.ends_at) != (
+                    slot.doctor_id, start, end,
+                ):
+                    raise Conflict("booking_conflict", "The selected time slot is no longer available.")
             if body.patrol_car_id is not None:
                 self._check_free("patrol_car_id", body.patrol_car_id, start, end, "Patrol car")
+                if not v3:
+                    requirements = self._doctors.get_visit_slot(slot.slot_id)
+                    if requirements is None or not PatrolCarRepository(self._session).available_for_visit(
+                        None, request.location_id, start.astimezone(self._settings.tz),
+                        end.astimezone(self._settings.tz), requirements.required_equipment_type,
+                        patrol_car_id=body.patrol_car_id,
+                    ):
+                        raise Conflict("booking_conflict", "The patrol car, route, crew or equipment is no longer eligible.")
             values = dict(
                 patient_id=request.patient_id, doctor_id=body.doctor_id, patrol_car_id=body.patrol_car_id,
                 location_id=request.location_id, slot_id=body.slot_id, care_request_id=request.request_id,
                 modality=request.modality, scheduled_start=start, scheduled_end=end, status=AppointmentStatus.requested.value,
             )
-            if is_v3(self._session) and request.modality == "Remote":
+            if v3 and request.modality == "Remote":
                 values["video_link"] = VIDEO_BASE + secrets.token_hex(5)
             appointment_id = self._appointments.insert(values)
             self._requests.update(request.request_id, {"status": CareRequestStatus.booked.value})

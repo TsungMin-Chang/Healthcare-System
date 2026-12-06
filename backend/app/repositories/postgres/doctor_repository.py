@@ -115,6 +115,32 @@ class DoctorRepository(PostgresRepository):
             {"id": slot_id},
         ).one_or_none()
 
+    def free_regular_slots_for_request(
+        self, slot_ids: list[int], patient_id: int, *, excluded_appointment_id: int | None = None,
+    ) -> dict[int, Row]:
+        if not slot_ids:
+            return {}
+        rows = self.session.execute(text("""
+            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at
+            FROM doctor_slot AS s
+            WHERE s.slot_id = ANY(:slot_ids) AND s.slot_type = 'regular'
+              AND NOT EXISTS (
+                  SELECT 1 FROM appointment AS a
+                  WHERE a.status IN ('requested', 'confirmed')
+                    AND a.appointment_id IS DISTINCT FROM CAST(:excluded_appointment_id AS bigint)
+                    AND (a.slot_id = s.slot_id OR (
+                        (a.doctor_id = s.doctor_id OR a.patient_id = :patient_id)
+                        AND a.scheduled_start < s.ends_at AND a.scheduled_end > s.starts_at
+                    ))
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM resource_unavailability AS u
+                  WHERE u.doctor_id = s.doctor_id AND u.starts_at < s.ends_at AND u.ends_at > s.starts_at
+              )
+        """), {"slot_ids": slot_ids, "patient_id": patient_id,
+                 "excluded_appointment_id": excluded_appointment_id})
+        return {row.slot_id: row for row in rows}
+
     def get_visit_slot(self, slot_id: int) -> Row | None:
         return self.session.execute(text("""
             SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, sp.required_equipment_type

@@ -1,4 +1,4 @@
-"""Entry point: `python -m app.workers {outbox|scheduler}`."""
+"""Entry point: `python -m app.workers {outbox|scheduler|slot-scheduler}`."""
 
 import argparse
 import logging
@@ -7,13 +7,16 @@ import logging
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="python -m app.workers")
-    parser.add_argument("worker", choices=["outbox", "scheduler"], help="which background process to run")
+    parser.add_argument("worker", choices=["outbox", "scheduler", "slot-scheduler"], help="which background process to run")
     args = parser.parse_args()
     if args.worker == "outbox":
         from app.workers.outbox_sync import main as run
+
+        run()
     else:
         from app.workers.scheduler import main as run
-    run()
+
+        run(slots_only=args.worker == "slot-scheduler")
 
 
 if __name__ == "__main__":

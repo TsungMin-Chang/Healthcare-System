@@ -31,6 +31,7 @@ from app.core.graph import create_graph_driver
 from app.repositories.graph.projection_repository import NodeLink, ProjectionGraphRepository
 
 log = logging.getLogger(__name__)
+TREATED_PAIR_ENTITY = "diagnosis_pair"
 
 # outbox `entity` (= PostgreSQL table with a sync trigger) -> how it appears in Neo4j.
 # ("node", label, key) or ("rel", relationship type, key). Keep in sync with design/model.py.
@@ -383,32 +384,16 @@ class OutboxSyncWorker:
                     FOR UPDATE SKIP LOCKED
                 """).bindparams(bindparam("supported_entities", expanding=True)),
                 {
-                    "supported_entities": list(SOURCE_QUERIES),
+                    "supported_entities": [*SOURCE_QUERIES, TREATED_PAIR_ENTITY],
                     "batch_size": self._settings.outbox_batch_size,
                 },
             ).mappings().all()
 
             for event in events:
                 entity = event["entity"]
-                id_type, source_query = SOURCE_QUERIES[entity]
-                kind, label, key = PROJECTION[entity]
-                source_id = id_type(event["entity_id"])
-                row = pg.execute(
-                    source_query, {"source_id": source_id},
-                ).mappings().one_or_none()
-
-                error = None
                 try:
-                    if entity == "diagnosis":
-                        pair = (row["doctor_id"], row["patient_id"]) if row is not None else None
-                        error = self._sync_treated(pg, source_id, pair)
-                    elif kind == "rel":
-                        error = self._sync_relationship_row(entity, source_id, dict(row) if row is not None else None)
-                    elif row is None:
-                        self._projection.delete_node(label, key, source_id)
-                    else:
-                        error = self._upsert_node(label, key, dict(row))
-                except (DriverError, Neo4jError) as exc:
+                    error = self._apply_event(pg, entity, event["entity_id"])
+                except (DriverError, Neo4jError, ValueError) as exc:
                     error = str(exc)[:500]
                 status = "done" if error is None else "failed"
 
@@ -424,12 +409,34 @@ class OutboxSyncWorker:
 
             return len(events)
 
+    def _apply_event(self, pg: Connection, entity: str, event_key: str) -> str | None:
+        if entity == TREATED_PAIR_ENTITY:
+            doctor_id, patient_id = map(int, event_key.split(":"))
+            return self._sync_treated_pairs(pg, {(doctor_id, patient_id)})
+
+        id_type, source_query = SOURCE_QUERIES[entity]
+        kind, label, key = PROJECTION[entity]
+        source_id = id_type(event_key)
+        row = pg.execute(source_query, {"source_id": source_id}).mappings().one_or_none()
+        if entity == "diagnosis":
+            pair = (row["doctor_id"], row["patient_id"]) if row is not None else None
+            return self._sync_treated(pg, source_id, pair)
+        if kind == "rel":
+            return self._sync_relationship_row(entity, source_id, dict(row) if row is not None else None)
+        if row is not None:
+            return self._upsert_node(label, key, dict(row))
+        self._projection.delete_node(label, key, source_id)
+        return None
+
     def _sync_treated(
         self, pg: Connection, diagnosis_id: int, pair: tuple[int, int] | None,
     ) -> str | None:
         pairs = self._projection.treated_pairs(diagnosis_id)
         if pair is not None:
             pairs.add(pair)
+        return self._sync_treated_pairs(pg, pairs)
+
+    def _sync_treated_pairs(self, pg: Connection, pairs: set[tuple[int, int]]) -> str | None:
         missing = False
         for doctor_id, patient_id in sorted(pairs):
             summary = pg.execute(text("""

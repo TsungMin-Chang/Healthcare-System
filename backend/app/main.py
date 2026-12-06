@@ -6,9 +6,14 @@ Run: `uvicorn app.main:app` (Docker Compose does this). API docs at /docs, spec 
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from html import escape
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router, health_router
 from app.core.config import Settings, get_settings
@@ -18,6 +23,7 @@ from app.core.graph import create_graph_driver
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
+API_TEST_PAGE = Path(__file__).with_name("api_test")
 
 DESCRIPTION = """
 Backend of the ADB final project: a mobile healthcare system with patrol cars, remote
@@ -79,6 +85,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
+    app.mount("/api-test/assets", StaticFiles(directory=API_TEST_PAGE / "assets"), name="api-test-assets")
+
+    @app.get("/api-test/", response_class=HTMLResponse, include_in_schema=False)
+    def api_test_page() -> HTMLResponse:
+        template = (API_TEST_PAGE / "index.html").read_text(encoding="utf-8")
+        renderer = "neighborhood.js"
+        neo4j_host = urlsplit(settings.neo4j_uri).hostname or ""
+        if neo4j_host.endswith(".databases.neo4j.io") and (API_TEST_PAGE / "assets" / "neighborhood-nvl.js").is_file():
+            renderer = "neighborhood-nvl.js"
+        html = template.replace("__API_PREFIX__", escape(settings.api_prefix, quote=True))
+        html = html.replace("__APP_TIMEZONE__", escape(settings.app_timezone, quote=True))
+        return HTMLResponse(html.replace("__GRAPH_RENDERER__", renderer))
+
     app.openapi = lambda: _openapi(app)  # type: ignore[method-assign]
     return app
 

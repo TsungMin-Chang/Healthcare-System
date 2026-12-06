@@ -94,8 +94,21 @@ class SchedulingService:
             excluded_appointment_id=excluded_appointment_id,
             slot_id=slot_id,
         )
+        free_slots = DoctorRepository(self._session).free_regular_slots_for_request(
+            [row["slot"]["slot_id"] for row in rows], request.patient_id,
+            excluded_appointment_id=excluded_appointment_id,
+        )
+        candidates = []
+        for row in rows:
+            candidate = DoctorCandidate(rank=len(candidates) + 1, **row)
+            slot = candidate.slot
+            current = free_slots.get(slot.slot_id)
+            if current is not None and (slot.doctor_id, slot.starts_at, slot.ends_at) == (
+                current.doctor_id, current.starts_at, current.ends_at,
+            ):
+                candidates.append(candidate)
         changes.update(affected_keys(outbox.unresolved_keys()))
-        return [DoctorCandidate(rank=rank, **row) for rank, row in enumerate(rows, 1)], changes
+        return candidates, changes
 
     @staticmethod
     def _graph_freshness(

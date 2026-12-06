@@ -33,6 +33,7 @@ DOCTOR_SCOPE = text("""
     UNION ALL SELECT 'doctor_slot:' || slot_id FROM slots
     UNION ALL SELECT 'diagnosis:' || diagnosis_id FROM diagnosis JOIN doctors USING (doctor_id)
         WHERE patient_id = :patient_id
+    UNION ALL SELECT 'diagnosis_pair:' || doctor_id || ':' || CAST(:patient_id AS int) FROM doctors
     UNION ALL SELECT 'resource_unavailability:' || u.unavailability_id
         FROM resource_unavailability AS u
         WHERE EXISTS (
@@ -113,6 +114,8 @@ def _graph_link_queries() -> list[str]:
                   'STOP', 'route_stop:' || route_stop_id, eta FROM route_stop""",
         """SELECT 'doctor:' || doctor_id, 'patient:' || patient_id,
                   'TREATED', 'diagnosis:' || diagnosis_id, NULL FROM diagnosis""",
+        """SELECT DISTINCT 'doctor:' || doctor_id, 'patient:' || patient_id,
+                  'TREATED', 'diagnosis_pair:' || doctor_id || ':' || patient_id, NULL FROM diagnosis""",
         """SELECT 'location:' || l.location_id, 'area:' || a.area_id, 'IN_AREA', NULL, NULL
            FROM location AS l JOIN area AS a ON ST_Covers(a.geom, l.geom)""",
         """SELECT 'traffic_event:' || t.traffic_event_id, 'route:' || r.route_id, 'AFFECTS', NULL, NULL

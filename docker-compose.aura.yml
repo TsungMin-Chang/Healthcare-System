@@ -21,7 +21,9 @@ x-app-env: &app-env
 
 services:
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      target: aura
     image: adb-healthcare-v2-aura:0.1.0
     environment: *app-env
     restart: unless-stopped
@@ -37,6 +39,13 @@ services:
     profiles: ["workers"]
     restart: unless-stopped
     command: ["python", "-m", "app.workers", "outbox"]
+
+  slot-scheduler:
+    image: adb-healthcare-v2-aura:0.1.0
+    environment: *app-env
+    profiles: ["slots"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers", "slot-scheduler"]
 
   neo4j-init:
     image: neo4j:5.26.32-community

@@ -21,9 +21,19 @@ class ReconciliationGraphRepository:
     def ids_for_relationship(self, rel_type: str, key: str) -> list[str]:
         return self._values(f"MATCH ()-[r:`{rel_type}`]->() RETURN r.`{key}` AS k")
 
-    def duplicate_ids(self, label: str, key: str) -> list[str]:
-        """Should be empty: uniqueness constraints exist per label (GFR-003)."""
-        return self._values(f"MATCH (n:`{label}`) WITH n.`{key}` AS k, count(*) AS c WHERE c > 1 RETURN k")
+    def link_ids(
+        self, rel_type: str, owner: tuple[str, str], target: tuple[str, str], *, incoming: bool = False,
+    ) -> list[str]:
+        owner_label, owner_key = owner
+        target_label, target_key = target
+        edge = f"<-[:`{rel_type}`]-" if incoming else f"-[:`{rel_type}`]->"
+        return self._values(f"""
+            MATCH (owner:`{owner_label}`){edge}(target:`{target_label}`)
+            RETURN toString(owner.`{owner_key}`) + ':' + toString(target.`{target_key}`) AS k
+        """)
 
-    def duplicate_relationship_ids(self, rel_type: str, key: str) -> list[str]:
-        return self._values(f"MATCH ()-[r:`{rel_type}`]->() WITH r.`{key}` AS k, count(*) AS c WHERE c > 1 RETURN k")
+    def treated_pair_ids(self) -> list[str]:
+        return self._values("""
+            MATCH (d:Doctor)-[:TREATED]->(p:Patient)
+            RETURN toString(d.doctor_id) + ':' + toString(p.patient_id) AS k
+        """)

@@ -6,3 +6,5 @@ __pycache__/
 .venv/
 venv/
 .env
+app/api_test/node_modules/
+app/api_test/dist/

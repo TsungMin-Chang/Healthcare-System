@@ -69,8 +69,8 @@ WITH p, d, sp, c, s, starts_at,
      coalesce(d.doctor_id = $preferred_doctor_id, false) AS preferred_doctor,
      CASE WHEN starts_at < window_start THEN window_start.epochMillis - starts_at.epochMillis ELSE 0 END
        + CASE WHEN ends_at > window_end THEN ends_at.epochMillis - window_end.epochMillis ELSE 0 END AS distance
-ORDER BY fits_requested_window DESC, previous_doctor DESC, preferred_doctor DESC,
-         distance, starts_at, d.doctor_id, s.slot_id
+ORDER BY fits_requested_window DESC, distance, previous_doctor DESC, preferred_doctor DESC,
+         starts_at, d.doctor_id, s.slot_id
 RETURN {doctor_id: d.doctor_id, full_name: d.full_name, specialty_code: sp.specialty_code} AS doctor,
        c.clinic_id AS clinic_id,
        {slot_id: s.slot_id, doctor_id: d.doctor_id, starts_at: toString(s.starts_at),
@@ -82,7 +82,8 @@ PROJECTED_DOCTOR_KEYS = DOCTOR_SLOT_SCOPE + """
 OPTIONAL MATCH (d)-[treated:TREATED]->(p)
 RETURN ['area:' + toString(area.area_id), 'doctor:' + toString(d.doctor_id),
         'specialty:' + sp.specialty_code, 'clinic:' + toString(c.clinic_id),
-        'doctor_slot:' + toString(s.slot_id)] AS base_keys,
+        'doctor_slot:' + toString(s.slot_id),
+        'diagnosis_pair:' + toString(d.doctor_id) + ':' + toString(p.patient_id)] AS base_keys,
        coalesce(treated.diagnosis_ids, []) AS diagnosis_ids,
        COLLECT {
            MATCH (d)-[:HAS_UNAVAILABILITY]->(u:Unavailability)

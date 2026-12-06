@@ -85,9 +85,11 @@ class ProjectionGraphRepository:
         target = self._node_pattern(link.target_label, link.target_key, "target", "target_id")
         if link.incoming:
             old_link = f"(n)<-[old:`{rel_type}`]-(previous)"
+            existing_link = f"(target)-[existing:`{rel_type}`]->(n)"
             new_link = f"(target)-[:`{rel_type}`]->(n)"
         else:
             old_link = f"(n)-[old:`{rel_type}`]->(previous)"
+            existing_link = f"(n)-[existing:`{rel_type}`]->(target)"
             new_link = f"(n)-[:`{rel_type}`]->(target)"
         record = tx.run(
             f"""
@@ -97,6 +99,9 @@ class ProjectionGraphRepository:
             DELETE old
             WITH DISTINCT n
             MATCH {target}
+            OPTIONAL MATCH {existing_link}
+            WITH n, target, collect(existing) AS matches
+            FOREACH (duplicate IN tail(matches) | DELETE duplicate)
             MERGE {new_link}
             RETURN count(target) AS linked
             """,
@@ -127,6 +132,9 @@ class ProjectionGraphRepository:
             WITH DISTINCT $relationship_id AS relationship_id
             MATCH {source_node}
             MATCH {target_node}
+            OPTIONAL MATCH (source)-[existing:`{rel_type}` {{{row_key}: relationship_id}}]->(target)
+            WITH source, target, relationship_id, collect(existing) AS matches
+            FOREACH (duplicate IN tail(matches) | DELETE duplicate)
             MERGE (source)-[edge:`{rel_type}` {{{row_key}: relationship_id}}]->(target)
             SET {assignments}
             RETURN count(edge) AS linked
@@ -155,10 +163,12 @@ class ProjectionGraphRepository:
         if label == "Route":
             other_label, other_key = "TrafficEvent", "traffic_event_id"
             old_pattern = "(n)<-[old:AFFECTS]-(previous:TrafficEvent)"
+            existing_pattern = "(n)<-[existing:AFFECTS]-(other)"
             edge_pattern = "(n)<-[:AFFECTS]-(other)"
         elif label == "TrafficEvent":
             other_label, other_key = "Route", "route_id"
             old_pattern = "(n)-[old:AFFECTS]->(previous:Route)"
+            existing_pattern = "(n)-[existing:AFFECTS]->(other)"
             edge_pattern = "(n)-[:AFFECTS]->(other)"
         else:
             raise ValueError(f"Unsupported AFFECTS endpoint: {label}")
@@ -172,6 +182,9 @@ class ProjectionGraphRepository:
             WITH DISTINCT n
             UNWIND $endpoint_ids AS other_id
             MATCH (other:{other_label} {{{other_key}: other_id}})
+            OPTIONAL MATCH {existing_pattern}
+            WITH n, other, collect(existing) AS matches
+            FOREACH (duplicate IN tail(matches) | DELETE duplicate)
             MERGE {edge_pattern}
             RETURN count(other) AS linked
             """,
@@ -187,10 +200,12 @@ class ProjectionGraphRepository:
         if label == "Area":
             other_label, other_key = "Location", "location_id"
             old_membership = "(n)<-[edge:IN_AREA]-(previous)"
+            existing_membership = "(other)-[existing:IN_AREA]->(n)"
             new_membership = "(other)-[:IN_AREA]->(n)"
         elif label == "Location":
             other_label, other_key = "Area", "area_id"
             old_membership = "(n)-[edge:IN_AREA]->(previous)"
+            existing_membership = "(n)-[existing:IN_AREA]->(other)"
             new_membership = "(n)-[:IN_AREA]->(other)"
         else:
             raise ValueError(f"Unsupported spatial node: {label}")
@@ -206,6 +221,9 @@ class ProjectionGraphRepository:
             WITH DISTINCT n
             UNWIND $covered_ids AS other_id
             MATCH (other:{other_label} {{{other_key}: other_id}})
+            OPTIONAL MATCH {existing_membership}
+            WITH n, other, collect(existing) AS matches
+            FOREACH (duplicate IN tail(matches) | DELETE duplicate)
             MERGE {new_membership}
             RETURN count(other) AS linked
             """,
@@ -246,6 +264,9 @@ class ProjectionGraphRepository:
         assignments, properties = self._property_assignments("r", summary)
         records = self._driver.execute_query(f"""
             MATCH (d:Doctor {{doctor_id: $doctor_id}}), (p:Patient {{patient_id: $patient_id}})
+            OPTIONAL MATCH (d)-[existing:TREATED]->(p)
+            WITH d, p, collect(existing) AS matches
+            FOREACH (duplicate IN tail(matches) | DELETE duplicate)
             MERGE (d)-[r:TREATED]->(p)
             SET {assignments}
             RETURN count(r) AS linked

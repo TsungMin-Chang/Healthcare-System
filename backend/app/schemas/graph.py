@@ -72,7 +72,7 @@ class SyncEventFilter(PageQuery):
 
 # ---------------------------------------------------------------- reconciliation (GFR-006)
 class ReconciliationCreate(ApiRequest):
-    labels: list[str] | None = Field(default=None, description="Default: every projected label.")
+    labels: list[str] | None = Field(default=None, description="Graph labels or relationship types to check. Default: all.")
     requeue: bool = Field(default=False, description="Queue outbox events to repair the differences found.")
 
 
@@ -89,6 +89,7 @@ class RelationshipDifference(ApiModel):
     type: str
     missing_in_graph: int
     orphaned_in_graph: int
+    duplicated_in_graph: list[str] = Field(default_factory=list)
 
 
 class ReconciliationReport(ApiModel):

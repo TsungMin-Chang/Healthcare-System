@@ -90,11 +90,12 @@ class PatrolCarRepository(PostgresRepository):
         raise NotImplementedError  # RT-005
 
     def available_for_visit(
-        self, schedule_ids: list[int], location_id: int, local_start: datetime, local_end: datetime,
+        self, schedule_ids: list[int] | None, location_id: int, local_start: datetime, local_end: datetime,
         required_equipment_type: str | None, *, excluded_appointment_id: int | None = None,
+        patrol_car_id: int | None = None,
     ) -> list[Row]:
         """Validate graph candidates against current resource commitments and rank by distance."""
-        if not schedule_ids or local_start.date() != local_end.date():
+        if schedule_ids == [] or local_start.date() != local_end.date():
             return []
         return self.session.execute(
             text("""
@@ -123,7 +124,8 @@ class PatrolCarRepository(PostgresRepository):
                             AND unavailable.starts_at < :ends_at AND unavailable.ends_at > :starts_at
                       )
                 ) AS crew
-                WHERE schedule.patrol_schedule_id = ANY(:schedule_ids)
+                WHERE (CAST(:schedule_ids AS integer[]) IS NULL OR schedule.patrol_schedule_id = ANY(CAST(:schedule_ids AS integer[])))
+                  AND (CAST(:patrol_car_id AS integer) IS NULL OR p.patrol_car_id = :patrol_car_id)
                   AND schedule.coverage_type = 'routine' AND schedule.day_of_week = :weekday
                   AND schedule.start_time <= :local_start AND schedule.end_time >= :local_end
                   AND ST_Covers(service_area.geom, visit.geom)
@@ -166,6 +168,7 @@ class PatrolCarRepository(PostgresRepository):
             """),
             {
                 "schedule_ids": schedule_ids,
+                "patrol_car_id": patrol_car_id,
                 "location_id": location_id,
                 "weekday": local_start.isoweekday() % 7,
                 "local_start": local_start.time(),

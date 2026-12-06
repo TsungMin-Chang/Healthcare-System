@@ -82,6 +82,9 @@ class ExplorationGraphRepository:
             for edge in path.relationships:
                 if edge.type == "TREATED":
                     projected_keys.update(f"diagnosis:{source_id}" for source_id in edge.get("diagnosis_ids", []))
+                    doctor_id, patient_id = edge.start_node.get("doctor_id"), edge.end_node.get("patient_id")
+                    if doctor_id is not None and patient_id is not None:
+                        projected_keys.add(f"diagnosis_pair:{doctor_id}:{patient_id}")
                 elif edge.type in RELATIONSHIP_ENTITIES:
                     entity, key = RELATIONSHIP_ENTITIES[edge.type]
                     source_id = edge.get(key)

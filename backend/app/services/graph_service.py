@@ -1,6 +1,8 @@
 """Graph exploration and synchronization status (GFR-004, GFR-005, GFR-006, GFR-012)."""
 
 import logging
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from neo4j import Driver
 from sqlalchemy.orm import Session
@@ -28,10 +30,30 @@ from app.schemas.graph import (
     SyncStatusSummary,
 )
 from app.services.paging import to_page
-from app.workers.outbox_sync import PROJECTION
+from app.workers.outbox_sync import NODE_LINKS, PROJECTION, TREATED_PAIR_ENTITY
 
 log = logging.getLogger(__name__)
 LIST_LIMIT = 100   # at most this many ids per list in a reconciliation report
+
+
+@dataclass(frozen=True)
+class ProjectedLink:
+    relationship: str
+    owner_table: str
+    target_table: str
+    foreign_key: str | None
+    incoming: bool = False
+
+
+NODE_TABLES = {name: table for table, (kind, name, _) in PROJECTION.items() if kind == "node"}
+PROJECTED_LINKS = (
+    *(ProjectedLink(kind, NODE_TABLES[label], target, fk, incoming=label == "TimeSlot")
+      for label, links in NODE_LINKS.items() for fk, kind, target in links),
+    *(ProjectedLink("HAS_UNAVAILABILITY", "resource_unavailability", target, PROJECTION[target][2], incoming=True)
+      for target in ("doctor", "patrol_car", "crew_member")),
+    ProjectedLink("IN_AREA", "location", "area", None),
+    ProjectedLink("AFFECTS", "traffic_event", "route", None),
+)
 
 
 class GraphService:
@@ -108,32 +130,68 @@ class GraphService:
         return SyncEventRead.model_validate(row)
 
     def reconcile(self, body: ReconciliationCreate) -> ReconciliationReport:
-        """GFR-006: compare PostgreSQL ids with graph ids per label and relationship type; with
-        `requeue`, queue upsert events for what the graph misses and delete events for orphans.
-        TREATED is left out: it is one edge per doctor and patient, recomputed from `diagnosis`."""
+        """Compare graph and PostgreSQL keys and queue idempotent repairs through the outbox."""
         started = now_in(self._settings.tz)
         outbox = OutboxRepository(self._session)
         graph = ReconciliationGraphRepository(self._graph, self._settings.neo4j_database)
         labels, relationships, requeued = [], [], 0
         try:
-            projection = {**PROJECTION, "trip": ("node", "Trip", "trip_id")}   # trip: v3 only
+            # v3 has a different route-stop schema and is outside this graph catalog.
+            relationships_by_type = defaultdict(list)
+            repairs = defaultdict(set)
+            for link in PROJECTED_LINKS:
+                if body.labels and link.relationship not in body.labels:
+                    continue
+                _, owner_label, owner_key = PROJECTION[link.owner_table]
+                _, target_label, target_key = PROJECTION[link.target_table]
+                pg_keys = (outbox.spatial_link_ids(link.relationship) if link.foreign_key is None
+                           else outbox.link_ids(link.owner_table, owner_key, link.foreign_key))
+                counts = Counter(graph.link_ids(
+                    link.relationship, (owner_label, owner_key), (target_label, target_key),
+                    incoming=link.incoming,
+                ))
+                missing = pg_keys - counts.keys()
+                orphaned = counts.keys() - pg_keys
+                duplicates = {key for key, count in counts.items() if count > 1}
+                relationships_by_type[link.relationship].append((missing, orphaned, duplicates))
+                if body.requeue:
+                    repairs[link.owner_table].update(k.split(":", 1)[0] for k in missing | orphaned | duplicates)
+            for kind, differences in relationships_by_type.items():
+                relationships.append(RelationshipDifference(
+                    type=kind, missing_in_graph=sum(len(missing) for missing, _, _ in differences),
+                    orphaned_in_graph=sum(len(orphaned) for _, orphaned, _ in differences),
+                    duplicated_in_graph=sorted(key for _, _, duplicates in differences for key in duplicates)[:LIST_LIMIT],
+                ))
+
+            projection = {**PROJECTION, "trip": ("node", "Trip", "trip_id")}   # trip: v3 preview only
             for table, (kind, name, key) in projection.items():
-                if table == "diagnosis" or (body.labels and name not in body.labels):
+                if body.labels and name not in body.labels:
                     continue
                 if not outbox.table_exists(table):
                     continue
-                pg_ids = set(outbox.ids(table, key))
-                if kind == "node":
-                    graph_list = graph.ids_for_label(name, key)
-                    duplicated = graph.duplicate_ids(name, key)
+                entity = table
+                if table == "diagnosis":
+                    entity = TREATED_PAIR_ENTITY
+                    pg_ids = set(outbox.treated_pair_ids())
+                    graph_list = graph.treated_pair_ids()
                 else:
-                    graph_list = graph.ids_for_relationship(name, key)
-                    duplicated = graph.duplicate_relationship_ids(name, key)
-                graph_ids = set(graph_list)
+                    pg_ids = set(outbox.ids(table, key))
+                    graph_list = (graph.ids_for_label(name, key) if kind == "node"
+                                  else graph.ids_for_relationship(name, key))
+                counts = Counter(graph_list)
+                graph_ids = set(counts)
                 missing = sorted(pg_ids - graph_ids, key=_id_order)
                 orphaned = sorted(graph_ids - pg_ids, key=_id_order)
-                if body.requeue:
-                    requeued += outbox.enqueue(table, missing, "upsert") + outbox.enqueue(table, orphaned, "delete")
+                duplicated = sorted((k for k, count in counts.items() if count > 1), key=_id_order)
+                if body.requeue and table != "trip":
+                    # Node uniqueness is enforced by schema constraints; relationship upserts can deduplicate.
+                    updates = missing + ([k for k in duplicated if k in pg_ids] if kind == "rel" else [])
+                    if kind == "node":
+                        repairs[entity].update(updates)
+                        repairs[entity].difference_update(orphaned)
+                    else:
+                        requeued += outbox.enqueue(entity, updates, "upsert")
+                    requeued += outbox.enqueue(entity, orphaned, "delete")
                 if kind == "node":
                     labels.append(LabelDifference(
                         label=name, postgres_count=len(pg_ids), graph_count=len(graph_list),
@@ -142,8 +200,12 @@ class GraphService:
                     ))
                 else:
                     relationships.append(RelationshipDifference(
-                        type=name, missing_in_graph=len(missing), orphaned_in_graph=len(orphaned)
+                        type=name, missing_in_graph=len(missing), orphaned_in_graph=len(orphaned),
+                        duplicated_in_graph=duplicated[:LIST_LIMIT],
                     ))
+            if body.requeue:
+                for entity, keys in repairs.items():
+                    requeued += outbox.enqueue(entity, sorted(keys, key=_id_order), "upsert")
         except ApiError:
             raise
         except Exception as exc:   # Neo4j down or not set up yet

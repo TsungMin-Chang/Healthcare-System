@@ -118,7 +118,28 @@ class OutboxRepository(PostgresRepository):
 
     def ids(self, table: str, key: str) -> list[str]:
         """Every primary key of a projected table, as text (table and key come from the projection map)."""
-        return [r[0] for r in self.session.execute(text(f"SELECT {key}::text FROM {table}")).all()]
+        predicate = " WHERE num_nonnulls(appointment_id, alert_id) > 0" if table == "route_stop" else ""
+        return list(self.session.execute(text(f"SELECT {key}::text FROM {table}{predicate}")).scalars())
+
+    def link_ids(self, table: str, key: str, foreign_key: str) -> set[str]:
+        """Relationship keys from a node's source row; identifiers are chosen by the projection map."""
+        return set(self.session.execute(text(f"""
+            SELECT {key}::text || ':' || {foreign_key}::text FROM {table} WHERE {foreign_key} IS NOT NULL
+        """)).scalars())
+
+    def spatial_link_ids(self, relationship: str) -> set[str]:
+        queries = {
+            "IN_AREA": "SELECT l.location_id::text || ':' || a.area_id::text "
+                       "FROM location l JOIN area a ON ST_Covers(a.geom, l.geom)",
+            "AFFECTS": "SELECT t.traffic_event_id::text || ':' || r.route_id::text "
+                       "FROM traffic_event t JOIN route r ON ST_Intersects(t.geom, r.geom)",
+        }
+        return set(self.session.execute(text(queries[relationship])).scalars())
+
+    def treated_pair_ids(self) -> list[str]:
+        return list(self.session.execute(text("""
+            SELECT DISTINCT doctor_id::text || ':' || patient_id::text FROM diagnosis
+        """)).scalars())
 
     def enqueue(self, entity: str, entity_ids: list[str], op: str) -> int:
         """Queue repair events for the sync worker."""
