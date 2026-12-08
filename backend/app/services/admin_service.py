@@ -156,6 +156,13 @@ class AdminService:
         self.get_doctor(doctor_id)
         if self._doctors.availability_overlaps(doctor_id, body.day_of_week, body.start_time, body.end_time):
             raise Conflict("availability_overlap", "This window overlaps another availability window of the doctor.")
+        if body.patrol_car_id is not None:
+            if self._cars.get(body.patrol_car_id) is None:
+                raise NotFound("Patrol car", body.patrol_car_id)
+            if self._doctors.car_hours_overlap(
+                body.patrol_car_id, doctor_id, body.day_of_week, body.start_time, body.end_time,
+            ):
+                raise Conflict("car_has_doctor", "Another doctor rides in this patrol car during these hours.")
         row = self._save(lambda: self._doctors.add_availability(doctor_id, body.model_dump(mode="json")))
         return DoctorAvailabilityRead.model_validate(row)
 

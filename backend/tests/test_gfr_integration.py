@@ -7,6 +7,7 @@ The suite writes synthetic appointments and temporarily alters graph relations.
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 
 import pytest
@@ -329,3 +330,223 @@ def test_gfr_001_slot_generation_fills_one_gap_without_duplicates(stack):
         assert generate_slots(conn, settings.tz.key) == 1
         assert generate_slots(conn, settings.tz.key) == 0
         transaction.rollback()
+
+
+# ---------------------------------------------------------------- FR v3 rules (2026-12-08)
+def user_headers(settings, user_id, role, **scope):
+    principal = Principal(user_id=user_id, username=f"fr-v3-{role}", role=role, **scope)
+    token, _ = create_access_token(principal, settings)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def request_patient(engine, request_id):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT patient_id FROM care_request WHERE request_id = :id"),
+                            {"id": request_id}).scalar_one()
+
+
+def test_fr_v3_patient_books_home_visit_without_choosing_the_car(stack, home_request):
+    settings, engine, _, api, worker = stack
+    request_id, admin_choice = home_request
+    patient = headers(settings, Role.patient, patient_id=request_patient(engine, request_id))
+
+    response = api.get(f"/api/care-requests/{request_id}/options", headers=patient)
+    assert response.status_code == 200, response.text
+    options = response.json()["options"]
+    assert options and all(option["patrol_car"] is None for option in options)
+    pairs = [(o["doctor"]["doctor_id"], o["slot"]["slot_id"]) for o in options]
+    assert len(pairs) == len(set(pairs))
+
+    chosen = {"care_request_id": request_id, "doctor_id": admin_choice["doctor_id"], "slot_id": admin_choice["slot_id"]}
+    response = api.post("/api/appointments", json={**chosen, "patrol_car_id": admin_choice["patrol_car_id"]},
+                        headers=patient)
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "car_assigned_by_system"
+
+    response = api.post("/api/appointments", json=chosen, headers=patient)
+    assert response.status_code == 201, response.text
+    booked = response.json()
+    assert booked["patrol_car"] is not None
+    assert api.patch(f"/api/appointments/{booked['appointment_id']}", json={"status": "cancelled"}).status_code == 200
+    drain(worker)
+
+
+def test_fr_v3_slot_car_is_the_visit_car_and_setting_is_checked(stack, home_request):
+    settings, engine, graph, api, worker = stack
+    request_id, choice = home_request
+    slot_id, car_id = choice["slot_id"], choice["patrol_car_id"]
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE doctor_slot SET setting = 'home_visit', patrol_car_id = :car WHERE slot_id = :slot"),
+                     {"car": car_id, "slot": slot_id})
+    drain(worker)
+    try:
+        records, _, _ = graph.execute_query(
+            "MATCH (:TimeSlot {slot_id: $slot, setting: 'home_visit'})-[:IN_CAR]->(c:PatrolCar) RETURN c.patrol_car_id AS car",
+            slot=slot_id,
+        )
+        assert [record["car"] for record in records] == [car_id]
+
+        response = api.get(f"/api/care-requests/{request_id}/options")
+        assert response.status_code == 200, response.text
+        cars = {o["patrol_car"]["patrol_car_id"] for o in response.json()["options"] if o["slot"]["slot_id"] == slot_id}
+        assert cars == {car_id}
+
+        patient = headers(settings, Role.patient, patient_id=request_patient(engine, request_id))
+        response = api.post("/api/appointments", headers=patient, json={
+            "care_request_id": request_id, "doctor_id": choice["doctor_id"], "slot_id": slot_id,
+        })
+        assert response.status_code == 201, response.text
+        assert response.json()["patrol_car"]["patrol_car_id"] == car_id
+        appointment_id = response.json()["appointment_id"]
+        assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
+
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE doctor_slot SET setting = 'hospital', patrol_car_id = NULL WHERE slot_id = :slot"),
+                         {"slot": slot_id})
+            retry = conn.execute(text("""
+                INSERT INTO care_request (patient_id, location_id, modality, window_start, window_end,
+                                          specialty_code, preferred_doctor_id, submitted_by)
+                SELECT patient_id, location_id, modality, window_start, window_end, specialty_code,
+                       preferred_doctor_id, submitted_by
+                FROM care_request WHERE request_id = :id RETURNING request_id
+            """), {"id": request_id}).scalar_one()
+        response = api.post("/api/appointments", json={
+            "care_request_id": retry, "doctor_id": choice["doctor_id"], "slot_id": slot_id, "patrol_car_id": car_id,
+        })
+        assert response.status_code == 422, response.text
+        assert response.json()["code"] == "wrong_slot_setting"
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE doctor_slot SET setting = NULL, patrol_car_id = NULL WHERE slot_id = :slot"),
+                         {"slot": slot_id})
+        drain(worker)
+
+
+def test_fr_v3_remote_search_uses_hospital_slots_without_area(stack):
+    settings, engine, _, api, worker = stack
+    local_day = datetime.now(settings.tz).date() + timedelta(days=2)
+    start = datetime.combine(local_day, datetime.min.time(), tzinfo=settings.tz).replace(hour=3)
+    with engine.begin() as conn:
+        specialty, clinic = conn.execute(text(
+            "SELECT specialty_code, clinic_id FROM doctor ORDER BY doctor_id LIMIT 1"
+        )).one()
+        doctor = conn.execute(text("""
+            INSERT INTO doctor (full_name, license_no, specialty_code, clinic_id, practice_area_id)
+            VALUES ('FR v3 hospital doctor', 'fr-v3-hospital', :specialty, :clinic, NULL) RETURNING doctor_id
+        """), {"specialty": specialty, "clinic": clinic}).scalar_one()
+        hospital_slot = conn.execute(text("""
+            INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting)
+            VALUES (:doctor, :start, :end, 'regular', 'hospital') RETURNING slot_id
+        """), {"doctor": doctor, "start": start, "end": start + timedelta(minutes=30)}).scalar_one()
+    drain(worker)
+
+    patient = headers(settings, Role.patient, patient_id=1)
+    body = {"patient_id": 1, "modality": "Remote", "specialty_code": specialty, "preferred_doctor_id": doctor,
+            "window_start": start.isoformat(), "window_end": (start + timedelta(hours=1)).isoformat()}
+    response = api.post("/api/care-requests", json=body, headers=patient)
+    assert response.status_code == 201, response.text
+    remote = response.json()["request_id"]
+    response = api.get(f"/api/care-requests/{remote}/options", headers=patient)
+    assert response.status_code == 200, response.text
+    remote_slots = {o["slot"]["slot_id"] for o in response.json()["options"] if o["doctor"]["doctor_id"] == doctor}
+    assert hospital_slot in remote_slots   # no area check for remote diagnosis
+
+    response = api.post("/api/care-requests", json=body | {"modality": "Offline"}, headers=patient)
+    assert response.status_code == 201, response.text
+    home = response.json()["request_id"]
+    response = api.get(f"/api/care-requests/{home}/options", headers=patient)
+    assert response.status_code == 200, response.text
+    assert all(o["doctor"]["doctor_id"] != doctor for o in response.json()["options"])   # hospital slot, no area
+
+    for request_id in (remote, home):
+        assert api.patch(f"/api/care-requests/{request_id}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_fr_v3_care_request_window_within_14_days(stack):
+    settings, _, _, api, _ = stack
+    now = datetime.now(UTC)
+    base = {"patient_id": 1, "modality": "Remote"}
+    for start, end in [(now - timedelta(days=1), now + timedelta(days=1)),
+                       (now + timedelta(days=10), now + timedelta(days=20))]:
+        response = api.post("/api/care-requests", json=base | {
+            "window_start": start.isoformat(), "window_end": end.isoformat(),
+        })
+        assert response.status_code == 422, response.text
+        assert response.json()["code"] == "outside_booking_horizon"
+
+
+def test_fr_v3_emergency_alerts_entered_by_admin_or_doctor(stack):
+    settings, engine, _, api, _ = stack
+    with engine.connect() as conn:
+        location = conn.execute(text("""
+            SELECT location_id FROM patient_location WHERE patient_id = 1 AND valid_to IS NULL ORDER BY is_primary DESC LIMIT 1
+        """)).scalar_one()
+    alert = {"patient_id": 1, "urgency_level": 1, "description": "Chest pain, short of breath", "location_id": location}
+    patient = headers(settings, Role.patient, patient_id=1)
+    doctor = user_headers(settings, 3, Role.doctor, doctor_id=1)
+
+    assert api.post("/api/emergency-alerts", json=alert, headers=patient).status_code == 403
+    response = api.get("/api/emergency-contact", headers=patient)
+    assert response.status_code == 200 and response.json()["phone"], response.text
+
+    response = api.post("/api/emergency-alerts", json=alert)
+    assert response.status_code == 422 and response.json()["code"] == "caller_required", response.text
+    response = api.post("/api/emergency-alerts", json=alert | {"caller_name": "Lin Mei", "caller_relationship": "guardian"})
+    assert response.status_code == 201, response.text
+    phoned = response.json()
+    assert (phoned["source"], phoned["caller_name"], phoned["caller_relationship"]) == ("phone", "Lin Mei", "guardian")
+
+    assert api.post("/api/emergency-alerts", json=alert | {"source": "phone", "caller_name": "X",
+                                                            "caller_relationship": "self"}, headers=doctor).status_code == 403
+    response = api.post("/api/emergency-alerts", json=alert, headers=doctor)
+    assert response.status_code == 201, response.text
+    raised = response.json()
+    assert raised["source"] == "doctor" and raised["caller_name"] is None
+
+    assert api.get(f"/api/emergency-alerts/{phoned['alert_id']}", headers=patient).status_code == 200
+    other = headers(settings, Role.patient, patient_id=2)
+    assert api.get(f"/api/emergency-alerts/{phoned['alert_id']}", headers=other).status_code == 404
+    listed = api.get("/api/emergency-alerts", params={"status": "open", "limit": 200}, headers=doctor)
+    assert listed.status_code == 200 and raised["alert_id"] in {a["alert_id"] for a in listed.json()["items"]}
+
+    for created in (phoned, raised):
+        response = api.patch(f"/api/emergency-alerts/{created['alert_id']}", json={"status": "resolved"})
+        assert response.status_code == 200 and response.json()["status"] == "resolved", response.text
+    assert api.patch(f"/api/emergency-alerts/{raised['alert_id']}", json={"status": "cancelled"}).status_code == 409
+
+
+def test_fr_v3_home_visit_hours_name_one_doctor_per_car(stack):
+    settings, engine, _, api, _ = stack
+    with engine.connect() as conn:
+        first, second = conn.execute(text("SELECT doctor_id FROM doctor ORDER BY doctor_id LIMIT 2")).scalars()
+        car = conn.execute(text("SELECT min(patrol_car_id) FROM patrol_car")).scalar_one()
+        weekday = conn.execute(text("""
+            SELECT d FROM generate_series(0, 6) AS d
+            WHERE NOT EXISTS (SELECT 1 FROM doctor_availability a WHERE a.doctor_id IN (:a, :b) AND a.day_of_week = d
+                                AND a.start_time < '03:00' AND a.end_time > '02:00')
+            LIMIT 1
+        """), {"a": first, "b": second}).scalar_one_or_none()
+    if weekday is None:
+        pytest.skip("Both doctors already work 02:00-03:00 every day in this seed.")
+    hours = {"day_of_week": weekday, "start_time": "02:00", "end_time": "03:00",
+             "setting": "home_visit", "patrol_car_id": car}
+    assert api.post(f"/api/doctors/{first}/availabilities",
+                    json=hours | {"patrol_car_id": None}).status_code == 422
+    response = api.post(f"/api/doctors/{first}/availabilities", json=hours)
+    assert response.status_code == 201, response.text
+    created = response.json()
+    try:
+        assert (created["setting"], created["patrol_car_id"]) == ("home_visit", car)
+        response = api.post(f"/api/doctors/{second}/availabilities", json=hours)
+        assert response.status_code == 409 and response.json()["code"] == "car_has_doctor", response.text
+        with engine.connect() as conn, conn.begin() as transaction:
+            generate_slots(conn, settings.tz.key)
+            slots = conn.execute(text("""
+                SELECT DISTINCT setting, patrol_car_id FROM doctor_slot
+                WHERE doctor_id = :d AND extract(dow FROM starts_at AT TIME ZONE :tz) = :dow
+                  AND (starts_at AT TIME ZONE :tz)::time >= '02:00' AND (ends_at AT TIME ZONE :tz)::time <= '03:00'
+            """), {"d": first, "tz": settings.tz.key, "dow": weekday}).all()
+            assert [tuple(row) for row in slots] == [("home_visit", car)]
+            transaction.rollback()
+    finally:
+        api.delete(f"/api/doctors/{first}/availabilities/{created['availability_id']}")

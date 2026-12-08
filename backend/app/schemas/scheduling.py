@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
 from app.schemas.common import ApiModel, ApiRequest, Id, PageQuery, QueryModel
-from app.schemas.enums import AppointmentStatus, CareRequestStatus, Modality, SlotType, UrgencyLevel
+from app.schemas.enums import AppointmentStatus, CareRequestStatus, Modality, SlotSetting, SlotType, UrgencyLevel
 from app.schemas.spatial import LocationRead
 
 
@@ -69,6 +69,8 @@ class SlotRead(ApiModel):
     starts_at: AwareDatetime
     ends_at: AwareDatetime
     slot_type: SlotType
+    setting: SlotSetting | None = Field(default=None, description="hospital or home_visit; None: v2 data, either setting.")
+    patrol_car_id: int | None = Field(default=None, description="The car the doctor rides in (home_visit slots).")
     is_free: bool
 
 

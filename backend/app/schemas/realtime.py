@@ -8,7 +8,9 @@ from pydantic import AwareDatetime, Field, model_validator
 from app.schemas.briefs import AppointmentBrief, PatrolCarBrief
 from app.schemas.common import ApiModel, ApiRequest, Id, PageQuery, Point, TimeWindowRequest, TrafficGeometry
 from app.schemas.enums import (
+    AlertSource,
     AlertStatus,
+    CallerRelationship,
     DispatchStatus,
     NotificationKind,
     NotificationResponse,
@@ -113,18 +115,29 @@ class RouteRecalculationRead(ApiModel):
 
 # ---------------------------------------------------------------- alerts and dispatch (RT-005 ... RT-007)
 class EmergencyAlertCreate(ApiRequest):
-    """Give `location_id` or a new `location` (the patient's current position)."""
+    """Give `location_id` or a new `location` (the patient's current position).
+
+    Patients report emergencies by phone; the administrator enters them with `source: phone` and
+    the caller. A doctor's alert has `source: doctor` and no caller.
+    """
 
     patient_id: Id
     urgency_level: UrgencyLevel = Field(description="1 critical, 2 urgent, 3 normal.")
     description: str = Field(min_length=3, max_length=2000)
     location_id: Id | None = None
     location: LocationCreate | None = None
+    source: AlertSource | None = Field(
+        default=None, description="Default: `doctor` for a doctor's alert, `phone` when the administrator enters it.",
+    )
+    caller_name: str | None = Field(default=None, min_length=1, max_length=200, description="Required for phone reports.")
+    caller_relationship: CallerRelationship | None = Field(default=None, description="Required for phone reports.")
 
     @model_validator(mode="after")
     def _one_location(self):
         if (self.location_id is None) == (self.location is None):
             raise ValueError("give exactly one of location_id or location")
+        if self.source == AlertSource.doctor and (self.caller_name or self.caller_relationship):
+            raise ValueError("caller_name and caller_relationship are only recorded for phone reports")
         return self
 
 
@@ -142,8 +155,18 @@ class EmergencyAlertRead(ApiModel):
     raised_by: int
     reported_at: AwareDatetime
     status: AlertStatus
+    source: AlertSource
+    caller_name: str | None = None
+    caller_relationship: CallerRelationship | None = None
     appointment_id: int | None = None
     updated_at: AwareDatetime
+
+
+class EmergencyContactRead(ApiModel):
+    """What the patient view shows instead of an alert form (RT-005)."""
+
+    phone: str = Field(examples=["03-5326151"])
+    instructions: str
 
 
 class EmergencyAlertFilter(PageQuery):

@@ -19,7 +19,9 @@ DOCTOR_COLUMNS = (
     "doctor_id, full_name, license_no, specialty_code, phone, email, clinic_id, practice_area_id, updated_at"
 )
 SPECIALTY_COLUMNS = "specialty_code, name, required_equipment_type, updated_at"
-AVAILABILITY_COLUMNS = "availability_id, doctor_id, day_of_week, start_time, end_time, slot_type, updated_at"
+AVAILABILITY_COLUMNS = (
+    "availability_id, doctor_id, day_of_week, start_time, end_time, slot_type, setting, patrol_car_id, updated_at"
+)
 
 
 class DoctorRepository(PostgresRepository):
@@ -93,6 +95,16 @@ class DoctorRepository(PostgresRepository):
             {"d": doctor_id, "dow": day_of_week, "start_time": start_time, "end_time": end_time},
         ).scalar_one()
 
+    def car_hours_overlap(self, patrol_car_id: int, doctor_id: int, day_of_week: int, start_time: Any, end_time: Any) -> bool:
+        """Another doctor already rides in this car during part of these weekly hours (GFR-009)."""
+        return self.session.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM doctor_availability WHERE patrol_car_id = :car AND doctor_id <> :d "
+                "AND day_of_week = :dow AND start_time < :end_time AND end_time > :start_time)"
+            ),
+            {"car": patrol_car_id, "d": doctor_id, "dow": day_of_week, "start_time": start_time, "end_time": end_time},
+        ).scalar_one()
+
     def add_availability(self, doctor_id: int, values: Mapping[str, Any]) -> Row:
         return insert_row(self.session, "doctor_availability", {**values, "doctor_id": doctor_id}, AVAILABILITY_COLUMNS)
 
@@ -107,7 +119,7 @@ class DoctorRepository(PostgresRepository):
         and no unavailability window overlaps it (GFR-009)."""
         rows = self.session.execute(
             text(
-                "SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, s.slot_type, "
+                "SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, s.slot_type, s.setting, s.patrol_car_id, "
                 "       NOT EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = s.doctor_id "
                 "                     AND a.status IN ('requested', 'confirmed') "
                 "                     AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(s.starts_at, s.ends_at)) "
@@ -122,25 +134,38 @@ class DoctorRepository(PostgresRepository):
 
     def get_slot(self, slot_id: int) -> Row | None:
         return self.session.execute(
-            text("SELECT slot_id, doctor_id, starts_at, ends_at, slot_type FROM doctor_slot WHERE slot_id = :id"),
+            text(
+                "SELECT slot_id, doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id "
+                "FROM doctor_slot WHERE slot_id = :id"
+            ),
             {"id": slot_id},
         ).one_or_none()
 
     def lock_bookable_slot(
         self, slot_id: int, doctor_id: int, location_id: int, starts_from: datetime, ends_before: datetime,
+        *, home_visit: bool = True,
     ) -> Row | None:
-        return self.session.execute(text("""
-            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, sp.required_equipment_type
+        """Lock a regular slot in the setting the visit needs. Only a home visit also needs a doctor
+        practising in the area that covers the visit location (GFR-007)."""
+        area_join, locked = (
+            "JOIN area AS a ON a.area_id = d.practice_area_id "
+            "JOIN location AS l ON l.location_id = :location AND ST_Covers(a.geom, l.geom)",
+            "s, d, sp, a, l",
+        ) if home_visit else ("", "s, d, sp")
+        return self.session.execute(text(f"""
+            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, s.setting, s.patrol_car_id,
+                   sp.required_equipment_type
             FROM doctor_slot AS s
             JOIN doctor AS d ON d.doctor_id = s.doctor_id
             JOIN specialty AS sp ON sp.specialty_code = d.specialty_code
-            JOIN area AS a ON a.area_id = d.practice_area_id
-            JOIN location AS l ON l.location_id = :location AND ST_Covers(a.geom, l.geom)
+            {area_join}
             WHERE s.slot_id = :slot AND s.doctor_id = :doctor AND s.slot_type = 'regular'
               AND s.starts_at >= :starts_from AND s.ends_at <= :ends_before
-            FOR SHARE OF s, d, sp, a, l
+              AND (s.setting IS NULL OR s.setting = :setting)
+            FOR SHARE OF {locked}
         """), {"slot": slot_id, "doctor": doctor_id, "location": location_id,
-                 "starts_from": starts_from, "ends_before": ends_before}).one_or_none()
+                 "starts_from": starts_from, "ends_before": ends_before,
+                 "setting": "home_visit" if home_visit else "hospital"}).one_or_none()
 
     def free_regular_slots_for_request(
         self, slot_ids: list[int], patient_id: int, *, excluded_appointment_id: int | None = None,
@@ -170,7 +195,8 @@ class DoctorRepository(PostgresRepository):
 
     def get_visit_slot(self, slot_id: int) -> Row | None:
         return self.session.execute(text("""
-            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, sp.required_equipment_type
+            SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at, s.setting, s.patrol_car_id,
+                   sp.required_equipment_type
             FROM doctor_slot AS s
             JOIN doctor AS d ON d.doctor_id = s.doctor_id
             JOIN specialty AS sp ON sp.specialty_code = d.specialty_code

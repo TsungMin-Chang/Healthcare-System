@@ -7,6 +7,11 @@ stays in `scheduling_service.py`.
 Who may see what (SY-002): admin everything; a patient their own requests and appointments;
 a doctor their own appointments; crew the appointments of a car they have a shift on.
 Anything not visible is answered with 404.
+
+FR v3 rules (2026-12-08): patients may request and book home visits, but never choose the patrol
+car. The car of a home visit is the one the doctor rides in during the slot (ADM-002), or, for a
+slot without a car (v2 data), the nearest eligible car. Only the administrator may name a car.
+A care request's time window must lie within the 14-day booking horizon (PAT-002).
 """
 
 import secrets
@@ -31,7 +36,7 @@ from app.repositories.postgres.schema_version import home_visit_modality, is_v3
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
 from app.schemas.common import Page
-from app.schemas.enums import AppointmentStatus, CareRequestStatus, Role
+from app.schemas.enums import AppointmentStatus, CareRequestStatus, Modality, Role
 from app.schemas.scheduling import (
     MAX_RESCHEDULE_DAYS,
     OPTION_SEARCH_DAYS,
@@ -51,6 +56,15 @@ from app.services.paging import to_page
 
 # The hospital system's video-call address for remote appointments (v3). Synthetic for the demo.
 VIDEO_BASE = "https://video.hsinchu-hospital.example/room/"
+
+BOOKING_HORIZON_DAYS = 14                 # PAT-002: book at most two weeks ahead (slots exist that far)
+WINDOW_START_GRACE = timedelta(minutes=5)  # tolerate client clocks a little behind the server
+
+
+def is_home_visit(modality: Modality | str) -> bool:
+    """A visit by a patrol car: `Offline` on the v2 schema, `HomeVisit` on v3."""
+    return modality in (Modality.offline, Modality.home_visit)
+
 
 APPOINTMENT_TRANSITIONS = {
     AppointmentStatus.requested: {AppointmentStatus.confirmed, AppointmentStatus.cancelled},
@@ -116,6 +130,16 @@ class BookingService:
     def create_care_request(self, body: CareRequestCreate, principal: Principal) -> CareRequestRead:
         if not self._own_patient(principal, body.patient_id) or self._patients.get(body.patient_id) is None:
             raise NotFound("Patient", body.patient_id)
+        now = datetime.now(UTC)
+        horizon_end = local_day_bounds(now.astimezone(self._settings.tz).date(), self._settings.tz)[0] + timedelta(
+            days=BOOKING_HORIZON_DAYS
+        )
+        if body.window_start < now - WINDOW_START_GRACE or body.window_end > horizon_end:
+            raise ApiError(
+                422, "outside_booking_horizon",
+                f"The time window must start now or later and end by {horizon_end.isoformat()} "
+                f"({BOOKING_HORIZON_DAYS} days ahead).",
+            )
         modality = body.modality.value
         location_id = body.location_id
         if location_id is None:
@@ -169,10 +193,13 @@ class BookingService:
             raise ApiError(422, "wrong_specialty", f"Doctor {body.doctor_id} is not a {request.specialty_code} doctor.")
         v3 = is_v3(self._session)
         home_visit = request.modality == home_visit_modality(self._session)
-        if home_visit and body.patrol_car_id is None:
-            raise ApiError(422, "car_required", "A home visit needs a patrol_car_id.")
         if not home_visit and body.patrol_car_id is not None:
             raise ApiError(422, "car_not_allowed", "Only home visits use a patrol car.")
+        self._check_car_choice(principal, body.patrol_car_id)
+        self._check_setting(slot, home_visit)
+        if v3 and home_visit and body.patrol_car_id is None:
+            raise ApiError(422, "car_required", "On the v3 schema an administrator books home visits with a patrol_car_id.")
+        car_id = body.patrol_car_id
 
         start, end = slot.starts_at, slot.ends_at
         if not v3 and slot.slot_type != "regular":
@@ -185,9 +212,10 @@ class BookingService:
             if status != CareRequestStatus.open:
                 raise Conflict("request_not_open", f"Care request {request.request_id} is already {status}.")
             if not v3:
-                start, end = self._validate_v2_selection(
+                start, end, car_id = self._validate_v2_selection(
                     slot.slot_id, body.doctor_id, request.patient_id, request.location_id, body.patrol_car_id,
                     request.window_start, request.window_end, request.specialty_code, OPTION_SEARCH_DAYS,
+                    home_visit=home_visit,
                 )
             else:
                 self._check_free("doctor_id", body.doctor_id, start, end, "Doctor")
@@ -195,7 +223,7 @@ class BookingService:
                 if body.patrol_car_id is not None:
                     self._check_free("patrol_car_id", body.patrol_car_id, start, end, "Patrol car")
             values = dict(
-                patient_id=request.patient_id, doctor_id=body.doctor_id, patrol_car_id=body.patrol_car_id,
+                patient_id=request.patient_id, doctor_id=body.doctor_id, patrol_car_id=car_id,
                 location_id=request.location_id, slot_id=body.slot_id, care_request_id=request.request_id,
                 modality=request.modality, scheduled_start=start, scheduled_end=end, status=AppointmentStatus.requested.value,
             )
@@ -209,15 +237,20 @@ class BookingService:
     def _validate_v2_selection(
         self, slot_id: int, doctor_id: int, patient_id: int, location_id: int, car_id: int | None,
         window_start: datetime, window_end: datetime, specialty_code: str | None, search_days: int,
-        *, except_id: int | None = None,
-    ) -> tuple[datetime, datetime]:
+        *, except_id: int | None = None, home_visit: bool = True, preferred_car_id: int | None = None,
+    ) -> tuple[datetime, datetime, int | None]:
+        """Re-check the selection inside the booking transaction and return (start, end, car).
+
+        `car_id` is the administrator's explicit choice (None: assign one). For a home visit the car is
+        the one named on the slot, else `preferred_car_id` if still eligible, else the nearest eligible car.
+        """
         # Serialize reservations for this patient across different care requests.
         self._session.execute(text("SELECT patient_id FROM patient WHERE patient_id = :id FOR NO KEY UPDATE"),
                               {"id": patient_id}).one()
         margin = timedelta(days=search_days)
         slot = self._doctors.lock_bookable_slot(
             slot_id, doctor_id, location_id, window_start.astimezone(UTC) - margin,
-            window_end.astimezone(UTC) + margin,
+            window_end.astimezone(UTC) + margin, home_visit=home_visit,
         )
         doctor = self._doctors.get(doctor_id) if specialty_code is not None else None
         if slot is None or (specialty_code is not None and (doctor is None or doctor.specialty_code != specialty_code)):
@@ -225,13 +258,41 @@ class BookingService:
         free = self._doctors.free_regular_slots_for_request([slot_id], patient_id, excluded_appointment_id=except_id)
         if slot_id not in free:
             raise Conflict("booking_conflict", "The doctor, patient or selected time slot is no longer available.")
-        if car_id is not None and not PatrolCarRepository(self._session).available_for_visit(
+        if not home_visit:
+            return slot.starts_at, slot.ends_at, None
+        if slot.patrol_car_id is not None:
+            if car_id is not None and car_id != slot.patrol_car_id:
+                raise ApiError(422, "car_not_of_slot",
+                               f"During this slot the doctor rides in patrol car {slot.patrol_car_id}.")
+            car_id = slot.patrol_car_id
+        eligible = [row.patrol_car_id for row in PatrolCarRepository(self._session).available_for_visit(
             None, location_id, slot.starts_at.astimezone(self._settings.tz),
             slot.ends_at.astimezone(self._settings.tz), slot.required_equipment_type,
             patrol_car_id=car_id, excluded_appointment_id=except_id,
-        ):
-            raise Conflict("booking_conflict", "The patrol car, route, crew or equipment is no longer eligible.")
-        return slot.starts_at, slot.ends_at
+        )]
+        if car_id is not None:
+            if car_id not in eligible:
+                raise Conflict("booking_conflict", "The patrol car, route, crew or equipment is no longer eligible.")
+            return slot.starts_at, slot.ends_at, car_id
+        if not eligible:
+            raise Conflict("no_patrol_car", "No patrol car can take this home visit at that time.")
+        chosen = preferred_car_id if preferred_car_id in eligible else eligible[0]
+        return slot.starts_at, slot.ends_at, chosen
+
+    @staticmethod
+    def _check_car_choice(principal: Principal, car_id: int | None) -> None:
+        """Patients book home visits but never choose the patrol car (FR v3)."""
+        if car_id is not None and principal.role != Role.admin:
+            raise ApiError(403, "car_assigned_by_system",
+                           "The patrol car is assigned by the system or the administrator; leave patrol_car_id out.")
+
+    @staticmethod
+    def _check_setting(slot, home_visit: bool) -> None:
+        """ADM-002: home visits use home_visit slots; hospital and remote use hospital slots."""
+        needed = "home_visit" if home_visit else "hospital"
+        setting = getattr(slot, "setting", None)
+        if setting is not None and setting != needed:
+            raise ApiError(422, "wrong_slot_setting", f"Slot {slot.slot_id} is a {setting} slot; this visit needs a {needed} slot.")
 
     def _check_free(self, column: str, resource_id: int, start, end, what: str) -> None:
         """GFR-009: busy with another active appointment, or an unavailability window -> 409."""
@@ -313,14 +374,20 @@ class BookingService:
         doctor_id = body.doctor_id or row.doctor_id
         if principal.role == Role.doctor and doctor_id != principal.doctor_id:
             raise ApiError(403, "forbidden", "Doctors can only reschedule to their own slots.")
-        car_id = body.patrol_car_id if body.patrol_car_id is not None else row.patrol_car_id
-        if (row.modality == home_visit_modality(self._session)) != (car_id is not None):
+        home_visit = row.modality == home_visit_modality(self._session)
+        if not home_visit and body.patrol_car_id is not None:
             raise ApiError(422, "invalid_car_selection", "A patrol car is required for home visits only.")
+        self._check_car_choice(principal, body.patrol_car_id)
+        new_slot = self._doctors.get_slot(body.slot_id)
+        if new_slot is None:
+            raise NotFound("Slot", body.slot_id)
+        self._check_setting(new_slot, home_visit)
         request = self._requests.get(row.care_request_id) if row.care_request_id is not None else None
         specialty = request.specialty_code if request is not None else row.specialty_code
-        start, end = self._validate_v2_selection(
-            body.slot_id, doctor_id, row.patient_id, row.location_id, car_id, row.scheduled_start,
+        start, end, car_id = self._validate_v2_selection(
+            body.slot_id, doctor_id, row.patient_id, row.location_id, body.patrol_car_id, row.scheduled_start,
             row.scheduled_end, specialty, MAX_RESCHEDULE_DAYS, except_id=row.appointment_id,
+            home_visit=home_visit, preferred_car_id=row.patrol_car_id,
         )
         self._appointments.update(row.appointment_id, {"status": AppointmentStatus.rescheduled.value})
         replacement_id = self._appointments.insert({

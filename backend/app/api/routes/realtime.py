@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
+from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.errors import NotImplementedYet, problem_responses
 from app.schemas.common import Page, PathId
 from app.schemas.realtime import (
@@ -17,6 +18,7 @@ from app.schemas.realtime import (
     EmergencyAlertFilter,
     EmergencyAlertRead,
     EmergencyAlertUpdate,
+    EmergencyContactRead,
     NotificationFilter,
     NotificationRead,
     NotificationUpdate,
@@ -42,6 +44,7 @@ from app.schemas.realtime import (
     TrafficFeedStatus,
     TrafficImpactCollection,
 )
+from app.services.emergency_service import EmergencyService
 
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
 
@@ -111,31 +114,44 @@ def recalculate_route(route_id: PathId, body: RouteRecalculationCreate) -> Route
 
 
 # ---------------------------------------------------------------- emergency alerts and dispatch
-@router.post("/emergency-alerts", status_code=status.HTTP_201_CREATED, dependencies=[allow(P, D, A)], responses=NOT_FOUND)
-def raise_emergency_alert(body: EmergencyAlertCreate) -> EmergencyAlertRead:
+@router.get("/emergency-contact", dependencies=[allow()])
+def get_emergency_contact(db: DbSession, settings: AppSettings) -> EmergencyContactRead:
+    """The phone number patients call in an emergency; shown in the patient view instead of an alert form. (RT-005)"""
+    return EmergencyService(db, settings).contact()
+
+
+@router.post("/emergency-alerts", status_code=status.HTTP_201_CREATED, dependencies=[allow(D, A)], responses=NOT_FOUND)
+def raise_emergency_alert(
+    body: EmergencyAlertCreate, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> EmergencyAlertRead:
     """Raise an urgent alert with urgency 1-3, the patient's location and a description. (RT-005)
 
-    Alerts received by phone are entered by the administrator.
+    Patients report emergencies by phone: the administrator enters them with `source: phone`,
+    the caller's name and relationship. A doctor's alert has `source: doctor`.
     """
-    raise NotImplementedYet()
+    return EmergencyService(db, settings).raise_alert(body, user)
 
 
 @router.get("/emergency-alerts", dependencies=[allow(A, D)])
-def list_emergency_alerts(filters: Annotated[EmergencyAlertFilter, Query()]) -> Page[EmergencyAlertRead]:
-    """List alerts by status and urgency. (RT-005, RT-006)"""
-    raise NotImplementedYet()
+def list_emergency_alerts(
+    filters: Annotated[EmergencyAlertFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> Page[EmergencyAlertRead]:
+    """List alerts by status and urgency, most urgent first. Doctors see alerts they raised or for their patients. (RT-005, RT-006)"""
+    return EmergencyService(db, settings).list_alerts(filters, user)
 
 
 @router.get("/emergency-alerts/{alert_id}", dependencies=[allow(A, D, P)], responses=NOT_FOUND)
-def get_emergency_alert(alert_id: PathId) -> EmergencyAlertRead:
-    """Get one alert. (RT-005)"""
-    raise NotImplementedYet()
+def get_emergency_alert(alert_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> EmergencyAlertRead:
+    """Get one alert. A patient sees only their own alerts. (RT-005)"""
+    return EmergencyService(db, settings).get_alert(alert_id, user)
 
 
 @router.patch("/emergency-alerts/{alert_id}", dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def update_emergency_alert(alert_id: PathId, body: EmergencyAlertUpdate) -> EmergencyAlertRead:
-    """Resolve, cancel or re-grade an alert. (RT-005)"""
-    raise NotImplementedYet()
+def update_emergency_alert(
+    alert_id: PathId, body: EmergencyAlertUpdate, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> EmergencyAlertRead:
+    """Resolve, cancel or re-grade an open alert. (RT-005)"""
+    return EmergencyService(db, settings).update_alert(alert_id, body, user)
 
 
 @router.post(

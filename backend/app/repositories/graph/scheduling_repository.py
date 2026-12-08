@@ -2,6 +2,10 @@
 
 Starting point: the GFR-010 sketch at the end of `design/graph_schema.cypher`.
 All queries run in READ transactions (`app.core.graph.read_session`).
+
+GFR-007 (FR v3): every request needs a slot in the setting of its modality (`home_visit` for home
+visits, `hospital` for remote diagnosis; slots without a setting are v2 data and fit both). Only a
+home visit also needs a doctor who practises in the patient's area.
 """
 
 from datetime import datetime
@@ -20,11 +24,13 @@ WHERE $location_id IS NULL AND home.is_primary AND home.valid_to IS NULL
 WITH p, coalesce(selected, primary) AS location,
      datetime({datetime: datetime($window_start), timezone: 'UTC'}) AS window_start,
      datetime({datetime: datetime($window_end), timezone: 'UTC'}) AS window_end
-MATCH (location)-[:IN_AREA]->(area:Area)<-[:PRACTICES_IN]-(d:Doctor)
-MATCH (d)-[:HAS_SPECIALTY]->(sp:Specialty), (d)-[:WORKS_AT]->(c:Clinic)
+MATCH (d:Doctor)-[:HAS_SPECIALTY]->(sp:Specialty), (d)-[:WORKS_AT]->(c:Clinic)
 WHERE $specialty_code IS NULL OR sp.specialty_code = $specialty_code
+OPTIONAL MATCH (location)-[:IN_AREA]->(area:Area)<-[:PRACTICES_IN]-(d)
+WITH p, location, area, d, sp, c, window_start, window_end
+WHERE area IS NOT NULL OR NOT $home_visit
 MATCH (d)-[:HAS_SLOT]->(s:TimeSlot {slot_type: 'regular'})
-WHERE $slot_id IS NULL OR s.slot_id = $slot_id
+WHERE ($slot_id IS NULL OR s.slot_id = $slot_id) AND (s.setting IS NULL OR s.setting = $setting)
 WITH DISTINCT p, area, d, sp, c, s, window_start, window_end,
      CASE WHEN s.starts_at IS NOT NULL THEN datetime({datetime: s.starts_at, timezone: 'UTC'}) END AS starts_at,
      CASE WHEN s.ends_at IS NOT NULL THEN datetime({datetime: s.ends_at, timezone: 'UTC'}) END AS ends_at
@@ -74,16 +80,19 @@ ORDER BY fits_requested_window DESC, distance, previous_doctor DESC, preferred_d
 RETURN {doctor_id: d.doctor_id, full_name: d.full_name, specialty_code: sp.specialty_code} AS doctor,
        c.clinic_id AS clinic_id,
        {slot_id: s.slot_id, doctor_id: d.doctor_id, starts_at: toString(s.starts_at),
-        ends_at: toString(s.ends_at), slot_type: s.slot_type, is_free: true} AS slot,
+        ends_at: toString(s.ends_at), slot_type: s.slot_type, setting: s.setting,
+        patrol_car_id: COLLECT { MATCH (s)-[:IN_CAR]->(car:PatrolCar) RETURN car.patrol_car_id }[0],
+        is_free: true} AS slot,
        fits_requested_window, previous_doctor
 """
 
 PROJECTED_DOCTOR_KEYS = DOCTOR_SLOT_SCOPE + """
 OPTIONAL MATCH (d)-[treated:TREATED]->(p)
-RETURN ['area:' + toString(area.area_id), 'doctor:' + toString(d.doctor_id),
+RETURN ['doctor:' + toString(d.doctor_id),
         'specialty:' + sp.specialty_code, 'clinic:' + toString(c.clinic_id),
         'doctor_slot:' + toString(s.slot_id),
-        'diagnosis_pair:' + toString(d.doctor_id) + ':' + toString(p.patient_id)] AS base_keys,
+        'diagnosis_pair:' + toString(d.doctor_id) + ':' + toString(p.patient_id)]
+       + CASE WHEN area IS NULL THEN [] ELSE ['area:' + toString(area.area_id)] END AS base_keys,
        coalesce(treated.diagnosis_ids, []) AS diagnosis_ids,
        COLLECT {
            MATCH (d)-[:HAS_UNAVAILABILITY]->(u:Unavailability)
@@ -112,6 +121,11 @@ RETURN DISTINCT schedule.patrol_schedule_id AS schedule_id
 """
 
 
+def slot_setting(home_visit: bool) -> str:
+    """The `TimeSlot.setting` a request needs (ADM-002)."""
+    return "home_visit" if home_visit else "hospital"
+
+
 class SchedulingGraphRepository:
     def __init__(self, driver: Driver, database: str) -> None:
         self._driver = driver
@@ -120,14 +134,16 @@ class SchedulingGraphRepository:
     def doctor_candidates(
         self, patient_id: int, window_start: datetime, window_end: datetime, specialty_code: str | None,
         preferred_doctor_id: int | None, search_days: int, *, location_id: int | None = None,
-        excluded_appointment_id: int | None = None, slot_id: int | None = None,
+        excluded_appointment_id: int | None = None, slot_id: int | None = None, home_visit: bool = True,
     ) -> list[dict[str, Any]]:
-        """Find free doctor/slot pairs in the requested area and nearby time windows."""
+        """Find free doctor/slot pairs in the right setting (and, for home visits, area) near the window."""
         with read_session(self._driver, self._database) as session:
             return session.run(
                 DOCTOR_CANDIDATES,
                 patient_id=patient_id,
                 location_id=location_id,
+                home_visit=home_visit,
+                setting=slot_setting(home_visit),
                 window_start=window_start.isoformat(),
                 window_end=window_end.isoformat(),
                 specialty_code=specialty_code,
@@ -140,6 +156,7 @@ class SchedulingGraphRepository:
     def projected_doctor_keys(
         self, patient_id: int, location_id: int, specialty_code: str | None,
         window_start: datetime, window_end: datetime, search_days: int, slot_id: int | None,
+        *, home_visit: bool = True,
     ) -> set[str]:
         """Find records that can affect candidates through their previously synced links."""
         with read_session(self._driver, self._database) as session:
@@ -148,6 +165,7 @@ class SchedulingGraphRepository:
                 patient_id=patient_id, location_id=location_id, specialty_code=specialty_code,
                 window_start=window_start.isoformat(), window_end=window_end.isoformat(),
                 search_days=search_days, slot_id=slot_id,
+                home_visit=home_visit, setting=slot_setting(home_visit),
             )
             keys = set()
             for row in rows:

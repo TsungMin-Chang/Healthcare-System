@@ -42,6 +42,7 @@ from app.workers.outbox_sync import (
     REPAIR_EDGE_SHAPE,
     REPAIR_INVALID_KEY,
     TREATED_PAIR_ENTITY,
+    link_is_incoming,
     projection_key_type,
 )
 
@@ -60,7 +61,7 @@ class ProjectedLink:
 
 NODE_TABLES = {name: table for table, (kind, name, _) in PROJECTION.items() if kind == "node"}
 PROJECTED_LINKS = (
-    *(ProjectedLink(kind, NODE_TABLES[label], target, fk, incoming=label == "TimeSlot")
+    *(ProjectedLink(kind, NODE_TABLES[label], target, fk, incoming=link_is_incoming(kind))
       for label, links in NODE_LINKS.items() for fk, kind, target in links),
     *(ProjectedLink("HAS_UNAVAILABILITY", "resource_unavailability", target, PROJECTION[target][2], incoming=True)
       for target in ("doctor", "patrol_car", "crew_member")),

@@ -9738,13 +9738,84 @@
         ]
       }
     },
+    "/api/emergency-contact": {
+      "get": {
+        "tags": [
+          "Real-time"
+        ],
+        "summary": "The phone number patients call in an emergency; shown in the patient view instead of an alert form",
+        "description": "**Requirements:** RT-005\n\n**Roles:** any authenticated user",
+        "operationId": "get_emergency_contact",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyContactRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user's role may not perform this action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "x-requirements": [
+          "RT-005"
+        ],
+        "x-roles": []
+      }
+    },
     "/api/emergency-alerts": {
       "post": {
         "tags": [
           "Real-time"
         ],
         "summary": "Raise an urgent alert with urgency 1-3, the patient's location and a description",
-        "description": "Alerts received by phone are entered by the administrator.\n\n**Requirements:** RT-005\n\n**Roles:** admin, doctor, patient",
+        "description": "Patients report emergencies by phone: the administrator enters them with `source: phone`,\nthe caller's name and relationship. A doctor's alert has `source: doctor`.\n\n**Requirements:** RT-005\n\n**Roles:** admin, doctor",
         "operationId": "raise_emergency_alert",
         "security": [
           {
@@ -9828,15 +9899,14 @@
         ],
         "x-roles": [
           "admin",
-          "doctor",
-          "patient"
+          "doctor"
         ]
       },
       "get": {
         "tags": [
           "Real-time"
         ],
-        "summary": "List alerts by status and urgency",
+        "summary": "List alerts by status and urgency, most urgent first. Doctors see alerts they raised or for their patients",
         "description": "**Requirements:** RT-005, RT-006\n\n**Roles:** admin, doctor",
         "operationId": "list_emergency_alerts",
         "security": [
@@ -9972,7 +10042,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Get one alert",
+        "summary": "Get one alert. A patient sees only their own alerts",
         "description": "**Requirements:** RT-005\n\n**Roles:** admin, doctor, patient",
         "operationId": "get_emergency_alert",
         "security": [
@@ -10067,7 +10137,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Resolve, cancel or re-grade an alert",
+        "summary": "Resolve, cancel or re-grade an open alert",
         "description": "**Requirements:** RT-005\n\n**Roles:** admin",
         "operationId": "update_emergency_alert",
         "security": [
@@ -16734,6 +16804,14 @@
         ],
         "title": "AccessOutcome"
       },
+      "AlertSource": {
+        "type": "string",
+        "enum": [
+          "phone",
+          "doctor"
+        ],
+        "title": "AlertSource"
+      },
       "AlertStatus": {
         "type": "string",
         "enum": [
@@ -17561,6 +17639,16 @@
           "options"
         ],
         "title": "BookingOptionList"
+      },
+      "CallerRelationship": {
+        "type": "string",
+        "enum": [
+          "self",
+          "guardian",
+          "family",
+          "other"
+        ],
+        "title": "CallerRelationship"
       },
       "CarEquipmentCreate": {
         "properties": {
@@ -20012,6 +20100,24 @@
           "slot_type": {
             "$ref": "#/components/schemas/SlotType",
             "default": "regular"
+          },
+          "setting": {
+            "$ref": "#/components/schemas/SlotSetting",
+            "description": "hospital: hospital appointments and remote diagnosis. home_visit: the doctor rides in patrol_car_id.",
+            "default": "hospital"
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id",
+            "description": "Required for home_visit hours, not allowed otherwise."
           }
         },
         "additionalProperties": false,
@@ -20049,6 +20155,28 @@
           },
           "slot_type": {
             "$ref": "#/components/schemas/SlotType"
+          },
+          "setting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlotSetting"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None: hours entered before settings existed (either setting)."
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id"
           },
           "updated_at": {
             "type": "string",
@@ -20437,6 +20565,42 @@
                 "type": "null"
               }
             ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default: `doctor` for a doctor's alert, `phone` when the administrator enters it."
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name",
+            "description": "Required for phone reports."
+          },
+          "caller_relationship": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallerRelationship"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for phone reports."
           }
         },
         "additionalProperties": false,
@@ -20447,7 +20611,7 @@
           "description"
         ],
         "title": "EmergencyAlertCreate",
-        "description": "Give `location_id` or a new `location` (the patient's current position)."
+        "description": "Give `location_id` or a new `location` (the patient's current position).\n\nPatients report emergencies by phone; the administrator enters them with `source: phone` and\nthe caller. A doctor's alert has `source: doctor` and no caller."
       },
       "EmergencyAlertRead": {
         "properties": {
@@ -20481,6 +20645,30 @@
           "status": {
             "$ref": "#/components/schemas/AlertStatus"
           },
+          "source": {
+            "$ref": "#/components/schemas/AlertSource"
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name"
+          },
+          "caller_relationship": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallerRelationship"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "appointment_id": {
             "anyOf": [
               {
@@ -20508,6 +20696,7 @@
           "raised_by",
           "reported_at",
           "status",
+          "source",
           "updated_at"
         ],
         "title": "EmergencyAlertRead"
@@ -20543,6 +20732,28 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EmergencyAlertUpdate"
+      },
+      "EmergencyContactRead": {
+        "properties": {
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "03-5326151"
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "phone",
+          "instructions"
+        ],
+        "title": "EmergencyContactRead",
+        "description": "What the patient view shows instead of an alert form (RT-005)."
       },
       "EquipmentCreate": {
         "properties": {
@@ -25684,6 +25895,29 @@
           "slot_type": {
             "$ref": "#/components/schemas/SlotType"
           },
+          "setting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlotSetting"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "hospital or home_visit; None: v2 data, either setting."
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id",
+            "description": "The car the doctor rides in (home_visit slots)."
+          },
           "is_free": {
             "type": "boolean",
             "title": "Is Free"
@@ -25699,6 +25933,15 @@
           "is_free"
         ],
         "title": "SlotRead"
+      },
+      "SlotSetting": {
+        "type": "string",
+        "enum": [
+          "hospital",
+          "home_visit"
+        ],
+        "title": "SlotSetting",
+        "description": "Where the doctor works during these hours. NULL in the database: v2 data, either setting."
       },
       "SlotType": {
         "type": "string",

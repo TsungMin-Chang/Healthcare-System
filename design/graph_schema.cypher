@@ -33,7 +33,7 @@ CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() R
 // (:PatrolCar {patrol_car_id, plate_number, status})   <- patrol_car
 // (:CrewMember {crew_member_id, role, status})   <- crew_member
 // (:Equipment {equipment_id, name, equipment_type})   <- equipment
-// (:TimeSlot {slot_id, starts_at, ends_at, slot_type})   <- doctor_slot
+// (:TimeSlot {slot_id, starts_at, ends_at, slot_type, setting})   <- doctor_slot
 // (:Unavailability {unavailability_id, starts_at, ends_at})   <- resource_unavailability
 // (:Appointment {appointment_id, scheduled_start, scheduled_end, modality, status, triage_level})   <- appointment
 // (:EmergencyAlert {alert_id, urgency_level, status, reported_at})   <- emergency_alert
@@ -46,6 +46,7 @@ CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() R
 // (:Doctor)-[:HAS_SPECIALTY]->(:Specialty)   <- doctor.specialty_code
 // (:Doctor)-[:PRACTICES_IN]->(:Area)   <- doctor.practice_area_id
 // (:Doctor)-[:HAS_SLOT]->(:TimeSlot)   <- doctor_slot.doctor_id
+// (:TimeSlot)-[:IN_CAR]->(:PatrolCar)   <- doctor_slot.patrol_car_id
 // (:Doctor)-[:TREATED {first_at, last_at, count, diagnosis_ids}]->(:Patient)   <- diagnosis (aggregated: ids and dates only)
 // (:Doctor)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.doctor_id
 // (:PatrolCar)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.patrol_car_id

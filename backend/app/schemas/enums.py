@@ -76,6 +76,25 @@ class SlotType(StrEnum):  # doctor_availability / doctor_slot .slot_type
     emergency = "emergency"
 
 
+class SlotSetting(StrEnum):  # doctor_availability / doctor_slot .setting (ADM-002)
+    """Where the doctor works during these hours. NULL in the database: v2 data, either setting."""
+
+    hospital = "hospital"      # hospital appointments and remote diagnosis
+    home_visit = "home_visit"  # the doctor rides in a patrol car
+
+
+class AlertSource(StrEnum):  # emergency_alert.source (RT-005)
+    phone = "phone"    # the patient or a guardian phoned; the administrator entered it
+    doctor = "doctor"  # raised by a doctor (or by the administrator for a doctor)
+
+
+class CallerRelationship(StrEnum):  # emergency_alert.caller_relationship
+    self_ = "self"
+    guardian = "guardian"
+    family = "family"
+    other = "other"
+
+
 class EquipmentStatus(StrEnum):  # car_equipment.status
     ok = "ok"
     expired = "expired"

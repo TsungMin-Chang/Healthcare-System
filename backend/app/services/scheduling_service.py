@@ -1,4 +1,13 @@
-"""Read-only graph candidate and alternative queries (GFR-007 through GFR-010)."""
+"""Read-only graph candidate and alternative queries (GFR-007 through GFR-010).
+
+FR v3 rules applied here:
+* A home visit needs a `home_visit` slot of a doctor practising in the patient's area; remote
+  diagnosis needs a `hospital` slot of any doctor with the specialty (no area check).
+* The patrol car of a home visit is the car the doctor rides in during the slot (ADM-002), checked
+  for eligibility (GFR-008). Slots without a car (v2 data) fall back to every eligible car.
+* Patients never choose the car: their options list one row per doctor and slot, without a car,
+  and the car is assigned when they book.
+"""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,7 +26,7 @@ from app.repositories.postgres.graph_scope_repository import GraphScopeRepositor
 from app.repositories.postgres.outbox_repository import OutboxRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.schemas.briefs import PatrolCarBrief
-from app.schemas.enums import AppointmentStatus, Modality
+from app.schemas.enums import AppointmentStatus, Modality, Role
 from app.schemas.scheduling import (
     OPTION_SEARCH_DAYS,
     AlternativesQuery,
@@ -31,7 +40,7 @@ from app.schemas.scheduling import (
     PatrolCarCandidate,
     PatrolCarCandidateList,
 )
-from app.services.booking_service import BookingService
+from app.services.booking_service import BookingService, is_home_visit
 
 ACTIVE_APPOINTMENTS = {AppointmentStatus.requested, AppointmentStatus.confirmed}
 FLEET_GRAPH_ENTITIES = (
@@ -47,6 +56,7 @@ class DoctorSearch:
     window_end: datetime
     specialty_code: str | None
     preferred_doctor_id: int | None
+    modality: Modality
 
 
 class SchedulingService:
@@ -66,6 +76,7 @@ class SchedulingService:
         scope = GraphScopeRepository(self._session)
         graph = SchedulingGraphRepository(self._graph, self._settings.neo4j_database)
         days = timedelta(days=search_days)
+        home_visit = is_home_visit(request.modality)
         scope_args = (
             request.patient_id, request.location_id, request.specialty_code,
             request.window_start.astimezone(UTC) - days, request.window_end.astimezone(UTC) + days,
@@ -74,10 +85,12 @@ class SchedulingService:
         def affected_keys(unresolved: set[str]) -> set[str]:
             if not unresolved:
                 return set()
-            current = scope.doctor_keys(*scope_args, slot_id=slot_id, appointment_id=excluded_appointment_id)
+            current = scope.doctor_keys(
+                *scope_args, slot_id=slot_id, appointment_id=excluded_appointment_id, home_visit=home_visit,
+            )
             projected = graph.projected_doctor_keys(
                 request.patient_id, request.location_id, request.specialty_code,
-                request.window_start, request.window_end, search_days, slot_id,
+                request.window_start, request.window_end, search_days, slot_id, home_visit=home_visit,
             )
             return unresolved & (current | projected)
 
@@ -93,6 +106,7 @@ class SchedulingService:
             location_id=request.location_id,
             excluded_appointment_id=excluded_appointment_id,
             slot_id=slot_id,
+            home_visit=home_visit,
         )
         free_slots = DoctorRepository(self._session).free_regular_slots_for_request(
             [row["slot"]["slot_id"] for row in rows], request.patient_id,
@@ -161,7 +175,7 @@ class SchedulingService:
 
     def list_patrol_car_candidates(self, request_id: int, slot_id: int, principal: Principal) -> PatrolCarCandidateList:
         request = self._visible_request(request_id, principal)
-        if request.modality != Modality.offline:
+        if not is_home_visit(request.modality):
             raise ApiError(422, "offline_request_required", "Patrol car candidates apply to home visits.")
 
         slot = DoctorRepository(self._session).get_visit_slot(slot_id)
@@ -241,6 +255,7 @@ class SchedulingService:
         rows = PatrolCarRepository(self._session).available_for_visit(
             schedule_ids, location_id, local_start, local_end, slot.required_equipment_type,
             excluded_appointment_id=excluded_appointment_id,
+            patrol_car_id=slot.patrol_car_id,   # the car the doctor rides in, if the slot names one
         )
         cars: dict[int, Row] = {}
         for row in rows:
@@ -271,6 +286,21 @@ class SchedulingService:
                 }))
         changes.update(self._fleet_changes(location_id, slots))
         return combinations, changes
+
+    @staticmethod
+    def _without_cars(options: list[BookingOption]) -> list[BookingOption]:
+        """Patients see each doctor and slot once, with no car: the car is assigned at booking."""
+        seen: set[tuple[int, int]] = set()
+        visible: list[BookingOption] = []
+        for option in options:
+            key = (option.doctor.doctor_id, option.slot.slot_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            visible.append(option.model_copy(update={
+                "option_id": f"d{key[0]}-s{key[1]}", "rank": len(visible) + 1, "patrol_car": None,
+            }))
+        return visible
 
     @staticmethod
     def _rank_options(
@@ -315,13 +345,16 @@ class SchedulingService:
         request = self._visible_request(request_id, principal)
         candidates, changes = self._doctor_candidates(request)
         options = self._rank_options(request, candidates)
-        if request.modality == Modality.offline:
+        home_visit = is_home_visit(request.modality)
+        if home_visit:
             options, fleet_changes = self._offline_options(request.location_id, options)
             changes.update(fleet_changes)
+            if principal.role == Role.patient:
+                options = self._without_cars(options)
         freshness = self._graph_freshness(request, candidates, changes, options=options)
         no_match_reason = None
         if not options or options[0].kind != "as_requested":
-            if request.modality == Modality.offline:
+            if home_visit:
                 no_match_reason = (
                     "No home visit option is visible while graph synchronization is incomplete." if changes
                     else "No eligible doctor and patrol car combination covers the requested visit."
@@ -348,6 +381,7 @@ class SchedulingService:
             window_end=appointment.scheduled_end,
             specialty_code=request.specialty_code if request is not None else appointment.doctor.specialty_code,
             preferred_doctor_id=appointment.doctor.doctor_id,
+            modality=appointment.modality,
         )
 
     def list_appointment_alternatives(
@@ -366,11 +400,13 @@ class SchedulingService:
         candidates = [candidate for candidate in candidates if candidate.slot.slot_id != appointment.slot_id]
         options = self._rank_options(search, candidates, alternatives_only=True)
         no_match_reason = self._no_match_reason(changes)
-        if appointment.modality == Modality.offline:
+        if is_home_visit(appointment.modality):
             options, fleet_changes = self._offline_options(
                 search.location_id, options, excluded_appointment_id=appointment_id,
             )
             changes.update(fleet_changes)
+            if principal.role == Role.patient:
+                options = self._without_cars(options)
             no_match_reason = (
                 "No home visit option is visible while graph synchronization is incomplete." if changes
                 else "No eligible doctor and patrol car combination covers the alternate visit."

@@ -155,7 +155,7 @@ SOURCE_QUERIES = {
     "doctor_slot": (
         int,
         text("""
-            SELECT slot_id, doctor_id, starts_at, ends_at, slot_type
+            SELECT slot_id, doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id
             FROM doctor_slot
             WHERE slot_id = :source_id
         """),
@@ -275,7 +275,7 @@ NODE_LINKS = {
         ("specialty_code", "HAS_SPECIALTY", "specialty"),
         ("practice_area_id", "PRACTICES_IN", "area"),
     ),
-    "TimeSlot": (("doctor_id", "HAS_SLOT", "doctor"),),
+    "TimeSlot": (("doctor_id", "HAS_SLOT", "doctor"), ("patrol_car_id", "IN_CAR", "patrol_car")),
     "PatrolCar": (("depot_location_id", "BASED_AT", "location"),),
     "Route": (("patrol_car_id", "DRIVEN_BY", "patrol_car"),),
     "EmergencyAlert": (("patient_id", "FOR", "patient"), ("location_id", "AT", "location")),
@@ -287,6 +287,11 @@ NODE_LINKS = {
         ("location_id", "AT", "location"),
     ),
 }
+
+
+def link_is_incoming(relationship_type: str) -> bool:
+    """NODE_LINKS point from the node to its target, except Doctor-HAS_SLOT->TimeSlot."""
+    return relationship_type == "HAS_SLOT"
 
 
 def projection_key_type(entity: str) -> str:
@@ -303,7 +308,7 @@ for owner, _links in NODE_LINKS.items():
     for _, _relationship, _target in _links:
         target = PROJECTION[_target][1]
         DERIVED_EDGE_SHAPES.setdefault(_relationship, []).append(
-            [target, owner] if owner == "TimeSlot" else [owner, target]
+            [target, owner] if link_is_incoming(_relationship) else [owner, target]
         )
 
 
@@ -334,7 +339,7 @@ class OutboxSyncWorker:
         for column, relationship_type, target_entity in NODE_LINKS.get(label, ()):
             _, target_label, target_key = PROJECTION[target_entity]
             target_id = properties[column] if column == "specialty_code" else properties.pop(column)
-            links.append(NodeLink(relationship_type, target_label, target_key, target_id, incoming=label == "TimeSlot"))
+            links.append(NodeLink(relationship_type, target_label, target_key, target_id, incoming=link_is_incoming(relationship_type)))
         return links
 
     def _upsert_node(self, label: str, key: str, properties: dict[str, Any]) -> str | None:

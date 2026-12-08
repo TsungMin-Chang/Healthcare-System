@@ -135,8 +135,11 @@ CREATE TABLE doctor_availability (
   start_time TIME NOT NULL,
   end_time TIME NOT NULL,
   slot_type TEXT NOT NULL CHECK (slot_type IN ('regular','emergency')),
+  setting TEXT CHECK (setting IN ('hospital','home_visit')),
+  patrol_car_id INT REFERENCES patrol_car,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK (end_time > start_time)
+  CHECK (end_time > start_time),
+  CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)
 );
 
 CREATE TABLE doctor_slot (  -- -> Neo4j node :TimeSlot
@@ -145,9 +148,13 @@ CREATE TABLE doctor_slot (  -- -> Neo4j node :TimeSlot
   starts_at TIMESTAMPTZ NOT NULL,
   ends_at TIMESTAMPTZ NOT NULL,
   slot_type TEXT NOT NULL CHECK (slot_type IN ('regular','emergency')),
+  setting TEXT CHECK (setting IN ('hospital','home_visit')),
+  patrol_car_id INT REFERENCES patrol_car,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (doctor_id, starts_at),
-  CHECK (ends_at > starts_at)
+  CHECK (ends_at > starts_at),
+  CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END),
+  EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (patrol_car_id IS NOT NULL)
 );
 
 CREATE TABLE resource_unavailability (  -- -> Neo4j node :Unavailability
@@ -243,8 +250,12 @@ CREATE TABLE emergency_alert (  -- -> Neo4j node :EmergencyAlert
   raised_by INT NOT NULL REFERENCES app_user,
   reported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dispatched','resolved','cancelled')),
+  source TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone','doctor')),
+  caller_name TEXT,
+  caller_relationship TEXT CHECK (caller_relationship IN ('self','guardian','family','other')),
   appointment_id INT REFERENCES appointment,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))
 );
 
 CREATE TABLE dispatch (  -- -> Neo4j rel :DISPATCHED

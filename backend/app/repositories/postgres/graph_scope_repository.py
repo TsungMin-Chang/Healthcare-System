@@ -15,13 +15,15 @@ DOCTOR_SCOPE = text("""
         JOIN location AS l ON l.location_id = :location_id AND ST_Covers(a.geom, l.geom)
     ), doctors AS (
         SELECT d.doctor_id, d.specialty_code, d.clinic_id
-        FROM doctor AS d JOIN areas ON areas.area_id = d.practice_area_id
+        FROM doctor AS d
         WHERE (CAST(:specialty AS text) IS NULL OR d.specialty_code = :specialty)
+          AND (NOT CAST(:home_visit AS boolean) OR d.practice_area_id IN (SELECT area_id FROM areas))
     ), slots AS (
         SELECT s.slot_id, s.doctor_id, s.starts_at, s.ends_at
         FROM doctor_slot AS s JOIN doctors USING (doctor_id)
         WHERE s.slot_type = 'regular' AND s.starts_at >= :starts_at AND s.ends_at <= :ends_at
-          AND (CAST(:slot_id AS int) IS NULL OR s.slot_id = :slot_id)
+          AND (CAST(:slot_id AS bigint) IS NULL OR s.slot_id = :slot_id)
+          AND (s.setting IS NULL OR s.setting = :setting)
     )
     SELECT 'patient:' || CAST(:patient_id AS int) AS key
     UNION ALL SELECT 'location:' || CAST(:location_id AS int)
@@ -166,10 +168,11 @@ NEIGHBORHOOD_SCOPE = text(f"""
 class GraphScopeRepository(PostgresRepository):
     def doctor_keys(
         self, patient_id: int, location_id: int, specialty: str | None, starts_at: datetime, ends_at: datetime,
-        *, slot_id: int | None, appointment_id: int | None,
+        *, slot_id: int | None, appointment_id: int | None, home_visit: bool = True,
     ) -> set[str]:
         keys = self.session.execute(DOCTOR_SCOPE, {
             "patient_id": patient_id, "location_id": location_id, "specialty": specialty,
+            "home_visit": home_visit, "setting": "home_visit" if home_visit else "hospital",
             "starts_at": starts_at, "ends_at": ends_at, "slot_id": slot_id, "appointment_id": appointment_id,
         }).scalars()
         return {key for key in keys if key is not None}

@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     backup_dir: Path = Path("/data/backups")
     evidence_max_bytes: int = 500 * 1024 * 1024
 
+    # --- emergencies (RT-005): patients phone this number; the administrator enters the alert
+    emergency_phone: str = "03-5326151"
+
     # --- connectivity
     db_connect_timeout_seconds: int = Field(default=3, ge=1)
 

@@ -96,12 +96,23 @@ ent('live_edge_speed','spatial',[('way_gid','BIGINT','PK'),('speed_kmh','NUMERIC
 # ---------------------------------------------------------------- scheduling & real-time
 ent('doctor_availability','sched',[('availability_id','SERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
   ('day_of_week','SMALLINT NOT NULL CHECK (day_of_week BETWEEN 0 AND 6)',''),('start_time','TIME NOT NULL',''),('end_time','TIME NOT NULL',''),
-  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
-  extra=['CHECK (end_time > start_time)'])
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",''),
+  ('setting',"TEXT CHECK (setting IN ('hospital','home_visit'))",''),
+  ('patrol_car_id','INT REFERENCES patrol_car','FK')],
+  # ADM-002: hospital hours (hospital appointments, remote diagnosis) or home-visit hours in a named
+  # patrol car. NULL setting = v2 data that predates the rule: usable for either setting.
+  extra=['CHECK (end_time > start_time)',
+         "CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)"])
 ent('doctor_slot','sched',[('slot_id','BIGSERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
   ('starts_at','TIMESTAMPTZ NOT NULL',''),('ends_at','TIMESTAMPTZ NOT NULL',''),
-  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
-  extra=['UNIQUE (doctor_id, starts_at)','CHECK (ends_at > starts_at)'], graph=N('TimeSlot'))
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",''),
+  ('setting',"TEXT CHECK (setting IN ('hospital','home_visit'))",''),
+  ('patrol_car_id','INT REFERENCES patrol_car','FK')],
+  # setting and car are copied from doctor_availability. GFR-009: a car carries one doctor at a time.
+  extra=['UNIQUE (doctor_id, starts_at)','CHECK (ends_at > starts_at)',
+         "CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)",
+         'EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (patrol_car_id IS NOT NULL)'],
+  graph=N('TimeSlot'))
 ent('resource_unavailability','sched',[('unavailability_id','SERIAL','PK'),
   ('doctor_id','INT REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
   ('crew_member_id','INT REFERENCES crew_member','FK'),
@@ -147,7 +158,14 @@ ent('emergency_alert','sched',[('alert_id','SERIAL','PK'),('patient_id','INT NOT
   ('urgency_level','SMALLINT NOT NULL CHECK (urgency_level BETWEEN 1 AND 3)',''),('description','TEXT NOT NULL',''),
   ('raised_by','INT NOT NULL REFERENCES app_user','FK'),('reported_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
   ('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dispatched','resolved','cancelled'))",''),
-  ('appointment_id','INT REFERENCES appointment','FK')], graph=N('EmergencyAlert'))
+  ('source',"TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone','doctor'))",''),
+  ('caller_name','TEXT',''),
+  ('caller_relationship',"TEXT CHECK (caller_relationship IN ('self','guardian','family','other'))",''),
+  ('appointment_id','INT REFERENCES appointment','FK')],
+  # RT-005: patients report by phone and the administrator enters the alert with the caller.
+  # The API always sets source; rows inserted without one (v2 seed data) count as raised by staff.
+  extra=["CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))"],
+  graph=N('EmergencyAlert'))
 ent('dispatch','sched',[('dispatch_id','SERIAL','PK'),('alert_id','INT NOT NULL REFERENCES emergency_alert','FK'),
   ('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),('proposal_rank','SMALLINT NOT NULL',''),
   ('est_minutes','NUMERIC(6,1) NOT NULL',''),
@@ -252,6 +270,7 @@ RELS = [
  ('doctor','app_user','login','0..1'),('crew_member','app_user','login','0..1'),('patient','app_user','login','0..1'),
  ('app_user','auth_log','','0..*'),
  ('doctor','doctor_availability','weekly pattern','0..*'),('doctor','doctor_slot','has','0..*'),
+ ('patrol_car','doctor_availability','doctor rides in','0..*'),('patrol_car','doctor_slot','doctor rides in','0..*'),
  ('doctor','resource_unavailability','','0..*'),('patrol_car','resource_unavailability','','0..*'),
  ('crew_member','resource_unavailability','','0..*'),
  ('patrol_car','patrol_schedule','covers','0..*'),('area','patrol_schedule','','0..*'),
@@ -292,7 +311,7 @@ GNODES = {
  'PatrolCar':     ('patrol_car', 'patrol_car_id', ['plate_number','status']),
  'CrewMember':    ('crew_member', 'crew_member_id', ['role','status']),
  'Equipment':     ('equipment', 'equipment_id', ['name','equipment_type']),
- 'TimeSlot':      ('doctor_slot', 'slot_id', ['starts_at','ends_at','slot_type']),
+ 'TimeSlot':      ('doctor_slot', 'slot_id', ['starts_at','ends_at','slot_type','setting']),
  'Unavailability':('resource_unavailability', 'unavailability_id', ['starts_at','ends_at']),
  'Appointment':   ('appointment', 'appointment_id', ['scheduled_start','scheduled_end','modality','status','triage_level']),
  'EmergencyAlert':('emergency_alert', 'alert_id', ['urgency_level','status','reported_at']),
@@ -308,6 +327,7 @@ GRELS = [
  ('Doctor','HAS_SPECIALTY','Specialty','doctor.specialty_code',[]),
  ('Doctor','PRACTICES_IN','Area','doctor.practice_area_id',[]),
  ('Doctor','HAS_SLOT','TimeSlot','doctor_slot.doctor_id',[]),
+ ('TimeSlot','IN_CAR','PatrolCar','doctor_slot.patrol_car_id',[]),
  ('Doctor','TREATED','Patient','diagnosis (aggregated: ids and dates only)',['first_at','last_at','count','diagnosis_ids']),
  ('Doctor','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.doctor_id',[]),
  ('PatrolCar','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.patrol_car_id',[]),
