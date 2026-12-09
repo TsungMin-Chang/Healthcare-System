@@ -364,6 +364,17 @@ class BookingService:
             self._session.commit()
         return self._to_read(self._appointments.get(result_id))
 
+    def reschedule_in_transaction(self, appointment_id: int, slot_id: int, doctor_id: int, principal: Principal) -> int:
+        """Move an active appointment to another slot without committing; returns the replacement id.
+
+        Used when the system moves bookings for an emergency (GFR-013). Same checks as a reschedule.
+        """
+        row = self._appointments.get(appointment_id, for_update=True)
+        if row is None:
+            raise NotFound("Appointment", appointment_id)
+        return self._replace_appointment(row, AppointmentUpdate(slot_id=slot_id, doctor_id=doctor_id), principal,
+                                         row.triage_level)
+
     def _replace_appointment(self, row, body: AppointmentUpdate, principal: Principal, triage: int | None) -> int:
         if is_v3(self._session):
             raise ApiError(422, "unsupported_modality", "This replacement workflow applies to v2 appointments.")

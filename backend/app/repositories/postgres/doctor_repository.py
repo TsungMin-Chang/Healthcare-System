@@ -205,3 +205,59 @@ class DoctorRepository(PostgresRepository):
 
     def free_slots(self, doctor_id: int, starts_from: datetime, starts_before: datetime) -> list[Row]:
         return self.slots(doctor_id, starts_from, starts_before, free_only=True)
+
+    # ------------------------------------------------------------ doctors and patrol cars (RT-010, GFR-013)
+    def required_equipment(self, doctor_id: int) -> str | None:
+        """Equipment type a visit of this doctor's specialty needs in the car (GFR-008)."""
+        return self.session.execute(text("""
+            SELECT sp.required_equipment_type FROM doctor AS d
+            JOIN specialty AS sp ON sp.specialty_code = d.specialty_code WHERE d.doctor_id = :d
+        """), {"d": doctor_id}).scalar_one_or_none()
+
+    def other_doctor_in_car(self, patrol_car_id: int, doctor_id: int, start: datetime, end: datetime) -> bool:
+        """Does another doctor ride in the car during [start, end)? (one doctor per car, ADM-002)"""
+        return self.session.execute(text("""
+            SELECT EXISTS (SELECT 1 FROM doctor_slot
+                            WHERE patrol_car_id = :car AND doctor_id <> :d
+                              AND starts_at < :e AND ends_at > :s)
+        """), {"car": patrol_car_id, "d": doctor_id, "s": start, "e": end}).scalar_one()
+
+    def move_slot_to_car(self, slot_id: int, patrol_car_id: int) -> None:
+        """The doctor moves with the visit to the receiving car (RT-010). Only home-visit slots name a car."""
+        self.session.execute(text("""
+            UPDATE doctor_slot SET patrol_car_id = :car, updated_at = now()
+             WHERE slot_id = :id AND setting = 'home_visit'
+        """), {"id": slot_id, "car": patrol_car_id})
+
+    def doctor_in_car(self, patrol_car_id: int, start: datetime, end: datetime) -> int | None:
+        """The doctor riding in the car during [start, end), from the home-visit slots (GFR-013)."""
+        return self.session.execute(text("""
+            SELECT doctor_id FROM doctor_slot
+             WHERE patrol_car_id = :car AND starts_at < :e AND ends_at > :s
+             ORDER BY starts_at LIMIT 1
+        """), {"car": patrol_car_id, "s": start, "e": end}).scalar_one_or_none()
+
+    def on_duty(self, day_of_week: int, local_time, start: datetime, end: datetime,
+                specialty_code: str | None, include_doctor_id: int | None = None) -> list[Row]:
+        """GFR-013 candidates: doctors whose weekly hours cover the local time (or `include_doctor_id`,
+        the doctor riding in the car), not unavailable in [start, end), with the active bookings they
+        have in [start, end) (these would be moved)."""
+        return list(self.session.execute(text("""
+            SELECT d.doctor_id, d.full_name, d.specialty_code,
+                   coalesce((SELECT array_agg(a.appointment_id ORDER BY a.scheduled_start) FROM appointment AS a
+                              WHERE a.doctor_id = d.doctor_id AND a.status IN ('requested', 'confirmed')
+                                AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(:s, :e)),
+                            '{}') AS bookings
+              FROM doctor AS d
+             WHERE (d.doctor_id = CAST(:include AS int)
+                    OR EXISTS (SELECT 1 FROM doctor_availability AS av
+                                WHERE av.doctor_id = d.doctor_id AND av.day_of_week = :dow
+                                  AND av.start_time <= :t AND av.end_time > :t))
+               AND NOT EXISTS (SELECT 1 FROM resource_unavailability AS u
+                                WHERE u.doctor_id = d.doctor_id
+                                  AND tstzrange(u.starts_at, u.ends_at) && tstzrange(:s, :e))
+               AND (CAST(:spec AS text) IS NULL OR d.specialty_code = :spec
+                    OR d.doctor_id = CAST(:include AS int))
+             ORDER BY d.doctor_id
+        """), {"dow": day_of_week, "t": local_time, "s": start, "e": end, "spec": specialty_code,
+               "include": include_doctor_id}).all())

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, allow
 from app.api.session import AppSettings, DbSession
-from app.core.errors import NotImplementedYet, problem_responses
+from app.core.errors import problem_responses
 from app.schemas.admin import (
     AuthLogFilter,
     AuthLogRead,
@@ -52,6 +52,7 @@ from app.schemas.admin import (
 )
 from app.schemas.common import Page, PageQuery, PathId
 from app.services.admin_service import AdminService
+from app.services.auth_service import AuthService
 
 router = APIRouter(tags=["Admin"], responses=PROTECTED_RESPONSES)
 CREATED = status.HTTP_201_CREATED
@@ -279,30 +280,30 @@ def update_equipment(equipment_id: PathId, body: EquipmentUpdate, db: DbSession,
 
 # ---------------------------------------------------------------- user accounts and login log
 @router.get("/users", dependencies=[allow(A)])
-def list_users(filters: Annotated[UserFilter, Query()]) -> Page[UserRead]:
+def list_users(filters: Annotated[UserFilter, Query()], db: DbSession, settings: AppSettings) -> Page[UserRead]:
     """List user accounts by role and status. (SY-002)"""
-    raise NotImplementedYet()
+    return AuthService(db, settings).list_users(filters)
 
 
 @router.post("/users", status_code=CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def create_user(body: UserCreate) -> UserRead:
+def create_user(body: UserCreate, db: DbSession, settings: AppSettings) -> UserRead:
     """Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed. (SY-002)"""
-    raise NotImplementedYet()
+    return AuthService(db, settings).create_user(body)
 
 
 @router.get("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def get_user(user_id: PathId) -> UserRead:
+def get_user(user_id: PathId, db: DbSession, settings: AppSettings) -> UserRead:
     """Get one account. (SY-002)"""
-    raise NotImplementedYet()
+    return AuthService(db, settings).get_user(user_id)
 
 
 @router.patch("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def update_user(user_id: PathId, body: UserUpdate) -> UserRead:
+def update_user(user_id: PathId, body: UserUpdate, db: DbSession, settings: AppSettings) -> UserRead:
     """Reset a password or (de)activate an account. (SY-002)"""
-    raise NotImplementedYet()
+    return AuthService(db, settings).update_user(user_id, body)
 
 
 @router.get("/auth-logs", dependencies=[allow(A)])
-def list_auth_logs(filters: Annotated[AuthLogFilter, Query()]) -> Page[AuthLogRead]:
-    """Login, logout and failed-login events. (SY-002)"""
-    raise NotImplementedYet()
+def list_auth_logs(filters: Annotated[AuthLogFilter, Query()], db: DbSession, settings: AppSettings) -> Page[AuthLogRead]:
+    """Login, logout and failed-login events, newest first. (SY-002)"""
+    return AuthService(db, settings).list_auth_logs(filters)

@@ -7,6 +7,7 @@
 --   rows keep setting NULL, which the backend treats as "either setting" (v2 data).
 -- * GFR-009: a patrol car carries at most one doctor at a time.
 -- * RT-005: patients report emergencies by phone; the administrator records the caller.
+-- * GFR-013: the doctor who attends an emergency (assigned_doctor_id, doctor_assigned_at).
 BEGIN;
 
 ALTER TABLE doctor_availability
@@ -30,7 +31,9 @@ ALTER TABLE emergency_alert
     ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone', 'doctor')),
     ADD COLUMN IF NOT EXISTS caller_name TEXT,
     ADD COLUMN IF NOT EXISTS caller_relationship TEXT
-        CHECK (caller_relationship IN ('self', 'guardian', 'family', 'other'));
+        CHECK (caller_relationship IN ('self', 'guardian', 'family', 'other')),
+    ADD COLUMN IF NOT EXISTS assigned_doctor_id INT REFERENCES doctor,
+    ADD COLUMN IF NOT EXISTS doctor_assigned_at TIMESTAMPTZ;
 
 -- Alerts entered before this rule get source 'doctor' (raised by staff) from the column default.
 ALTER TABLE emergency_alert

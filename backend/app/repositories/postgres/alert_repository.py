@@ -1,6 +1,6 @@
 """PostgreSQL repository for `emergency_alert`, `dispatch`.
 
-Requirements: RT-005, RT-006
+Requirements: RT-005, RT-006, GFR-013
 """
 
 from collections.abc import Mapping
@@ -13,7 +13,8 @@ from app.repositories.postgres.sql import fetch_page, insert_row
 
 ALERT_SELECT = """
 SELECT e.alert_id, e.patient_id, e.urgency_level, e.description, e.raised_by, e.reported_at, e.status,
-       e.source, e.caller_name, e.caller_relationship, e.appointment_id, e.updated_at,
+       e.source, e.caller_name, e.caller_relationship, e.appointment_id, e.assigned_doctor_id,
+       e.doctor_assigned_at, e.updated_at,
        l.location_id, l.address, l.location_type, ST_AsGeoJSON(l.geom)::json AS geometry,
        l.updated_at AS location_updated_at
   FROM emergency_alert AS e
@@ -65,3 +66,12 @@ class AlertRepository(PostgresRepository):
             SELECT EXISTS (SELECT 1 FROM emergency_alert e WHERE e.alert_id = :id AND (e.raised_by = :user_id
                 OR EXISTS (SELECT 1 FROM appointment a WHERE a.patient_id = e.patient_id AND a.doctor_id = :doctor_id)))
         """), {"id": alert_id, "user_id": user_id, "doctor_id": doctor_id}).scalar_one()
+
+    def assign_doctor(self, alert_id: int, doctor_id: int, appointment_id: int) -> None:
+        """GFR-013: the attending doctor and the urgent appointment; the car is on its way."""
+        self.session.execute(text("""
+            UPDATE emergency_alert
+               SET assigned_doctor_id = :d, doctor_assigned_at = now(), appointment_id = :a,
+                   status = 'dispatched', updated_at = now()
+             WHERE alert_id = :id
+        """), {"d": doctor_id, "a": appointment_id, "id": alert_id})

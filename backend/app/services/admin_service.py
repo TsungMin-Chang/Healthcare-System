@@ -5,7 +5,7 @@ Mostly CRUD over the matching repositories. Database constraint errors become AP
 `database_errors` (unique -> 409, missing reference -> 404, overlapping shift -> 409 `shift_overlap`).
 Master data is deactivated (status), not deleted, because appointments, routes and logs point to it.
 
-User accounts and the login log (SY-002) are handled by the auth part of the team.
+User accounts and the login log (SY-002) are in `auth_service.py`.
 """
 
 from sqlalchemy.orm import Session
@@ -49,8 +49,6 @@ from app.schemas.admin import (
     PatrolCarUpdate,
     SpecialtyCreate,
     SpecialtyRead,
-    UserCreate,
-    UserRead,
 )
 from app.schemas.common import Page, PageQuery
 from app.schemas.enums import CrewStatus
@@ -294,8 +292,3 @@ class AdminService:
             raise NotFound("Equipment", equipment_id)
         return EquipmentRead.model_validate(row)
 
-
-    # ------------------------------------------------------------ user accounts (SY-002, auth part of the team)
-    def create_user(self, body: UserCreate) -> UserRead:
-        """Hash the password (Argon2); the role/link CHECK in `app_user` backs up the request validation."""
-        raise NotImplementedError

@@ -158,7 +158,9 @@ class EmergencyAlertRead(ApiModel):
     source: AlertSource
     caller_name: str | None = None
     caller_relationship: CallerRelationship | None = None
-    appointment_id: int | None = None
+    appointment_id: int | None = Field(default=None, description="GFR-013: the urgent home-visit appointment.")
+    assigned_doctor_id: int | None = Field(default=None, description="GFR-013: the doctor who attends.")
+    doctor_assigned_at: AwareDatetime | None = None
     updated_at: AwareDatetime
 
 
@@ -281,9 +283,12 @@ class ReassignmentCreate(ApiRequest):
 
 class ReassignmentRead(ApiModel):
     appointment: AppointmentBrief
-    from_route_id: int | None = None
-    to_route: RouteRead
+    from_patrol_car_id: int
+    from_route_id: int | None = Field(default=None, description="The old car's active route that day, if one was planned.")
+    to_route: RouteRead | None = Field(default=None, description="New SD-003 route version of the receiving car, when it could be planned.")
+    route_note: str | None = Field(default=None, description="Why no new route was planned (e.g. no road network loaded).")
     plan_change_id: int
+    notifications_sent: int
 
 
 # ---------------------------------------------------------------- notifications (RT-011, RT-012)

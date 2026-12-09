@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     # --- emergencies (RT-005): patients phone this number; the administrator enters the alert
     emergency_phone: str = "03-5326151"
 
+    # --- real-time notifications (RT-011): tell the patient when the ETA moves by at least this much
+    eta_change_notify_minutes: int = Field(default=15, ge=1)
+
     # --- connectivity
     db_connect_timeout_seconds: int = Field(default=3, ge=1)
 

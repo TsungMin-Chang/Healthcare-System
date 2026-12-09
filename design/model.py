@@ -161,7 +161,10 @@ ent('emergency_alert','sched',[('alert_id','SERIAL','PK'),('patient_id','INT NOT
   ('source',"TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone','doctor'))",''),
   ('caller_name','TEXT',''),
   ('caller_relationship',"TEXT CHECK (caller_relationship IN ('self','guardian','family','other'))",''),
-  ('appointment_id','INT REFERENCES appointment','FK')],
+  ('appointment_id','INT REFERENCES appointment','FK'),
+  ('assigned_doctor_id','INT REFERENCES doctor','FK'),('doctor_assigned_at','TIMESTAMPTZ','')],
+  # GFR-013: the doctor who attends the emergency (the car's own doctor, or one the administrator
+  # assigns); appointment_id is the urgent home-visit appointment created for it.
   # RT-005: patients report by phone and the administrator enters the alert with the caller.
   # The API always sets source; rows inserted without one (v2 seed data) count as raised by staff.
   extra=["CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))"],
@@ -281,7 +284,7 @@ RELS = [
  ('patient','appointment','books','0..*'),('doctor','appointment','attends','0..*'),
  ('patrol_car','appointment','visits','0..*'),('location','appointment','held at','0..*'),
  ('patient','emergency_alert','raises','0..*'),('location','emergency_alert','','0..*'),
- ('appointment','emergency_alert','resolved by','0..1'),
+ ('appointment','emergency_alert','resolved by','0..1'),('doctor','emergency_alert','attends','0..*'),
  ('emergency_alert','dispatch','proposals','0..*'),('patrol_car','dispatch','','0..*'),
  ('app_user','notification','receives','0..*'),('app_user','plan_change_log','approves','0..*'),
  ('patrol_car','route','drives','0..*'),('route','route_stop','ordered stops','1..*'),
@@ -343,6 +346,7 @@ GRELS = [
  ('Appointment','AT','Location','appointment.location_id',[]),
  ('EmergencyAlert','FOR','Patient','emergency_alert.patient_id',[]),
  ('EmergencyAlert','AT','Location','emergency_alert.location_id',[]),
+ ('EmergencyAlert','ASSIGNED_TO','Doctor','emergency_alert.assigned_doctor_id',[]),
  ('EmergencyAlert','DISPATCHED','PatrolCar','dispatch',['dispatch_id','status','est_minutes']),
  ('Route','DRIVEN_BY','PatrolCar','route.patrol_car_id',[]),
  ('Route','STOP','Appointment','route_stop',['route_stop_id','stop_seq','eta']),

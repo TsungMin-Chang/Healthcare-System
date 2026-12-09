@@ -2,11 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
+from neo4j import Driver
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
 from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.errors import NotImplementedYet, problem_responses
+from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
 from app.schemas.realtime import (
     CrewDispatchRead,
@@ -45,8 +47,11 @@ from app.schemas.realtime import (
     TrafficImpactCollection,
 )
 from app.services.emergency_service import EmergencyService
+from app.services.realtime_service import RealtimeService
 
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
+
+GraphDriver = Annotated[Driver, Depends(get_graph_driver)]
 
 
 # ---------------------------------------------------------------- traffic
@@ -198,19 +203,24 @@ def update_dispatch(dispatch_id: PathId, body: DispatchUpdate) -> DispatchUpdate
     dependencies=[allow(D, A)],
     responses=NOT_FOUND,
 )
-def mark_unavailable(body: ResourceUnavailabilityCreate) -> ResourceUnavailabilityCreated:
+def mark_unavailable(
+    body: ResourceUnavailabilityCreate, user: CurrentUser, db: DbSession, settings: AppSettings, graph: GraphDriver,
+) -> ResourceUnavailabilityCreated:
     """Mark a doctor (self) or a patrol car / crew member (admin) unavailable for a window. (RT-008, RT-009)
 
-    Returns the affected appointments. Doctor unavailability notifies patients with
-    alternatives (RT-012); car unavailability triggers reassignment proposals (RT-010).
+    Returns the affected appointments. Doctor unavailability notifies patients with the best
+    alternative (RT-012); car unavailability sets the car `unavailable`, and visits no other car
+    can take are offered alternatives (RT-010, RT-012). Logged in the plan change log (SY-001).
     """
-    raise NotImplementedYet()
+    return RealtimeService(db, settings, graph).mark_unavailable(body, user)
 
 
 @router.get("/resource-unavailabilities", dependencies=[allow(D, A)])
-def list_unavailabilities(filters: Annotated[ResourceUnavailabilityFilter, Query()]) -> Page[ResourceUnavailabilityRead]:
-    """List unavailability windows by resource and time. (RT-008, RT-009)"""
-    raise NotImplementedYet()
+def list_unavailabilities(
+    filters: Annotated[ResourceUnavailabilityFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> Page[ResourceUnavailabilityRead]:
+    """List unavailability windows by resource and time; a doctor sees their own. (RT-008, RT-009)"""
+    return RealtimeService(db, settings).list_unavailabilities(filters, user)
 
 
 @router.delete(
@@ -219,38 +229,49 @@ def list_unavailabilities(filters: Annotated[ResourceUnavailabilityFilter, Query
     dependencies=[allow(D, A)],
     responses=NOT_FOUND,
 )
-def delete_unavailability(unavailability_id: PathId) -> None:
-    """Cancel an unavailability window. (RT-008, RT-009)"""
-    raise NotImplementedYet()
+def delete_unavailability(unavailability_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> None:
+    """Cancel an unavailability window; a car with no other window covering now becomes `idle`. (RT-008, RT-009)"""
+    RealtimeService(db, settings).delete_unavailability(unavailability_id, user)
 
 
 @router.get("/reassignment-proposals", dependencies=[allow(A)])
-def list_reassignment_proposals(filters: Annotated[ReassignmentProposalFilter, Query()]) -> list[ReassignmentProposal]:
-    """Visits to move to another car (car unavailable, or delay over the threshold), with ranked candidates. (RT-010, RT-007)
+def list_reassignment_proposals(
+    filters: Annotated[ReassignmentProposalFilter, Query()], db: DbSession, settings: AppSettings,
+) -> list[ReassignmentProposal]:
+    """Visits of unavailable cars, with the other cars that could take them. (RT-010)
 
-    Candidates cover the same area (SD-002, GFR-008); ranked by added distance. Visits that
-    cannot be reassigned are flagged.
+    Candidates cover the visit's area at that time with crew and equipment, are free and carry no
+    other doctor then (GFR-008, GFR-009); ranked by added distance. Visits no car can take are flagged.
     """
-    raise NotImplementedYet()
+    return RealtimeService(db, settings).reassignment_proposals(filters)
 
 
 @router.post("/reassignments", status_code=status.HTTP_201_CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def reassign_visit(body: ReassignmentCreate) -> ReassignmentRead:
-    """Move a visit to the car the administrator selected; new route versions, crew notified. (RT-010, SY-001)"""
-    raise NotImplementedYet()
+def reassign_visit(body: ReassignmentCreate, user: CurrentUser, db: DbSession, settings: AppSettings) -> ReassignmentRead:
+    """Move a visit to the car the administrator selected; the doctor moves with it. (RT-010, SY-001)
+
+    Patient, doctor and receiving crew are notified; a new route version is planned for the
+    receiving car when the road network is loaded (SD-003).
+    """
+    return RealtimeService(db, settings).reassign(body, user)
 
 
 # ---------------------------------------------------------------- notifications
 @router.get("/notifications", dependencies=[allow()])
-def list_notifications(filters: Annotated[NotificationFilter, Query()]) -> Page[NotificationRead]:
+def list_notifications(
+    filters: Annotated[NotificationFilter, Query()], user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> Page[NotificationRead]:
     """The current user's notifications (ETA changes, doctor unavailable, dispatch, reassignment). (RT-011, RT-012)"""
-    raise NotImplementedYet()
+    return RealtimeService(db, settings).list_notifications(filters, user)
 
 
 @router.patch("/notifications/{notification_id}", dependencies=[allow()], responses=NOT_FOUND_OR_CONFLICT)
-def respond_to_notification(notification_id: PathId, body: NotificationUpdate) -> NotificationRead:
+def respond_to_notification(
+    notification_id: PathId, body: NotificationUpdate, user: CurrentUser, db: DbSession, settings: AppSettings,
+    graph: GraphDriver,
+) -> NotificationRead:
     """Mark read, or answer a proposed change: accept, choose another option, or cancel. (RT-011, RT-012)"""
-    raise NotImplementedYet()
+    return RealtimeService(db, settings, graph).respond(notification_id, body, user)
 
 
 # ---------------------------------------------------------------- fleet positions
@@ -273,12 +294,12 @@ def update_patrol_car_position(patrol_car_id: PathId, body: PatrolCarPositionUpd
 
 # ---------------------------------------------------------------- plan change log
 @router.get("/plan-changes", dependencies=[allow(A)])
-def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()]) -> Page[PlanChangeRead]:
-    """History of real-time plan changes: trigger, old/new plan, approver, time. (SY-001)"""
-    raise NotImplementedYet()
+def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()], db: DbSession, settings: AppSettings) -> Page[PlanChangeRead]:
+    """History of real-time plan changes: trigger, old/new plan, approver, time; newest first. (SY-001)"""
+    return RealtimeService(db, settings).list_plan_changes(filters)
 
 
 @router.get("/plan-changes/{change_id}", dependencies=[allow(A)], responses=problem_responses(404))
-def get_plan_change(change_id: PathId) -> PlanChangeRead:
+def get_plan_change(change_id: PathId, db: DbSession, settings: AppSettings) -> PlanChangeRead:
     """One plan change with its old and new plan snapshots. (SY-001)"""
-    raise NotImplementedYet()
+    return RealtimeService(db, settings).get_plan_change(change_id)

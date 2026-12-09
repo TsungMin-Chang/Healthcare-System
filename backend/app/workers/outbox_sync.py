@@ -186,7 +186,7 @@ SOURCE_QUERIES = {
     "emergency_alert": (
         int,
         text("""
-            SELECT alert_id, patient_id, location_id, urgency_level, status, reported_at
+            SELECT alert_id, patient_id, location_id, assigned_doctor_id, urgency_level, status, reported_at
             FROM emergency_alert WHERE alert_id = :source_id
         """),
     ),
@@ -278,7 +278,11 @@ NODE_LINKS = {
     "TimeSlot": (("doctor_id", "HAS_SLOT", "doctor"), ("patrol_car_id", "IN_CAR", "patrol_car")),
     "PatrolCar": (("depot_location_id", "BASED_AT", "location"),),
     "Route": (("patrol_car_id", "DRIVEN_BY", "patrol_car"),),
-    "EmergencyAlert": (("patient_id", "FOR", "patient"), ("location_id", "AT", "location")),
+    "EmergencyAlert": (
+        ("patient_id", "FOR", "patient"),
+        ("location_id", "AT", "location"),
+        ("assigned_doctor_id", "ASSIGNED_TO", "doctor"),   # GFR-013
+    ),
     "Appointment": (
         ("patient_id", "FOR", "patient"),
         ("doctor_id", "WITH", "doctor"),

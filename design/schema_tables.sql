@@ -254,6 +254,8 @@ CREATE TABLE emergency_alert (  -- -> Neo4j node :EmergencyAlert
   caller_name TEXT,
   caller_relationship TEXT CHECK (caller_relationship IN ('self','guardian','family','other')),
   appointment_id INT REFERENCES appointment,
+  assigned_doctor_id INT REFERENCES doctor,
+  doctor_assigned_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))
 );

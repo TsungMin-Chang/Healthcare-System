@@ -48,7 +48,8 @@ class EmergencyService:
                                   geometry=row.geometry, updated_at=row.location_updated_at),
             urgency_level=row.urgency_level, description=row.description, raised_by=row.raised_by,
             reported_at=row.reported_at, status=row.status, source=row.source, caller_name=row.caller_name,
-            caller_relationship=row.caller_relationship, appointment_id=row.appointment_id, updated_at=row.updated_at,
+            caller_relationship=row.caller_relationship, appointment_id=row.appointment_id,
+            assigned_doctor_id=row.assigned_doctor_id, doctor_assigned_at=row.doctor_assigned_at, updated_at=row.updated_at,
         )
 
     def contact(self) -> EmergencyContactRead:

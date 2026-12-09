@@ -1,5 +1,7 @@
 # Run from any directory using PowerShell while Docker Desktop is running.
 # A fresh, uniquely named Compose project is removed at the end of the run.
+# -Demo runs backend/scripts/demo_walkthrough.py (prints every database feature step by step) instead of the tests.
+param([switch]$Demo)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $project = 'adb-gfr-test-' + [guid]::NewGuid().ToString('N').Substring(0, 10)
@@ -40,7 +42,11 @@ try {
     Invoke-TestCompose up -d --build backend
     Invoke-TestCompose cp db/seed/seed_synthetic.sql postgres:/tmp/gfr_seed.sql
     Invoke-TestCompose exec -T postgres psql -q -U healthcare -d healthcare_gfr_test -v ON_ERROR_STOP=1 -f /tmp/gfr_seed.sql
-    Invoke-TestCompose exec -T -e RUN_GFR_INTEGRATION=1 backend python -m pytest -p no:cacheprovider
+    if ($Demo) {
+        Invoke-TestCompose exec -T backend python scripts/demo_walkthrough.py
+    } else {
+        Invoke-TestCompose exec -T -e RUN_GFR_INTEGRATION=1 backend python -m pytest -p no:cacheprovider
+    }
 }
 finally {
     try {

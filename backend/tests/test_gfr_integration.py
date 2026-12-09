@@ -550,3 +550,251 @@ def test_fr_v3_home_visit_hours_name_one_doctor_per_car(stack):
             transaction.rollback()
     finally:
         api.delete(f"/api/doctors/{first}/availabilities/{created['availability_id']}")
+
+
+# ---------------------------------------------------------------- SY, scheduling RT and GFR-013
+def user_of(engine, column, value):
+    with engine.connect() as conn:
+        return conn.execute(text(f"SELECT user_id FROM app_user WHERE {column} = :v AND is_active"),
+                            {"v": value}).scalar_one_or_none()
+
+
+def notifications_for(api, auth, appointment_id, kind):
+    response = api.get("/api/notifications", params={"limit": 200}, headers=auth)
+    assert response.status_code == 200, response.text
+    return [n for n in response.json()["items"] if n["appointment_id"] == appointment_id and n["kind"] == kind]
+
+
+def book_home_visit(api, home_request):
+    request_id, choice = home_request
+    response = api.post("/api/appointments", json={"care_request_id": request_id, **choice})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_sy_002_login_logout_me_accounts_and_auth_log(stack):
+    _, _, _, api, _ = stack
+    no_token = {"Authorization": ""}
+    response = api.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"}, headers=no_token)
+    assert response.status_code == 401 and response.json()["code"] == "invalid_credentials", response.text
+    response = api.post("/api/auth/login", json={"username": "admin", "password": "demo1234"}, headers=no_token)
+    assert response.status_code == 200, response.text
+    token = response.json()["access_token"]
+    assert response.json()["user"]["role"] == "admin"
+    me = api.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200 and me.json()["username"] == "admin", me.text
+
+    name = f"fr-v3-user-{datetime.now(UTC):%H%M%S%f}"
+    response = api.post("/api/users", json={"username": name, "password": "secret-123", "role": "custodian"})
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert "password" not in created and "password_hash" not in created
+    assert api.post("/api/users", json={"username": name, "password": "secret-123", "role": "custodian"}).status_code == 409
+    assert api.post("/api/users", json={"username": name + "x", "password": "secret-123", "role": "doctor"}).status_code == 422
+    login = {"username": name, "password": "secret-123"}
+    response = api.post("/api/auth/login", json=login, headers=no_token)
+    assert response.status_code == 200, response.text
+    own = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    assert api.post("/api/auth/logout", headers=own).status_code == 204
+    response = api.patch(f"/api/users/{created['user_id']}", json={"is_active": False})
+    assert response.status_code == 200 and response.json()["is_active"] is False, response.text
+    assert api.post("/api/auth/login", json=login, headers=no_token).status_code == 401
+
+    response = api.get("/api/auth-logs", params={"username": name, "limit": 10})
+    assert response.status_code == 200, response.text
+    assert [entry["event"] for entry in response.json()["items"]] == ["login_failed", "logout", "login"]
+    assert api.get("/api/users", params={"role": "custodian", "limit": 200}).json()["total"] >= 2
+
+
+def test_rt_008_012_doctor_unavailable_patient_accepts_alternative(stack, home_request):
+    settings, engine, _, api, worker = stack
+    booked = book_home_visit(api, home_request)
+    doctor_id, patient_id = booked["doctor"]["doctor_id"], booked["patient_id"]
+    doctor_user, patient_user = user_of(engine, "doctor_id", doctor_id), user_of(engine, "patient_id", patient_id)
+    assert doctor_user and patient_user, "the seed gives every doctor and this patient a login"
+    doctor = user_headers(settings, doctor_user, Role.doctor, doctor_id=doctor_id)
+    patient = user_headers(settings, patient_user, Role.patient, patient_id=patient_id)
+    start = datetime.fromisoformat(booked["scheduled_start"]) - timedelta(minutes=5)
+    window = {"resource_type": "doctor", "resource_id": doctor_id, "reason": "sick leave",
+              "starts_at": start.isoformat(), "ends_at": (start + timedelta(minutes=40)).isoformat()}
+    assert api.post("/api/resource-unavailabilities", json=window | {"resource_id": doctor_id + 1},
+                    headers=doctor).status_code == 403
+    response = api.post("/api/resource-unavailabilities", json=window, headers=doctor)
+    assert response.status_code == 201, response.text
+    created = response.json()
+    window_id = created["unavailability"]["unavailability_id"]
+    new_id = None
+    try:
+        assert booked["appointment_id"] in {a["appointment_id"] for a in created["affected_appointments"]}
+        [note] = notifications_for(api, patient, booked["appointment_id"], "doctor_unavailable")
+        assert note["payload"]["needs_choice"] and note["payload"]["proposed_option"], note
+        proposed = note["payload"]["proposed_option"]
+        assert not (proposed["doctor_id"] == doctor_id
+                    and proposed["starts_at"] < window["ends_at"] and proposed["ends_at"] > window["starts_at"])
+
+        assert api.patch(f"/api/notifications/{note['notification_id']}", json={"response": "accepted"},
+                         headers=doctor).status_code == 404   # not the doctor's notification
+        response = api.patch(f"/api/notifications/{note['notification_id']}", json={"response": "accepted"}, headers=patient)
+        assert response.status_code == 200, response.text
+        answered = response.json()
+        assert answered["response"] == "accepted" and answered["read_at"]
+        new_id = answered["payload"]["new_appointment_id"]
+        old = api.get(f"/api/appointments/{booked['appointment_id']}").json()
+        new = api.get(f"/api/appointments/{new_id}").json()
+        assert old["status"] == "rescheduled" and new["slot_id"] == proposed["slot_id"]
+        again = api.patch(f"/api/notifications/{note['notification_id']}", json={"response": "cancelled"}, headers=patient)
+        assert again.status_code == 409 and again.json()["code"] == "already_answered"
+
+        changes = api.get("/api/plan-changes", params={"trigger_type": "doctor_unavailable", "limit": 50})
+        assert changes.status_code == 200, changes.text
+        [logged] = [c for c in changes.json()["items"] if c["trigger_ref"] == f"resource_unavailability:{window_id}"]
+        assert api.get(f"/api/plan-changes/{logged['change_id']}").json()["new_plan"]["patients_notified"] == 1
+        mine = api.get("/api/resource-unavailabilities", headers=doctor).json()["items"]
+        assert {w["resource_id"] for w in mine} == {doctor_id}
+    finally:
+        if new_id:
+            api.patch(f"/api/appointments/{new_id}", json={"status": "cancelled"})
+        api.patch(f"/api/appointments/{booked['appointment_id']}", json={"status": "cancelled"})
+        assert api.delete(f"/api/resource-unavailabilities/{window_id}", headers=doctor).status_code == 204
+        drain(worker)
+
+
+def test_rt_009_010_car_unavailable_visits_are_reassigned_or_offered_alternatives(stack, home_request):
+    settings, engine, _, api, worker = stack
+    booked = book_home_visit(api, home_request)
+    car = booked["patrol_car"]["patrol_car_id"]
+    with engine.connect() as conn:
+        status_before = conn.execute(text("SELECT status FROM patrol_car WHERE patrol_car_id = :c"), {"c": car}).scalar_one()
+    start = datetime.fromisoformat(booked["scheduled_start"]) - timedelta(minutes=5)
+    window = {"resource_type": "patrol_car", "resource_id": car, "reason": "breakdown",
+              "starts_at": start.isoformat(), "ends_at": (start + timedelta(minutes=40)).isoformat()}
+    now_window = {**window, "starts_at": datetime.now(UTC).isoformat(),
+                  "ends_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()}
+    windows = []
+    try:
+        response = api.post("/api/resource-unavailabilities", json=window)
+        assert response.status_code == 201, response.text
+        windows.append(response.json()["unavailability"]["unavailability_id"])
+        assert booked["appointment_id"] in {a["appointment_id"] for a in response.json()["affected_appointments"]}
+
+        response = api.get("/api/reassignment-proposals", params={"patrol_car_id": car})
+        assert response.status_code == 200, response.text
+        [proposal] = [p for p in response.json() if p["appointment"]["appointment_id"] == booked["appointment_id"]]
+        if proposal["reassignable"]:
+            target = proposal["candidates"][0]["patrol_car"]["patrol_car_id"]
+            assert target != car
+            response = api.post("/api/reassignments", json={"appointment_id": booked["appointment_id"],
+                                                            "to_patrol_car_id": car})
+            assert response.status_code == 409, response.text
+            response = api.post("/api/reassignments", json={"appointment_id": booked["appointment_id"],
+                                                            "to_patrol_car_id": target})
+            assert response.status_code == 201, response.text
+            moved = response.json()
+            assert moved["appointment"]["patrol_car_id"] == target and moved["from_patrol_car_id"] == car
+            assert moved["to_route"] is None and moved["route_note"]   # the test seed has no road network
+            assert api.get(f"/api/plan-changes/{moved['plan_change_id']}").json()["new_plan"]["patrol_car_id"] == target
+        else:
+            assert proposal["not_reassignable_reason"]
+            patient = user_headers(settings, user_of(engine, "patient_id", booked["patient_id"]), Role.patient,
+                                   patient_id=booked["patient_id"])
+            [note] = notifications_for(api, patient, booked["appointment_id"], "reassignment")
+            assert note["payload"]["needs_choice"]
+
+        response = api.post("/api/resource-unavailabilities", json=now_window)
+        assert response.status_code == 201, response.text
+        windows.append(response.json()["unavailability"]["unavailability_id"])
+        assert api.get(f"/api/patrol-cars/{car}").json()["status"] == "unavailable"
+    finally:
+        for window_id in windows:
+            assert api.delete(f"/api/resource-unavailabilities/{window_id}").status_code == 204
+        api.patch(f"/api/appointments/{booked['appointment_id']}", json={"status": "cancelled"})
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE patrol_car SET status = :s WHERE patrol_car_id = :c"), {"s": status_before, "c": car})
+        drain(worker)
+
+
+def test_gfr_013_emergency_doctor_rides_in_the_dispatched_car(stack):
+    settings, engine, graph, api, worker = stack
+    with engine.begin() as conn:
+        now = conn.execute(text("SELECT now()")).scalar_one()
+        busy = "tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(:s, :e) AND a.status IN ('requested','confirmed')"
+        span = {"s": now - timedelta(minutes=15), "e": now + timedelta(hours=1)}
+        # a car of its own, so the seed's bookings around "now" (whenever the suite runs) don't matter
+        car = conn.execute(text("""
+            INSERT INTO patrol_car (plate_number, vehicle_model, status)
+            VALUES ('GFR13-' || to_char(clock_timestamp(), 'HH24MISSUS'), 'test van', 'idle') RETURNING patrol_car_id
+        """)).scalar_one()
+        car_doctor, other_doctor = conn.execute(text(f"""
+            SELECT d.doctor_id FROM doctor d JOIN app_user u ON u.doctor_id = d.doctor_id
+             WHERE NOT EXISTS (SELECT 1 FROM appointment a WHERE a.doctor_id = d.doctor_id AND {busy})
+               AND NOT EXISTS (SELECT 1 FROM resource_unavailability r WHERE r.doctor_id = d.doctor_id
+                                 AND tstzrange(r.starts_at, r.ends_at) && tstzrange(:s, :e))
+             ORDER BY d.doctor_id LIMIT 2"""), span).scalars()
+        location = conn.execute(text(
+            "SELECT location_id FROM patient_location WHERE patient_id = 2 AND valid_to IS NULL LIMIT 1")).scalar_one()
+        # the car is out on home visits: a home-visit slot puts car_doctor in it now, with one booking
+        slot = conn.execute(text("""
+            INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id)
+            VALUES (:d, :s, :e, 'regular', 'home_visit', :car) RETURNING slot_id"""),
+            {"d": car_doctor, "car": car, "s": now - timedelta(minutes=10), "e": now + timedelta(minutes=50)}).scalar_one()
+        booking = conn.execute(text("""
+            INSERT INTO appointment (patient_id, doctor_id, patrol_car_id, location_id, slot_id, modality,
+                                     scheduled_start, scheduled_end, status)
+            VALUES (2, :d, :car, :loc, :slot, 'Offline', :s, :e, 'confirmed') RETURNING appointment_id"""),
+            {"d": car_doctor, "car": car, "loc": location, "slot": slot,
+             "s": now + timedelta(minutes=10), "e": now + timedelta(minutes=25)}).scalar_one()
+        # other_doctor is on duty now (weekly hours), not in a car
+        local = now.astimezone(settings.tz)
+        hours = conn.execute(text("""
+            INSERT INTO doctor_availability (doctor_id, day_of_week, start_time, end_time, slot_type)
+            VALUES (:d, :dow, '00:00', '23:59:59', 'regular') RETURNING availability_id"""),
+            {"d": other_doctor, "dow": local.isoweekday() % 7}).scalar_one()
+    drain(worker)
+    response = api.post("/api/emergency-alerts", json={
+        "patient_id": 1, "urgency_level": 1, "description": "Collapsed at home",
+        "location_id": location, "caller_name": "Chen Wei", "caller_relationship": "family"})
+    assert response.status_code == 201, response.text
+    alert_id = response.json()["alert_id"]
+    urgent_id = None
+    moved = []
+    try:
+        response = api.get(f"/api/emergency-alerts/{alert_id}/doctor-candidates", params={"patrol_car_id": car})
+        assert response.status_code == 200, response.text
+        candidates = response.json()["candidates"]
+        assert candidates[0]["doctor"]["doctor_id"] == car_doctor and candidates[0]["rides_in_car"]
+        assert booking in candidates[0]["bookings_to_move"]
+        assert other_doctor in {c["doctor"]["doctor_id"] for c in candidates if not c["rides_in_car"]}
+
+        response = api.post(f"/api/emergency-alerts/{alert_id}/doctor-assignment",
+                            json={"doctor_id": car_doctor, "patrol_car_id": car})
+        assert response.status_code == 201, response.text
+        assigned = response.json()
+        urgent = assigned["urgent_appointment"]
+        urgent_id = urgent["appointment_id"]
+        moved = assigned["moved"]
+        assert (urgent["doctor"]["doctor_id"], urgent["patrol_car"]["patrol_car_id"], urgent["triage_level"],
+                urgent["modality"], urgent["status"]) == (car_doctor, car, 1, "Offline", "confirmed")
+        assert booking in assigned["moved_appointment_ids"]
+        assert api.get(f"/api/appointments/{booking}").json()["status"] in ("rescheduled", "cancelled")
+        alert = api.get(f"/api/emergency-alerts/{alert_id}").json()
+        assert (alert["status"], alert["assigned_doctor_id"], alert["appointment_id"]) == ("dispatched", car_doctor, urgent_id)
+        again = api.post(f"/api/emergency-alerts/{alert_id}/doctor-assignment",
+                         json={"doctor_id": other_doctor, "patrol_car_id": car})
+        assert again.status_code == 409 and again.json()["code"] == "alert_not_open"
+
+        drain(worker)
+        records, _, _ = graph.execute_query(
+            "MATCH (:EmergencyAlert {alert_id: $a})-[:ASSIGNED_TO]->(d:Doctor) RETURN d.doctor_id AS d", a=alert_id)
+        assert [r["d"] for r in records] == [car_doctor]
+        changes = api.get("/api/plan-changes", params={"trigger_type": "alert", "limit": 20}).json()["items"]
+        assert any(c["trigger_ref"] == f"emergency_alert:{alert_id}" for c in changes)
+    finally:
+        for appointment_id in [urgent_id, booking, *[m["replacement_appointment_id"] for m in moved]]:
+            if appointment_id:
+                api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"})
+        api.patch(f"/api/emergency-alerts/{alert_id}", json={"status": "resolved"})
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE appointment SET slot_id = NULL WHERE slot_id = :s"), {"s": slot})
+            conn.execute(text("DELETE FROM doctor_slot WHERE slot_id = :s"), {"s": slot})
+            conn.execute(text("DELETE FROM doctor_availability WHERE availability_id = :h"), {"h": hours})
+        drain(worker)

@@ -62,6 +62,7 @@ CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() R
 // (:Appointment)-[:AT]->(:Location)   <- appointment.location_id
 // (:EmergencyAlert)-[:FOR]->(:Patient)   <- emergency_alert.patient_id
 // (:EmergencyAlert)-[:AT]->(:Location)   <- emergency_alert.location_id
+// (:EmergencyAlert)-[:ASSIGNED_TO]->(:Doctor)   <- emergency_alert.assigned_doctor_id
 // (:EmergencyAlert)-[:DISPATCHED {dispatch_id, status, est_minutes}]->(:PatrolCar)   <- dispatch
 // (:Route)-[:DRIVEN_BY]->(:PatrolCar)   <- route.patrol_car_id
 // (:Route)-[:STOP {route_stop_id, stop_seq, eta}]->(:Appointment)   <- route_stop

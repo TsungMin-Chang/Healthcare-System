@@ -154,6 +154,31 @@ Agreed 2026-12-08 (`docs/functional_requirements_v3.md`). For an existing v2 dat
   `POST /api/emergency-alerts`. The administrator enters a phone report with `caller_name` and
   `caller_relationship`; a doctor's alert has `source: doctor`. The patient view shows the number from
   `GET /api/emergency-contact` (`EMERGENCY_PHONE`).
+- **Urgent doctor** (GFR-013). `GET /api/emergency-alerts/{id}/doctor-candidates?patrol_car_id=` proposes
+  the doctor riding in that car first (`rides_in_car`), then doctors on duty now. `POST
+  .../doctor-assignment` with `doctor_id` and `patrol_car_id` creates the urgent home-visit appointment
+  (triage = urgency), moves the doctor's and the car's bookings in the way to their best alternative
+  (or cancels them), notifies everyone, sets the alert `dispatched` with `assigned_doctor_id`
+  (Neo4j `ASSIGNED_TO`) and logs the change.
+
+### Login, unavailability and notifications (SY-001, SY-002, RT-008 ... RT-012)
+
+- **Login** (SY-002): `POST /api/auth/login` with a seed account (`admin`, `dr01`, `pt01`, ... password
+  `demo1234`) returns the bearer token; `GET /api/auth/me`, `POST /api/auth/logout`. Every attempt is in
+  `GET /api/auth-logs`. The administrator manages accounts at `/api/users`.
+- **Unavailable doctor** (RT-008): the doctor posts `{"resource_type":"doctor","resource_id":<own id>,
+  "starts_at":...,"ends_at":...,"reason":...}` to `/api/resource-unavailabilities`. Each affected patient
+  gets a `doctor_unavailable` notification with the best alternative.
+- **Unavailable car** (RT-009, RT-010): the administrator posts the same with `resource_type: patrol_car`.
+  `GET /api/reassignment-proposals` lists the car's visits with the cars that could take them;
+  `POST /api/reassignments` moves one (the doctor moves with it). Visits no car can take were offered
+  alternatives.
+- **Patient answers** (RT-012): `PATCH /api/notifications/{id}` with `{"response":"accepted"}` (the proposed
+  time), `{"selected_option_id":"d4-s123"}` (another option from `/appointments/{id}/alternatives`) or
+  `{"response":"cancelled"}`.
+- **ETA changes** (RT-011): planning a new route version (SD-003) notifies patients whose arrival moved by
+  `ETA_CHANGE_NOTIFY_MINUTES` (default 15) or more.
+- **Plan change log** (SY-001): `GET /api/plan-changes` and `/api/plan-changes/{id}`.
 
 ### v2 scheduling and graph handoff
 
@@ -360,7 +385,7 @@ Paths are relative to `/api`, except `/health`.
 | RT-004 | Display all active traffic disruptions on the map and highlight the routes ... | `/traffic-events` GET<br>`/traffic-impacts` GET |
 | RT-005 | A patient (or guardian), doctor, or administrator shall be able to raise an ... | `/emergency-alerts` GET, POST<br>`/emergency-alerts/{alert_id}` GET, PATCH<br>`/emergency-contact` GET |
 | RT-006 | Find the available patrol cars with the shortest road travel time (not ... | `/dispatches/{dispatch_id}` GET, PATCH<br>`/emergency-alerts` GET<br>`/emergency-alerts/{alert_id}/dispatches` GET, POST |
-| RT-007 | Reorder the remaining visits by urgency, then distance, show which existing ... | `/dispatches/{dispatch_id}` PATCH<br>`/reassignment-proposals` GET<br>`/routes/{route_id}` GET |
+| RT-007 | Reorder the remaining visits by urgency, then distance, show which existing ... | `/dispatches/{dispatch_id}` PATCH<br>`/routes/{route_id}` GET |
 | RT-008 | List the affected appointments, propose alternatives from GFR-010, and notify ... | `/appointments/{appointment_id}/alternatives` GET<br>`/doctors/{doctor_id}/slots` GET<br>`/resource-unavailabilities` GET, POST<br>`/resource-unavailabilities/{unavailability_id}` DELETE |
 | RT-009 | The administrator shall be able to mark a patrol car unavailable for a time ... | `/resource-unavailabilities` GET, POST<br>`/resource-unavailabilities/{unavailability_id}` DELETE |
 | RT-010 | Propose reassigning its remaining visits to other patrol cars covering the same ... | `/reassignment-proposals` GET<br>`/reassignments` POST |

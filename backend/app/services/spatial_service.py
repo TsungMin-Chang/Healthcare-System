@@ -20,6 +20,7 @@ from app.core.timeutils import local_day_bounds, now_in, postgres_day_of_week
 from app.repositories.postgres.appointment_repository import AppointmentRepository
 from app.repositories.postgres.area_repository import AreaRepository
 from app.repositories.postgres.location_repository import LocationRepository
+from app.repositories.postgres.notification_repository import NotificationRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.repositories.postgres.patrol_schedule_repository import PatrolScheduleRepository
 from app.repositories.postgres.route_repository import RouteRepository
@@ -338,6 +339,8 @@ class SpatialService:
         * v3: pickups and drop-offs (PAT-003) keep their booked times and are merged into the day in
           time order; they are not part of the optimization.
         * The road path between consecutive stops comes from pgr_dijkstra.
+        * RT-011: patients whose arrival moved by >= ETA_CHANGE_NOTIFY_MINUTES against the previous
+          version are notified (`eta_change`).
         """
         self._need_roads()
         if self._cars.get(body.patrol_car_id) is None:
@@ -436,7 +439,9 @@ class SpatialService:
         geojson = json.dumps({"type": "LineString", "coordinates": coordinates}) if len(coordinates) >= 2 else None
         with database_errors(self._session):
             previous = self._routes.active_for(body.patrol_car_id, body.route_date)
+            old_etas = {}
             if previous is not None:
+                old_etas = {s.appointment_id: s.eta for s in self._routes.stops(previous.route_id) if s.appointment_id}
                 self._routes.deactivate(previous.route_id)
             route_id = self._routes.insert_version(
                 dict(patrol_car_id=body.patrol_car_id, route_date=body.route_date,
@@ -445,8 +450,25 @@ class SpatialService:
                      distance_km=round(meters / 1000, 2), est_minutes=round(seconds / 60, 1)),
                 stops,
             )
+            self._notify_eta_changes(old_etas, stops, route_id)
             self._session.commit()
         return self.get_route(route_id, None)
+
+    def _notify_eta_changes(self, old_etas: dict, stops: list[dict], route_id: int) -> int:
+        """RT-011: tell each patient whose planned arrival moved by >= ETA_CHANGE_NOTIFY_MINUTES."""
+        from app.services.realtime_service import eta_changes   # realtime uses this service for RT-010
+        new_etas = {s["appointment_id"]: s["eta"] for s in stops if s["appointment_id"]}
+        notes = NotificationRepository(self._session)
+        sent = 0
+        for appointment_id, old_eta, new_eta in eta_changes(old_etas, new_etas, self._settings.eta_change_notify_minutes):
+            visit = self._appointments.get(appointment_id)
+            sent += notes.notify(
+                notes.user_of_patient(visit.patient_id), "eta_change",
+                {"appointment_id": appointment_id, "route_id": route_id, "old_eta": old_eta, "new_eta": new_eta,
+                 "message": "The patrol car's planned arrival time changed."},
+                appointment_id,
+            )
+        return sent
 
     def _tsp_block(self, start_vid: int, block: list, visit_vid: dict) -> list:
         """Visits of one block in pgr_TSP order (shortest total road distance) starting at `start_vid`."""
