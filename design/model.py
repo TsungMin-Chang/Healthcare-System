@@ -180,6 +180,14 @@ ent('notification','sched',[('notification_id','BIGSERIAL','PK'),('recipient_use
   ('kind',"TEXT NOT NULL CHECK (kind IN ('eta_change','doctor_unavailable','dispatch','reassignment','other'))",''),
   ('payload','JSONB NOT NULL',''),('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('read_at','TIMESTAMPTZ',''),
   ('response',"TEXT CHECK (response IN ('accepted','rejected','cancelled'))",'')])
+# RT-008 email: one row per email to send, written in the same transaction as its notification;
+# the email worker sends pending rows by SMTP and records the result (retried like the graph outbox).
+ent('email_outbox','sched',[('email_id','BIGSERIAL','PK'),
+  ('notification_id','BIGINT NOT NULL UNIQUE REFERENCES notification','FK'),
+  ('to_address','TEXT NOT NULL',''),('subject','TEXT NOT NULL',''),('body','TEXT NOT NULL',''),
+  ('status',"TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed'))",''),
+  ('attempts','SMALLINT NOT NULL DEFAULT 0',''),('last_error','TEXT',''),
+  ('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('sent_at','TIMESTAMPTZ','')])
 ent('plan_change_log','sched',[('change_id','BIGSERIAL','PK'),
   ('trigger_type',"TEXT NOT NULL CHECK (trigger_type IN ('traffic','alert','doctor_unavailable','car_unavailable','manual'))",''),
   ('trigger_ref','TEXT',''),('old_plan','JSONB',''),('new_plan','JSONB NOT NULL',''),
@@ -286,7 +294,7 @@ RELS = [
  ('patient','emergency_alert','raises','0..*'),('location','emergency_alert','','0..*'),
  ('appointment','emergency_alert','resolved by','0..1'),('doctor','emergency_alert','attends','0..*'),
  ('emergency_alert','dispatch','proposals','0..*'),('patrol_car','dispatch','','0..*'),
- ('app_user','notification','receives','0..*'),('app_user','plan_change_log','approves','0..*'),
+ ('app_user','notification','receives','0..*'),('notification','email_outbox','emailed as','0..1'),('app_user','plan_change_log','approves','0..*'),
  ('patrol_car','route','drives','0..*'),('route','route_stop','ordered stops','1..*'),
  ('location','route_stop','','0..*'),('appointment','route_stop','serves','0..1'),('emergency_alert','route_stop','serves','0..1'),
  ('app_user','traffic_event','reports','0..*'),
@@ -357,7 +365,7 @@ GRELS = [
 # =============================================================== generators
 order = ['specialty','area','location','clinic','patient','doctor','crew_member','equipment','patrol_car','app_user','auth_log',
  'patient_location','doctor_availability','doctor_slot','resource_unavailability','patrol_schedule','car_crew_assignment',
- 'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','plan_change_log',
+ 'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','email_outbox','plan_change_log',
  'route','route_stop','traffic_event','tdx_section_map','live_edge_speed',
  'processing_purpose','privacy_notice','notice_ack','retention_rule','consent','diagnosis','diagnosis_medication',
  'diagnosis_update','evidence_file','access_log','destruction_request','destruction_log','backup_log','graph_sync_outbox']
@@ -398,6 +406,7 @@ for n in order:
 ddl += [
  'CREATE INDEX ON patient_location (patient_id) WHERE valid_to IS NULL;',
  'CREATE INDEX ON appointment (scheduled_start);',
+ 'CREATE INDEX ON email_outbox (status, email_id);',
  'CREATE INDEX ON appointment (patient_id);',
  'CREATE INDEX ON doctor_slot (doctor_id, starts_at);',
  'CREATE INDEX ON diagnosis (patient_id, diagnosed_at);',

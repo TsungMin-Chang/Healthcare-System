@@ -10,6 +10,7 @@ load; those steps show the 503 answer instead.
 
 import json
 import logging
+from urllib.request import urlopen
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ from app.core.config import get_settings  # noqa: E402
 from app.core.database import create_db_engine  # noqa: E402
 from app.core.graph import create_graph_driver  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.workers.email_sender import EmailSender  # noqa: E402
 from app.workers.outbox_sync import OutboxSyncWorker  # noqa: E402
 
 settings = get_settings()
@@ -203,6 +205,20 @@ def main() -> None:
         notes = call(api, "GET", "/api/notifications", patient).json()["items"]
         note = next(n for n in notes if n["appointment_id"] == appointment_id)
         show("patient notification", note)
+
+        step("RT-008 email: queued with the notification, sent by the email worker to the Mailpit inbox")
+        sql("the queued email (same transaction as the notification)", """
+            SELECT email_id, notification_id, to_address, subject, status, attempts FROM email_outbox
+             WHERE notification_id = :n""", n=note["notification_id"])
+        print(f"emails sent by the worker: {EmailSender(engine, settings).process_batch()}")
+        sql("after sending", """
+            SELECT email_id, status, attempts, sent_at, last_error FROM email_outbox WHERE notification_id = :n""",
+            n=note["notification_id"])
+        mailpit = f"http://{settings.smtp_host}:8025/api/v1"
+        inbox = json.load(urlopen(f"{mailpit}/messages", timeout=10))["messages"]
+        mail = json.load(urlopen(f"{mailpit}/message/{inbox[0]['ID']}", timeout=10))
+        show("what the patient receives", {"From": mail["From"]["Address"], "To": [t["Address"] for t in mail["To"]],
+                                          "Subject": mail["Subject"], "Text": mail["Text"]})
 
         step("RT-012 the patient accepts the proposed time")
         answered = call(api, "PATCH", f"/api/notifications/{note['notification_id']}", patient,

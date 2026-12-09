@@ -4,6 +4,9 @@ Requirements: RT-011, RT-012
 
 A notification goes to a login (`app_user`), so a patient, doctor or crew member without an
 account gets none; `notify` then returns 0.
+
+RT-008 email: for the kinds in `email_text.EMAIL_KINDS`, `notify` also queues an email in
+`email_outbox` when the recipient is a patient with an email address, in the same transaction.
 """
 
 import json
@@ -14,6 +17,7 @@ from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
 from app.repositories.postgres.sql import fetch_page
+from app.services.email_text import patient_email
 
 NOTIFICATION_SELECT = (
     "SELECT notification_id, recipient_user_id, appointment_id, kind, payload, created_at, read_at, response "
@@ -54,12 +58,27 @@ class NotificationRepository(PostgresRepository):
         """Write one notification; returns 1, or 0 when the person has no login."""
         if user_id is None:
             return 0
-        self.session.execute(
+        notification_id = self.session.execute(
             text("INSERT INTO notification (recipient_user_id, appointment_id, kind, payload) "
-                 "VALUES (:u, :a, :k, CAST(:p AS jsonb))"),
+                 "VALUES (:u, :a, :k, CAST(:p AS jsonb)) RETURNING notification_id"),
             {"u": user_id, "a": appointment_id, "k": kind, "p": json.dumps(payload, default=str)},
-        )
+        ).scalar_one()
+        email = patient_email(kind, payload)
+        if email is not None:
+            self.queue_email(notification_id, user_id, *email)
         return 1
+
+    def queue_email(self, notification_id: int, user_id: int, subject: str, body: str) -> bool:
+        """Queue the email for a patient's notification; False when the login is not a patient's or has no email."""
+        return self.session.execute(
+            text("""
+                INSERT INTO email_outbox (notification_id, to_address, subject, body)
+                SELECT :n, p.email, :subject, :body
+                  FROM app_user AS u JOIN patient AS p ON p.patient_id = u.patient_id
+                 WHERE u.user_id = :u AND nullif(trim(p.email), '') IS NOT NULL
+            """),
+            {"n": notification_id, "u": user_id, "subject": subject, "body": body},
+        ).rowcount > 0
 
     def answer(self, notification_id: int, response: str | None, mark_read: bool, result: dict[str, Any] | None) -> None:
         """Mark read and/or store the RT-012 answer; `result` is merged into the payload (`||` on jsonb)."""

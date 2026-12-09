@@ -47,3 +47,17 @@ def test_rt_011_eta_change_threshold():
     # 1 moved too little, 2 and 3 moved enough (later or earlier), 4 left the route, 5 is new
     assert [appointment for appointment, _, _ in eta_changes(old, new, 15)] == [2, 3]
 
+
+def test_rt_008_patient_email_wording():
+    from app.services.email_text import patient_email
+
+    assert patient_email("eta_change", {}) is None   # only doctor_unavailable is emailed
+    subject, body = patient_email("doctor_unavailable", {
+        "reason": "doctor_unavailable", "scheduled_start": "2026-12-11T01:00:00+00:00",
+        "proposed_option": {"doctor_name": "Liao Meicheng", "starts_at": "2026-12-11T02:00:00+00:00"}})
+    assert subject == "Your doctor is unavailable for your home visit"
+    assert "Fri 11 Dec 2026, 09:00" in body and "Liao Meicheng on Fri 11 Dec 2026, 10:00" in body   # Taipei time
+    assert body.rstrip().endswith("Mobile Healthcare") and "/notifications" in body
+    moved = patient_email("doctor_unavailable", {"reason": "urgent_case", "old_start": "2026-12-11T01:00:00+00:00",
+                                                 "new_start": None})
+    assert moved[0] == "Your home visit was cancelled"

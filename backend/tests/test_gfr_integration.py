@@ -5,10 +5,13 @@ Run with RUN_GFR_INTEGRATION=1 and start with fresh PostgreSQL and Neo4j volumes
 The suite writes synthetic appointments and temporarily alters graph relations.
 """
 
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +26,7 @@ from app.main import create_app
 from app.repositories.postgres.plan_change_repository import PlanChangeRepository
 from app.schemas.enums import Role
 from app.workers.jobs.slot_generation import generate_slots
+from app.workers.email_sender import EmailSender
 from app.workers.outbox_sync import OutboxSyncWorker
 
 pytestmark = pytest.mark.skipif(
@@ -606,6 +610,44 @@ def test_sy_002_login_logout_me_accounts_and_auth_log(stack):
     assert api.get("/api/users", params={"role": "custodian", "limit": 200}).json()["total"] >= 2
 
 
+def mailpit(settings, path: str, **params) -> dict:
+    """GET the local Mailpit API (the test inbox) and return the JSON."""
+    url = f"http://{settings.smtp_host}:8025/api/v1/{path}" + (f"?{urlencode(params)}" if params else "")
+    with urlopen(url, timeout=10) as response:
+        return json.load(response)
+
+
+def check_patient_email(settings, engine, note, patient_id):
+    """RT-008 email: queued with the notification, a failed send is retried, then it reaches the inbox."""
+    with engine.connect() as conn:
+        address = conn.execute(text("SELECT email FROM patient WHERE patient_id = :p"), {"p": patient_id}).scalar_one()
+        queued = conn.execute(text("SELECT * FROM email_outbox WHERE notification_id = :n"),
+                              {"n": note["notification_id"]}).mappings().one()
+    assert address and queued["to_address"] == address and queued["status"] == "pending"
+    assert "unavailable" in queued["subject"] and "/notifications" in queued["body"]
+    assert note["payload"]["proposed_option"]["doctor_name"] in queued["body"]
+
+    def smtp_down(*args, **kwargs):
+        raise ConnectionRefusedError("mail server down (test)")
+
+    EmailSender(engine, settings, smtp_factory=smtp_down).process_batch()
+    with engine.begin() as conn:
+        failed = conn.execute(text("SELECT status, attempts, last_error FROM email_outbox WHERE email_id = :e"),
+                              {"e": queued["email_id"]}).one()
+        assert failed.status == "failed" and failed.attempts == 1 and "down" in failed.last_error
+        conn.execute(text("UPDATE email_outbox SET updated_at = now() - interval '1 minute' WHERE email_id = :e"),
+                     {"e": queued["email_id"]})   # skip the 30-second pause before a retry
+    assert settings.smtp_host, "the test stack sends to Mailpit"
+    while EmailSender(engine, settings).process_batch():
+        pass
+    with engine.connect() as conn:
+        sent = conn.execute(text("SELECT status, attempts, sent_at FROM email_outbox WHERE email_id = :e"),
+                            {"e": queued["email_id"]}).one()
+    assert sent.status == "sent" and sent.attempts == 2 and sent.sent_at
+    inbox = mailpit(settings, "search", query=f'to:"{address}"')
+    assert any(m["Subject"] == queued["subject"] for m in inbox["messages"]), inbox
+
+
 def test_rt_008_012_doctor_unavailable_patient_accepts_alternative(stack, home_request):
     settings, engine, _, api, worker = stack
     booked = book_home_visit(api, home_request)
@@ -631,6 +673,7 @@ def test_rt_008_012_doctor_unavailable_patient_accepts_alternative(stack, home_r
         proposed = note["payload"]["proposed_option"]
         assert not (proposed["doctor_id"] == doctor_id
                     and proposed["starts_at"] < window["ends_at"] and proposed["ends_at"] > window["starts_at"])
+        check_patient_email(settings, engine, note, patient_id)
 
         assert api.patch(f"/api/notifications/{note['notification_id']}", json={"response": "accepted"},
                          headers=doctor).status_code == 404   # not the doctor's notification

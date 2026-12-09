@@ -1,7 +1,7 @@
 # ADB final project: mobile healthcare system.
 #   docker compose up -d --build                     # postgres + neo4j (+ schema init) + backend
 #   docker compose --profile tools up -d             # + pgAdmin
-#   docker compose --profile workers up -d           # + outbox sync worker and scheduled jobs
+#   docker compose --profile workers up -d           # + outbox sync worker, email worker + Mailpit, scheduled jobs
 # Database schemas are created only when the volumes are empty; `docker compose down -v` resets them.
 # All image versions are pinned. Copy .env.example to .env first.
 
@@ -27,6 +27,14 @@ x-backend-env: &backend-env
   BACKUP_DIR: /data/backups
   TDX_CLIENT_ID: ${TDX_CLIENT_ID:-}
   TDX_CLIENT_SECRET: ${TDX_CLIENT_SECRET:-}
+  # Email (RT-008). Default: the local Mailpit test inbox, so nothing is sent to real addresses.
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+  EMAIL_FROM: ${EMAIL_FROM:-Mobile Healthcare <no-reply@healthcare.example>}
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
 
 services:
   # PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8: the system of record.
@@ -138,6 +146,29 @@ services:
         condition: service_healthy
       neo4j-init:
         condition: service_completed_successfully
+
+  # Sends the emails queued in email_outbox (RT-008).
+  email-worker:
+    image: adb-healthcare-backend:0.1.0
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers", "email"]
+    environment: *backend-env
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  # Local test inbox: catches every email the system sends (web UI http://localhost:8025).
+  mailpit:
+    image: axllent/mailpit:v1.29.6
+    profiles: ["workers", "mail"]
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_HOST_PORT:-8025}:8025"
 
   scheduler:
     image: adb-healthcare-backend:0.1.0

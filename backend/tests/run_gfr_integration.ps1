@@ -25,6 +25,8 @@ $overrides = @{
     NEO4J_HTTP_HOST_PORT = '127.0.0.1:0'
     NEO4J_BOLT_HOST_PORT = '127.0.0.1:0'
     BACKEND_HOST_PORT = '127.0.0.1:0'
+    MAILPIT_HOST_PORT = '127.0.0.1:0'
+    SMTP_HOST = 'mailpit'
 }
 $previous = @{}
 function Invoke-TestCompose {
@@ -39,7 +41,7 @@ try {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
         [Environment]::SetEnvironmentVariable($key, $overrides[$key], 'Process')
     }
-    Invoke-TestCompose up -d --build backend
+    Invoke-TestCompose up -d --build backend mailpit
     Invoke-TestCompose cp db/seed/seed_synthetic.sql postgres:/tmp/gfr_seed.sql
     Invoke-TestCompose exec -T postgres psql -q -U healthcare -d healthcare_gfr_test -v ON_ERROR_STOP=1 -f /tmp/gfr_seed.sql
     if ($Demo) {

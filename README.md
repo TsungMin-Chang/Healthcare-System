@@ -169,6 +169,13 @@ Agreed 2026-12-08 (`docs/functional_requirements_v3.md`). For an existing v2 dat
 - **Unavailable doctor** (RT-008): the doctor posts `{"resource_type":"doctor","resource_id":<own id>,
   "starts_at":...,"ends_at":...,"reason":...}` to `/api/resource-unavailabilities`. Each affected patient
   gets a `doctor_unavailable` notification with the best alternative.
+- **Email to the patient** (RT-008, team decision): the same notification also queues an email in
+  `email_outbox` (same transaction) when the patient has an email address; so does an emergency that moves
+  or cancels a visit (GFR-013). The email worker sends them by SMTP and retries failures (5 tries, 30 s
+  apart). Locally everything goes to the Mailpit test inbox, nothing reaches real addresses:
+  `docker compose --profile workers up -d`, then open http://localhost:8025. For a real mail server set
+  `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_STARTTLS=true` in `.env`.
+  Older databases: apply `db/migrations/v2_fr_v3_rules.sql` (adds `email_outbox`).
 - **Unavailable car** (RT-009, RT-010): the administrator posts the same with `resource_type: patrol_car`.
   `GET /api/reassignment-proposals` lists the car's visits with the cars that could take them;
   `POST /api/reassignments` moves one (the doctor moves with it). Visits no car can take were offered

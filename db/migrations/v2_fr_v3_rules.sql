@@ -8,6 +8,7 @@
 -- * GFR-009: a patrol car carries at most one doctor at a time.
 -- * RT-005: patients report emergencies by phone; the administrator records the caller.
 -- * GFR-013: the doctor who attends an emergency (assigned_doctor_id, doctor_assigned_at).
+-- * RT-008 email: email_outbox, the emails waiting to be sent for patient notifications.
 BEGIN;
 
 ALTER TABLE doctor_availability
@@ -40,5 +41,20 @@ ALTER TABLE emergency_alert
     DROP CONSTRAINT IF EXISTS emergency_alert_caller_check,
     ADD CONSTRAINT emergency_alert_caller_check
         CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL));
+
+CREATE TABLE IF NOT EXISTS email_outbox (
+  email_id BIGSERIAL PRIMARY KEY,
+  notification_id BIGINT NOT NULL UNIQUE REFERENCES notification,
+  to_address TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+  attempts SMALLINT NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS email_outbox_status_email_id_idx ON email_outbox (status, email_id);
 
 COMMIT;

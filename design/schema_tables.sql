@@ -286,6 +286,20 @@ CREATE TABLE notification (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE email_outbox (
+  email_id BIGSERIAL PRIMARY KEY,
+  notification_id BIGINT NOT NULL UNIQUE REFERENCES notification,
+  to_address TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+  attempts SMALLINT NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE plan_change_log (
   change_id BIGSERIAL PRIMARY KEY,
   trigger_type TEXT NOT NULL CHECK (trigger_type IN ('traffic','alert','doctor_unavailable','car_unavailable','manual')),
@@ -538,6 +552,7 @@ CREATE INDEX ON route USING gist (geom);
 CREATE INDEX ON traffic_event USING gist (geom);
 CREATE INDEX ON patient_location (patient_id) WHERE valid_to IS NULL;
 CREATE INDEX ON appointment (scheduled_start);
+CREATE INDEX ON email_outbox (status, email_id);
 CREATE INDEX ON appointment (patient_id);
 CREATE INDEX ON doctor_slot (doctor_id, starts_at);
 CREATE INDEX ON diagnosis (patient_id, diagnosed_at);
