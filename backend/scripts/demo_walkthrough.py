@@ -176,6 +176,9 @@ def main() -> None:
 
         step("GFR-004 / GFR-005 / GFR-006 sync status and reconciliation")
         show("sync status", call(api, "GET", "/api/graph/sync-status", admin).json())
+        sql("failed events (GFR-005: kept with their error for a retry)", """
+            SELECT event_id, entity, entity_id, op, attempts, left(last_error, 160) AS last_error
+              FROM graph_sync_outbox WHERE status = 'failed' ORDER BY event_id""")
         show("reconciliation preview", call(api, "POST", "/api/graph/reconciliations", admin, json={}).json(), 900)
 
         step("ADM-002 doctor hours with a setting; a car carries one doctor")
