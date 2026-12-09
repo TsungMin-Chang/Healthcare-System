@@ -150,6 +150,10 @@ class BookingService:
                 if home is None:
                     raise ApiError(422, "no_home_location", "The patient has no current home location; give location_id.")
                 location_id = home.location_id
+        elif modality == "Hospital" and not self._session.execute(
+            text("SELECT EXISTS (SELECT 1 FROM clinic WHERE location_id = :l)"), {"l": location_id}
+        ).scalar_one():                  # a hospital appointment cannot take place at someone's home
+            raise ApiError(422, "not_the_hospital", f"Location {location_id} is not the hospital; leave location_id out.")
         values = body.model_dump(mode="json", exclude={"location_id"})
         values.update(location_id=location_id, submitted_by=principal.user_id)
         with database_errors(self._session):

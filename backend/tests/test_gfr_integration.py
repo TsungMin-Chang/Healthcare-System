@@ -466,6 +466,56 @@ def test_fr_v3_remote_search_uses_hospital_slots_without_area(stack):
         assert api.patch(f"/api/care-requests/{request_id}", json={"status": "cancelled"}).status_code == 200
 
 
+def test_pat_002_hospital_appointment_at_the_hospital_without_a_car(stack):
+    settings, engine, _, api, worker = stack
+    local_day = datetime.now(settings.tz).date() + timedelta(days=3)
+    start = datetime.combine(local_day, datetime.min.time(), tzinfo=settings.tz).replace(hour=4)
+    with engine.begin() as conn:
+        specialty, clinic = conn.execute(text(
+            "SELECT specialty_code, clinic_id FROM doctor ORDER BY doctor_id LIMIT 1"
+        )).one()
+        hospital = conn.execute(text("SELECT min(location_id) FROM clinic")).scalar_one()
+        doctor = conn.execute(text("""
+            INSERT INTO doctor (full_name, license_no, specialty_code, clinic_id, practice_area_id)
+            VALUES ('PAT-002 hospital doctor', 'pat-002-hospital', :specialty, :clinic, NULL) RETURNING doctor_id
+        """), {"specialty": specialty, "clinic": clinic}).scalar_one()
+        slot = conn.execute(text("""
+            INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting)
+            VALUES (:doctor, :start, :end, 'regular', 'hospital') RETURNING slot_id
+        """), {"doctor": doctor, "start": start, "end": start + timedelta(minutes=30)}).scalar_one()
+    drain(worker)
+
+    patient = headers(settings, Role.patient, patient_id=1)
+    body = {"patient_id": 1, "modality": "Hospital", "specialty_code": specialty, "preferred_doctor_id": doctor,
+            "window_start": start.isoformat(), "window_end": (start + timedelta(hours=1)).isoformat()}
+    response = api.post("/api/care-requests", json=body | {"location_id": 8}, headers=patient)   # the patient's home
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "not_the_hospital"
+
+    response = api.post("/api/care-requests", json=body, headers=patient)
+    assert response.status_code == 201, response.text   # the database CHECK accepts 'Hospital'
+    request = response.json()
+    assert request["modality"] == "Hospital" and request["location_id"] == hospital
+
+    response = api.get(f"/api/care-requests/{request['request_id']}/options", headers=patient)
+    assert response.status_code == 200, response.text
+    options = [o for o in response.json()["options"] if o["doctor"]["doctor_id"] == doctor]
+    assert [o["slot"]["slot_id"] for o in options] == [slot] and options[0]["patrol_car"] is None
+
+    response = api.post("/api/appointments", json={"care_request_id": request["request_id"], "doctor_id": doctor,
+                                                   "slot_id": slot}, headers=patient)
+    assert response.status_code == 201, response.text
+    booked = response.json()
+    assert booked["modality"] == "Hospital" and booked["patrol_car"] is None
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT location_id, patrol_car_id, slot_id FROM appointment WHERE appointment_id = :a"),
+                           {"a": booked["appointment_id"]}).one()
+    assert (row.location_id, row.patrol_car_id, row.slot_id) == (hospital, None, slot)
+
+    response = api.patch(f"/api/appointments/{booked['appointment_id']}", json={"status": "cancelled"}, headers=patient)
+    assert response.status_code == 200, response.text
+
+
 def test_fr_v3_care_request_window_within_14_days(stack):
     settings, _, _, api, _ = stack
     now = datetime.now(UTC)

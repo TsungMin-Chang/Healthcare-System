@@ -137,6 +137,12 @@ workers consume the same queue.
 Agreed 2026-12-08 (`docs/functional_requirements_v3.md`). For an existing v2 database, apply
 [the migration](db/migrations/v2_fr_v3_rules.sql) once; new volumes get the columns from the schema.
 
+- **Three services (PAT-002).** `Offline` (home visit, the doctor rides in the patrol car), `Remote`
+  (video call) and `Hospital` (the patient comes to the hospital; no car, hospital slots, no area
+  check). A `Hospital` request takes place at the hospital: leave `location_id` out, and another
+  location answers 422 `not_the_hospital`. Existing v2 databases need
+  [`v2_hospital_modality.sql`](db/migrations/v2_hospital_modality.sql) once.
+
 - **Patients book home visits, but never the patrol car.** Patients see one option per doctor and slot,
   with no car, and book without `patrol_car_id` (sending one returns 403 `car_assigned_by_system`).
   The car is the one the doctor rides in during the slot, or, for a slot without a car, the nearest

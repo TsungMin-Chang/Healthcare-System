@@ -135,7 +135,7 @@ ent('car_equipment','sched',[('car_equipment_id','SERIAL','PK'),('patrol_car_id'
   extra=['UNIQUE (patrol_car_id, equipment_id)'], graph=R('CARRIES'))
 ent('care_request','sched',[('request_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
   ('location_id','INT NOT NULL REFERENCES location','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),
   ('window_start','TIMESTAMPTZ NOT NULL',''),('window_end','TIMESTAMPTZ NOT NULL',''),
   ('specialty_code','TEXT REFERENCES specialty','FK'),('preferred_doctor_id','INT REFERENCES doctor','FK'),
   ('notes','TEXT',''),('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','booked','cancelled'))",''),
@@ -145,7 +145,7 @@ ent('appointment','sched',[('appointment_id','SERIAL','PK'),('patient_id','INT N
   ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
   ('location_id','INT NOT NULL REFERENCES location','FK'),('slot_id','BIGINT REFERENCES doctor_slot','FK'),
   ('care_request_id','INT REFERENCES care_request','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),
   ('scheduled_start','TIMESTAMPTZ NOT NULL',''),('scheduled_end','TIMESTAMPTZ NOT NULL',''),
   ('triage_level','SMALLINT CHECK (triage_level BETWEEN 1 AND 3)',''),
   ('status',"TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled'))",'')],
@@ -216,7 +216,7 @@ ent('consent','clinical',[('consent_id','SERIAL','PK'),('patient_id','INT NOT NU
   extra=['CHECK (withdrawn_at IS NULL OR withdrawn_at >= given_at)'])
 ent('diagnosis','clinical',[('diagnosis_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
   ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('appointment_id','INT REFERENCES appointment','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),('diagnosed_at','TIMESTAMPTZ NOT NULL',''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),('diagnosed_at','TIMESTAMPTZ NOT NULL',''),
   ('symptoms','TEXT',''),('icd10_code',"TEXT CHECK (icd10_code ~ '^[A-Z][0-9]{2}(\\.[0-9A-Z]{1,4})?$')",''),
   ('disease_name','TEXT NOT NULL',''),('summary','TEXT',''),('treatment','TEXT',''),
   ('status',"TEXT NOT NULL DEFAULT 'current' CHECK (status IN ('current','past'))",''),
