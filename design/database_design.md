@@ -1,10 +1,12 @@
 # Database design v2: PostgreSQL/PostGIS + Neo4j
 
-This design implements [`docs/functional_requirements_v2.md`](../docs/functional_requirements_v2.md). All files are generated from `model.py`. To change the model:
+This design implements [`docs/functional_requirements_v3.md`](../docs/functional_requirements_v3.md) (FR v3; v2 before 2026-12-08). All files are generated from `model.py`. To change the model:
 
 1. Edit `model.py`.
 2. In `design/`, run `python model.py .`.
 3. Reset the databases: `docker compose down -v && docker compose up -d`. This deletes all data (see the README).
+   To keep the data instead, write a migration in `db/migrations` that makes the same change (e.g.
+   `v3_services_video_link.sql`) and apply it once.
 
 | File | What it is |
 | --- | --- |
@@ -12,7 +14,7 @@ This design implements [`docs/functional_requirements_v2.md`](../docs/functional
 | `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (15 uniqueness constraints, 2 indexes). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
-The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-04).
+The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-11).
 
 ## 1. Which database holds what
 
@@ -141,6 +143,10 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
   - Within one transaction, a user's repeat of the same action on the same record is logged once.
   - `has_consent(patient, appointment, type)` returns the active consent covering a scope (DM-007).
 - **Consent:** new column `proof` (the signature, the acknowledged text, or a reference to the recording or scan, RD-006).
+- **FR v3 services (added 2026-12-11, migration `db/migrations/v3_services_video_link.sql`):**
+  - `care_request`, `appointment` and `diagnosis`: `modality` is `Hospital`, `HomeVisit` or `Remote` (was `Offline` / `Remote`; existing home visits become `HomeVisit`).
+  - `appointment.video_link`: the hospital system's video-call link. A CHECK allows it only on `Remote` appointments and only as an `https://` link (PAT-002, RD-002).
+  - `read_diagnoses` returns diagnoses in plain time order; it used to put remote ones first (RD-001).
 - **Constraints and checks:**
   - EXCLUDE constraints stop double-booking a doctor or a car, and putting one crew member on two cars at the same time.
   - New role `custodian`, and a CHECK that a user's role matches its linked doctor, crew member or patient.

@@ -1,4 +1,5 @@
-"""Remote diagnosis controller (RD-001 ... RD-009): diagnoses, evidence files, consent, access log.
+"""Diagnosis records controller (RD-001 ... RD-009): diagnoses of hospital, home and remote visits,
+evidence files, consent, access log.
 
 Clinical reads go through logged database read functions (RD-009); every view, edit,
 upload and download writes an `access_log` row, including denied attempts.
@@ -41,7 +42,7 @@ from app.services.consent_service import ConsentService
 from app.services.diagnosis_service import DiagnosisService
 from app.services.evidence_service import EvidenceService
 
-router = APIRouter(tags=["Remote diagnosis"], responses=PROTECTED_RESPONSES)
+router = APIRouter(tags=["Diagnosis records"], responses=PROTECTED_RESPONSES)
 
 EvidenceUpload = Annotated[UploadFile, File(description="Image (JPEG, PNG, WebP) or video (MP4, MOV, WebM).")]
 EvidenceType = Annotated[EvidenceFileType, Form()]
@@ -85,9 +86,12 @@ Consents = Annotated[ConsentService, Depends(get_consent_service)]
 def get_patient_diagnoses(
     patient_id: PathId, query: Annotated[DiagnosisTimelineQuery, Query()], service: Diagnoses, ctx: Ctx
 ) -> DiagnosisTimeline:
-    """A patient's diagnoses in time order (remote first) with doctor, treatment, medication, evidence and viewers. (RD-001, RD-007, RD-009, SY-002)
+    """A patient's diagnoses in time order with doctor, treatment, medication, evidence and viewers. (RD-001, RD-007, RD-009, SY-002)
 
-    Reads through the logged `SECURITY DEFINER` function so each record read is logged.
+    All three services, or one with `modality` (`Hospital`, `HomeVisit`, `Remote`); `Remote` is the
+    course spec query "all remote diagnoses in time order". Remote diagnoses carry their
+    appointment's `video_link`. Reads through the logged `SECURITY DEFINER` function so each
+    record read is logged.
     Doctors see patients they have appointments with; patients see only their own (RD-007).
     A refused request is logged as a denied view of each of the patient's diagnoses.
     """
@@ -96,14 +100,17 @@ def get_patient_diagnoses(
 
 @router.post("/diagnoses", status_code=status.HTTP_201_CREATED, dependencies=[allow(D)], responses=NOT_FOUND_OR_CONFLICT)
 def create_diagnosis(body: DiagnosisCreate, service: Diagnoses, ctx: Ctx) -> DiagnosisRead:
-    """Record a remote diagnosis linked to an appointment. (RD-002, RD-004, DM-001, DM-007)
+    """Record the diagnosis of a hospital, home visit or remote appointment. (RD-002, RD-004, DM-001, DM-007)
 
-    Requires an identity check method (RD-004) and an active diagnosis consent (DM-007,
-    409 `consent_required` otherwise). The doctor comes from the token and must be the
+    The service comes from the appointment (`modality` may be left out; a different one is
+    409 `modality_mismatch`). Every diagnosis needs an identity check method (RD-004): in person
+    for hospital and home visits, an ID document on the video call for remote ones. A remote
+    diagnosis also needs the patient's telemedicine consent (`consent_type` `diagnosis`) given
+    before the call and still active (409 `consent_required`); hospital and home visits rely on
+    the hospital's normal consent. The doctor comes from the token and must be the
     appointment's doctor. One diagnosis per appointment (409 `diagnosis_exists`); the
-    appointment must be for this patient (409 `appointment_mismatch`), not cancelled and of
-    the same modality. `retention_until` is set by the database trigger (DM-001). The record
-    starts unsigned (DM-005).
+    appointment must be for this patient (409 `appointment_mismatch`) and not cancelled.
+    `retention_until` is set by the database trigger (DM-001). The record starts unsigned (DM-005).
     """
     return service.create(body, ctx)
 

@@ -213,7 +213,7 @@ CREATE TABLE care_request (
   request_id SERIAL PRIMARY KEY,
   patient_id INT NOT NULL REFERENCES patient,
   location_id INT NOT NULL REFERENCES location,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Hospital','HomeVisit','Remote')),
   window_start TIMESTAMPTZ NOT NULL,
   window_end TIMESTAMPTZ NOT NULL,
   specialty_code TEXT REFERENCES specialty,
@@ -234,13 +234,15 @@ CREATE TABLE appointment (  -- -> Neo4j node :Appointment
   location_id INT NOT NULL REFERENCES location,
   slot_id BIGINT REFERENCES doctor_slot,
   care_request_id INT REFERENCES care_request,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Hospital','HomeVisit','Remote')),
   scheduled_start TIMESTAMPTZ NOT NULL,
   scheduled_end TIMESTAMPTZ NOT NULL,
   triage_level SMALLINT CHECK (triage_level BETWEEN 1 AND 3),
   status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled')),
+  video_link TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (scheduled_end > scheduled_start),
+  CONSTRAINT appointment_video_link_check CHECK (video_link IS NULL OR (modality = 'Remote' AND video_link ~ '^https://')),
   EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed')),
   EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))
 );
@@ -410,7 +412,7 @@ CREATE TABLE diagnosis (  -- -> Neo4j rel :TREATED (aggregated)
   patient_id INT NOT NULL REFERENCES patient,
   doctor_id INT NOT NULL REFERENCES doctor,
   appointment_id INT REFERENCES appointment,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Hospital','HomeVisit','Remote')),
   diagnosed_at TIMESTAMPTZ NOT NULL,
   symptoms TEXT,
   icd10_code TEXT CHECK (icd10_code ~ '^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$'),
@@ -683,8 +685,9 @@ RETURNS VOID LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS 
   SELECT append_access_log(p_action, 'denied', p_diagnosis_id, p_evidence_id)
 $$;
 
--- RD-001 / RD-007: a patient's diagnoses (or one diagnosis), remote first, then in time order,
--- with doctor and medication. Each returned diagnosis is logged as a 'view' in the same statement.
+-- RD-001 / RD-007: a patient's diagnoses (or one diagnosis) in time order, optionally of one service
+-- (Hospital, HomeVisit, Remote; Remote alone is the course spec query), with doctor and medication.
+-- Each returned diagnosis is logged as a 'view' in the same statement.
 CREATE OR REPLACE FUNCTION read_diagnoses(p_patient_id INT, p_diagnosis_id INT DEFAULT NULL,
                                           p_modality TEXT DEFAULT NULL, p_status TEXT DEFAULT NULL)
 RETURNS TABLE (diagnosis_id INT, patient_id INT, doctor_id INT, doctor_name TEXT, specialty_code TEXT,
@@ -717,7 +720,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
                       WHERE l.accessed_at = now() AND l.diagnosis_id = r.diagnosis_id AND l.evidence_id IS NULL
                         AND l.action = 'view' AND l.outcome = 'allowed' AND l.user_id = app_user_required())
   )
-  SELECT * FROM r ORDER BY (r.modality = 'Remote') DESC, r.diagnosed_at, r.diagnosis_id
+  SELECT * FROM r ORDER BY r.diagnosed_at, r.diagnosis_id
 $$;
 
 -- RD-001 / RD-003 / RD-008: evidence metadata (never the storage path or key), each file logged as a 'view'.

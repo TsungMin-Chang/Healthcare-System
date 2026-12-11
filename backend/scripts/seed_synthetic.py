@@ -23,18 +23,21 @@ its patrol area; the images are generated colour bars and the videos are ffmpeg 
 What the data covers (SY-005 and the demo queries); `--check` verifies each item:
 * reference data: a privacy notice (the retention rules and processing purposes come from
   db/init/20_reference_data.sql), specialties with required equipment types;
-* four patrol areas and three practice areas in Hsinchu City, with clinics, depots and homes;
+* four patrol areas and three practice areas in Hsinchu City, with the hospital (one, where all
+  doctors work), depots and homes;
 * 40 patients across the areas, including minors with guardians, elderly patients and one who moved;
 * 10 doctors with weekly availability and 30-minute slots for the next 14 days; 5 patrol cars with
   crew shifts and equipment (one broken, one expired);
 * overlapping patrol schedules (East, 12:00-16:00), uncovered areas and times on the demo day
   (SD-006), and unavailable doctor, car and nurse windows that conflict with bookings (GFR-009);
-* home visits on the demo day in every patrol area (SD-003 routing), remote appointments, and open
-  care requests whose preferred doctor, car or area is not available (GFR-007 ... GFR-010);
-* diagnoses with medications and status history, some about 7 years old so DM-002 lists records
+* the three services (FR v3): home visits on the demo day in every patrol area (SD-003 routing),
+  hospital appointments, and remote appointments, each with a video-call link (PAT-002); open care
+  requests whose preferred doctor, car or area is not available (GFR-007 ... GFR-010);
+* diagnoses of all three services (RD-001) with medications and status history, some about 7 years old so DM-002 lists records
   expiring within 30 days, two past their retention date (DM-003, DM-004), records of minors,
   unsigned records older than 24 hours (DM-005) and a human-trial record (DM-001);
-* consents, including a withdrawn recording consent (DM-007);
+* consents: a telemedicine consent before every remote diagnosis (hospital and home visits rely on
+  the hospital's normal consent), recording consents, and a withdrawn recording consent (DM-007);
 * image and video evidence with SHA-256 hashes, encrypted in the evidence store, including
   patient uploads for an upcoming remote appointment (RD-008).
 """
@@ -44,6 +47,7 @@ import io
 import os
 import random
 import secrets
+import string
 import struct
 import sys
 import time as clock
@@ -92,7 +96,8 @@ PRACTICE_AREAS: dict[str, tuple[str, tuple[float, float, float, float], set[str]
     "east_side": ("East side practice (East, Science Park)", (120.975, 24.765, 121.030, 24.815), {"east", "science_park"}),
     "west_side": ("West side practice (North, Xiangshan)", (120.915, 24.745, 120.975, 24.840), {"north", "xiangshan"}),
 }
-CLINICS = {"east": "東區行動醫療中心", "north": "北區行動醫療中心", "xiangshan": "香山行動醫療中心"}
+# FR v3: one hospital; every doctor works there. Hospital appointments take place at it (no car).
+HOSPITAL = ("east", "新竹居家醫療醫院 Hsinchu Home Care Hospital")
 DEPOTS = {"east": "東區車輛基地", "north": "西區車輛基地"}
 
 SPECIALTIES = [  # code, name, required equipment type
@@ -108,19 +113,25 @@ EQUIPMENT_NAMES = {
     "oxygen": "Oxygen cylinder", "aed": "Defibrillator (AED)", "wound_care": "Wound care kit",
 }
 FULL_DAY = [("09:00", "12:00", "regular"), ("14:00", "17:00", "regular")]
-# specialty, practice area, clinic, weekly availability: [(days, start, end, slot type)]
-DOCTORS: list[tuple[str, str, str, list[tuple[tuple[int, ...], str, str, str]]]] = [
-    ("FM", "east_side", "east", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
-    ("IM", "east_side", "east", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
-    ("PED", "citywide", "north", [((1, 3, 5), *slot) for slot in FULL_DAY]),
-    ("GER", "west_side", "xiangshan", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
-    ("CARD", "citywide", "east", [(WEEKDAYS, "09:00", "12:00", "regular"), (WEEKDAYS, "18:00", "20:00", "emergency")]),
-    ("FM", "west_side", "north", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
-    ("REHAB", "citywide", "xiangshan", [((2, 4), *slot) for slot in FULL_DAY]),
-    ("IM", "west_side", "north", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
-    ("PED", "east_side", "east", [(WEEKDAYS, "09:00", "12:00", "regular")]),
-    ("GER", "citywide", "xiangshan", [(WEEKDAYS, "13:00", "17:00", "regular")]),
+# specialty, practice area (home visits), weekly availability: [(days, start, end, slot type)]
+DOCTORS: list[tuple[str, str, list[tuple[tuple[int, ...], str, str, str]]]] = [
+    ("FM", "east_side", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
+    ("IM", "east_side", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
+    ("PED", "citywide", [((1, 3, 5), *slot) for slot in FULL_DAY]),
+    ("GER", "west_side", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
+    ("CARD", "citywide", [(WEEKDAYS, "09:00", "12:00", "regular"), (WEEKDAYS, "18:00", "20:00", "emergency")]),
+    ("FM", "west_side", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
+    ("REHAB", "citywide", [((2, 4), *slot) for slot in FULL_DAY]),
+    ("IM", "west_side", [(WEEKDAYS, *slot) for slot in FULL_DAY]),
+    ("PED", "east_side", [(WEEKDAYS, "09:00", "12:00", "regular")]),
+    ("GER", "citywide", [(WEEKDAYS, "13:00", "17:00", "regular")]),
 ]
+# RD-004 (FR v3): in person at the hospital or the home visit; an ID document on the video call.
+IDENTITY_CHECKS = {
+    "Hospital": "NHI card checked in person at the hospital",
+    "HomeVisit": "NHI card checked in person at the home visit",
+    "Remote": "ID document shown on the video call",
+}
 # plate, depot, equipment {type: status}
 CARS: list[tuple[str, str, dict[str, str]]] = [
     ("SYN-1001", "east", {"ecg": "ok", "bp_monitor": "ok", "oxygen": "ok", "aed": "ok"}),
@@ -172,7 +183,8 @@ CONDITIONS: list[tuple[str, str, str, str, str, list[tuple[str, str, str, int]],
 
 PRIVACY_NOTICE = """Privacy notice (version 1) - synthetic demo system
 
-Purpose: we collect your personal and medical data to schedule home visits and remote consultations,
+Purpose: we collect your personal and medical data to schedule hospital appointments, home visits and
+remote consultations,
 to keep your medical record, and to dispatch patrol cars in emergencies.
 Data categories: identity and contact details, home location, appointments, diagnoses, prescriptions,
 and images or videos you or your doctor upload with your consent.
@@ -284,6 +296,8 @@ class Seeder:
         self.slots: dict[tuple[int, datetime], int] = {}
         self.media_index = 0
         self.counts: dict[str, int] = defaultdict(int)
+        self.hospital_location = 0  # set by places()
+        self.demo_patients: set[int] = set()  # patients with a booking on the demo day
 
     # ---- small SQL helpers
     def one(self, sql: str, **params: Any) -> Any:
@@ -299,6 +313,17 @@ class Seeder:
             " set_config('app.status_note', :n, true), set_config('app.ip_address', '', true)",
             {"u": str(user_id), "p": purpose, "n": note},
         )
+
+    def place_of(self, patient: PatientInfo, modality: str) -> int:
+        """Where a visit happens: the hospital for hospital appointments, otherwise the patient's home."""
+        return self.hospital_location if modality == "Hospital" else patient.location_id
+
+    def video_link(self, modality: str) -> str | None:
+        """PAT-002: the hospital system's video-call link of a remote appointment (synthetic, example.org)."""
+        if modality != "Remote":
+            return None
+        token = "-".join("".join(self.rng.choice(string.ascii_lowercase) for _ in range(n)) for n in (3, 4, 3))
+        return f"https://meet.hospital.example.org/{token}"
 
     def point_in(self, box: tuple[float, float, float, float], margin: float = 0.002) -> tuple[float, float]:
         west, south, east, north = box
@@ -342,7 +367,7 @@ class Seeder:
             raise RuntimeError("processing purposes are missing: apply db/init/20_reference_data.sql first")
 
     def places(self) -> None:
-        """area polygons (patrol + practice), location points for clinics and depots."""
+        """area polygons (patrol + practice), location points for the hospital and the depots."""
         for key, (name, _, box, (required_from, required_to), _, _) in PATROL_AREAS.items():
             self.ids["area"][key] = self.one(
                 f"INSERT INTO area (area_name, area_type, required_from, required_to, geom)"
@@ -354,26 +379,25 @@ class Seeder:
                 f"INSERT INTO area (area_name, area_type, geom) VALUES (:n, 'practice', {envelope_sql(box)}) RETURNING area_id",
                 n=name,
             )
-        for area, name in CLINICS.items():
-            self.ids["clinic_location"][area] = self.location("clinic", f"{name} ({self.address(area)})", self.point_in(PATROL_AREAS[area][2]))
+        area, name = HOSPITAL
+        self.hospital_location = self.location("clinic", f"{name} ({self.address(area)})", self.point_in(PATROL_AREAS[area][2]))
         for area, name in DEPOTS.items():
             self.ids["depot"][area] = self.location("depot", f"{name} ({self.address(area)})", self.point_in(PATROL_AREAS[area][2]))
 
     def people_and_resources(self) -> None:
-        """clinic, doctor, patient (+ patient_location, notice_ack), crew_member, equipment, patrol_car, app_user."""
+        """the hospital (clinic), doctor, patient (+ patient_location, notice_ack), crew_member, equipment, patrol_car, app_user."""
         self.ids["user"]["admin"] = self.user("admin", "admin")
         self.ids["user"]["custodian"] = self.user("custodian", "custodian")
-        for area, name in CLINICS.items():
-            self.ids["clinic"][area] = self.one(
-                "INSERT INTO clinic (name, phone, location_id) VALUES (:n, :p, :l) RETURNING clinic_id",
-                n=name, p=self.fake.phone_number(), l=self.ids["clinic_location"][area],
-            )
-        for number, (specialty, practice, clinic, availability) in enumerate(DOCTORS, start=1):
+        hospital = self.one(
+            "INSERT INTO clinic (name, phone, location_id) VALUES (:n, :p, :l) RETURNING clinic_id",
+            n=HOSPITAL[1], p=self.fake.phone_number(), l=self.hospital_location,
+        )
+        for number, (specialty, practice, availability) in enumerate(DOCTORS, start=1):
             doctor_id = self.one(
                 "INSERT INTO doctor (full_name, license_no, specialty_code, phone, email, clinic_id, practice_area_id)"
                 " VALUES (:n, :lic, :s, :p, :e, :c, :a) RETURNING doctor_id",
                 n=self.fake.name(), lic=f"SYN-MD-{number:04d}", s=specialty, p=self.fake.phone_number(),
-                e=f"doctor{number:02d}@example.org", c=self.ids["clinic"][clinic], a=self.ids["practice"][practice],
+                e=f"doctor{number:02d}@example.org", c=hospital, a=self.ids["practice"][practice],
             )
             user_id = self.user(f"doctor{number:02d}", "doctor", doctor_id=doctor_id)
             self.doctors.append({"doctor_id": doctor_id, "user_id": user_id, "specialty": specialty,
@@ -542,11 +566,12 @@ class Seeder:
         window = self.ids["unavailable"].get(("doctor_id", doctor["doctor_id"]))
         return window is not None and start < window[1] and end > window[0]
 
-    def _pick_doctor(self, area: str, start: datetime, specialty: str | None = None) -> dict[str, Any] | None:
+    def _pick_doctor(self, area: str | None, start: datetime, specialty: str | None = None) -> dict[str, Any] | None:
+        """A free doctor with a slot at `start`; `area` None (hospital appointments) skips the practice-area check."""
         end = start + VISIT
         candidates = [
             d for d in self.doctors
-            if area in PRACTICE_AREAS[d["practice"]][2]
+            if (area is None or area in PRACTICE_AREAS[d["practice"]][2])
             and (specialty is None or d["specialty"] == specialty)
             and self._doctor_slot(d, start) is not None
             and self.calendar.free("doctor", d["doctor_id"], start, end)
@@ -569,19 +594,22 @@ class Seeder:
     def _book(self, patient: PatientInfo, doctor: dict[str, Any], start: datetime, modality: str,
               car_id: int | None, status: str, request_status: str = "booked") -> int:
         end = start + VISIT
+        place = self.place_of(patient, modality)
         request_id = self.one(
             "INSERT INTO care_request (patient_id, location_id, modality, window_start, window_end, specialty_code,"
             " status, submitted_by, submitted_at) VALUES (:p, :l, :m, :ws, :we, :s, :st, :u, :t) RETURNING request_id",
-            p=patient.patient_id, l=patient.location_id, m=modality, ws=start - timedelta(hours=1), we=end + timedelta(hours=1),
+            p=patient.patient_id, l=place, m=modality, ws=start - timedelta(hours=1), we=end + timedelta(hours=1),
             s=doctor["specialty"], st=request_status, u=patient.user_id, t=self.now - timedelta(days=self.rng.randint(2, 6)),
         )
         appointment_id = self.one(
             "INSERT INTO appointment (patient_id, doctor_id, patrol_car_id, location_id, slot_id, care_request_id, modality,"
-            " scheduled_start, scheduled_end, status) VALUES (:p, :d, :c, :l, :sl, :r, :m, :s, :e, :st) RETURNING appointment_id",
-            p=patient.patient_id, d=doctor["doctor_id"], c=car_id, l=patient.location_id, sl=self._doctor_slot(doctor, start),
-            r=request_id, m=modality, s=start, e=end, st=status,
+            " scheduled_start, scheduled_end, status, video_link)"
+            " VALUES (:p, :d, :c, :l, :sl, :r, :m, :s, :e, :st, :v) RETURNING appointment_id",
+            p=patient.patient_id, d=doctor["doctor_id"], c=car_id, l=place, sl=self._doctor_slot(doctor, start),
+            r=request_id, m=modality, s=start, e=end, st=status, v=self.video_link(modality),
         )
         if status in ("requested", "confirmed"):
+            self.demo_patients.add(patient.patient_id)
             self.calendar.book("doctor", doctor["doctor_id"], start, end)
             if car_id:
                 self.calendar.book("car", car_id, start, end)
@@ -589,7 +617,7 @@ class Seeder:
         return appointment_id
 
     def appointments(self) -> None:
-        """care_request + appointment on the demo day: home visits per area, remote visits, conflicts, open requests."""
+        """care_request + appointment on the demo day: home visits per area, hospital and remote visits, conflicts, open requests."""
         by_area: dict[str, list[PatientInfo]] = defaultdict(list)
         for patient in self.patients[:-1]:  # the last patient's account is deactivated
             by_area[patient.area].append(patient)
@@ -615,7 +643,7 @@ class Seeder:
                     continue
                 car_id = self._covering_car(area, start)
                 # No car covers the place at that time: the visit stays "requested" and SD-006 lists it.
-                self._book(patient, doctor, start, "Offline", car_id, "confirmed" if car_id else "requested")
+                self._book(patient, doctor, start, "HomeVisit", car_id, "confirmed" if car_id else "requested")
 
         for clock_time in ("10:30", "11:30", "14:30"):
             patient = next(remote_patients)
@@ -624,28 +652,39 @@ class Seeder:
             if doctor:
                 self.ids["remote_demo"].append((patient, self._book(patient, doctor, start, "Remote", None, "confirmed")))
 
-        # A cancelled and a rescheduled booking (no longer block their slots).
-        spare = by_area["xiangshan"][-1]
-        doctor = self._pick_doctor("xiangshan", at(day, "11:00", self.tz)) or self.doctors[3]
-        self._book(spare, doctor, at(day, "11:00", self.tz), "Offline", None, "cancelled", "cancelled")
-        self._book(spare, doctor, at(day, "11:30", self.tz), "Remote", None, "rescheduled", "cancelled")
-
         # Open care requests that the scheduler cannot fully meet (GFR-007 ... GFR-010, SD-006).
         minor = next(p for p in self.patients[:-1] if p.guardian)
         open_requests = [
             (by_area["east"][-1], "Remote", "09:00", "10:00", "FM", east_fm["doctor_id"], "Wants the same family doctor as last time."),
-            (by_area["north"][-1], "Offline", "15:00", "17:00", "GER", None, "Afternoon home visit; North has no car then on Mon/Wed/Fri."),
-            (by_area["east"][-2], "Offline", "12:00", "14:00", "CARD", None, "Needs an ECG: one East car's ECG is broken."),
-            (by_area["xiangshan"][-2], "Offline", "16:00", "18:00", "PED", None, "Xiangshan's car is in maintenance from 16:00."),
-            (by_area["science_park"][-1], "Offline", "13:00", "15:00", "FM", None, "Science Park has no car in the afternoon."),
+            (by_area["north"][-1], "HomeVisit", "15:00", "17:00", "GER", None, "Afternoon home visit; North has no car then on Mon/Wed/Fri."),
+            (by_area["east"][-2], "HomeVisit", "12:00", "14:00", "CARD", None, "Needs an ECG: one East car's ECG is broken."),
+            (by_area["xiangshan"][-2], "HomeVisit", "16:00", "18:00", "PED", None, "Xiangshan's car is in maintenance from 16:00."),
+            (by_area["science_park"][-1], "HomeVisit", "13:00", "15:00", "FM", None, "Science Park has no car in the afternoon."),
             (minor, "Remote", "10:00", "12:00", "PED", None, "Guardian requests a video consultation."),
+            (by_area["north"][-2], "Hospital", "09:00", "10:00", "CARD", None, "Comes to the hospital for an ECG; cardiology is busy then."),
         ]
+
+        # Hospital appointments (FR v3): at the hospital, no patrol car, any doctor with a free slot.
+        waiting = {patient.patient_id for patient, *_ in open_requests}
+        for clock_time in ("09:00", "10:30", "14:00", "15:30"):
+            patient = next(p for p in self.patients[:-1] if p.patient_id not in self.demo_patients | waiting)
+            start = at(day, clock_time, self.tz)
+            doctor = self._pick_doctor(None, start)
+            if doctor:
+                self._book(patient, doctor, start, "Hospital", None, "confirmed")
+
+        # A cancelled and a rescheduled booking (no longer block their slots).
+        spare = by_area["xiangshan"][-1]
+        doctor = self._pick_doctor("xiangshan", at(day, "11:00", self.tz)) or self.doctors[3]
+        self._book(spare, doctor, at(day, "11:00", self.tz), "HomeVisit", None, "cancelled", "cancelled")
+        self._book(spare, doctor, at(day, "11:30", self.tz), "Remote", None, "rescheduled", "cancelled")
+
         for patient, modality, start, end, specialty, preferred, notes in open_requests:
             self.run(
                 "INSERT INTO care_request (patient_id, location_id, modality, window_start, window_end, specialty_code,"
                 " preferred_doctor_id, notes, status, submitted_by, submitted_at)"
                 " VALUES (:p, :l, :m, :ws, :we, :s, :d, :n, 'open', :u, :t)",
-                {"p": patient.patient_id, "l": patient.location_id, "m": modality, "ws": at(day, start, self.tz),
+                {"p": patient.patient_id, "l": self.place_of(patient, modality), "m": modality, "ws": at(day, start, self.tz),
                  "we": at(day, end, self.tz), "s": specialty, "d": preferred, "n": notes, "u": patient.user_id,
                  "t": self.now - timedelta(hours=self.rng.randint(2, 30))},
             )
@@ -654,7 +693,7 @@ class Seeder:
     # ---- clinical records
     def _consent(self, patient: PatientInfo, appointment_id: int | None, kind: str, given_at: datetime,
                  withdrawn_at: datetime | None = None) -> None:
-        purpose = {"diagnosis": "clinical_record", "recording": "recording", "sharing": "sharing"}[kind]
+        purpose = {"diagnosis": "telemedicine", "recording": "recording", "sharing": "sharing"}[kind]
         method = self.rng.choice(["e_signature", "checkbox", "verbal_recorded", "paper_scanned"])
         who, relationship = (patient.guardian, "guardian") if patient.guardian else (patient.name, "self")
         self.run(
@@ -668,16 +707,17 @@ class Seeder:
     def _appointment(self, patient: PatientInfo, doctor: dict[str, Any], start: datetime, modality: str) -> int:
         """A past, completed visit (past visits keep no car: the car schedules only cover the next 14 days)."""
         return self.one(
-            "INSERT INTO appointment (patient_id, doctor_id, location_id, modality, scheduled_start, scheduled_end, status)"
-            " VALUES (:p, :d, :l, :m, :s, :e, 'done') RETURNING appointment_id",
-            p=patient.patient_id, d=doctor["doctor_id"], l=patient.location_id, m=modality, s=start, e=start + VISIT,
+            "INSERT INTO appointment (patient_id, doctor_id, location_id, modality, scheduled_start, scheduled_end, status,"
+            " video_link) VALUES (:p, :d, :l, :m, :s, :e, 'done', :v) RETURNING appointment_id",
+            p=patient.patient_id, d=doctor["doctor_id"], l=self.place_of(patient, modality), m=modality, s=start,
+            e=start + VISIT, v=self.video_link(modality),
         )
 
     def _diagnosis(self, patient: PatientInfo, doctor: dict[str, Any], start: datetime, modality: str, *,
                    signed: str | None = "doctor", status: str = "current", human_trial: bool = False,
                    appointment: bool = True) -> tuple[int, date | None]:
         appointment_id = self._appointment(patient, doctor, start, modality) if appointment else None
-        if appointment_id:
+        if appointment_id and modality == "Remote":  # telemedicine consent before the call (RD-002, RD-006)
             self._consent(patient, appointment_id, "diagnosis", start - timedelta(minutes=10))
         adult = (start.date() - patient.birth_date).days >= 18 * 365
         conditions = [c for c in CONDITIONS if adult or c[6]]
@@ -694,7 +734,7 @@ class Seeder:
             ),
             {"p": patient.patient_id, "d": doctor["doctor_id"], "a": appointment_id, "m": modality, "t": diagnosed_at,
              "sy": symptoms, "icd": icd, "dn": disease, "su": summary, "tr": treatment, "st": status,
-             "idm": "NHI card shown on video" if modality == "Remote" else "NHI card checked at the home visit",
+             "idm": IDENTITY_CHECKS[modality],
              "sig": signed, "sat": diagnosed_at + timedelta(hours=2) if signed else None, "ht": human_trial},
         ).one()
         self.run(
@@ -736,15 +776,16 @@ class Seeder:
             patient = adults[index % len(adults)]
             doctor = self.rng.choice(self.doctors)
             start = at(seven_years_ago + timedelta(days=days_left), "10:00", self.tz)
-            diagnosis_id, _ = self._diagnosis(patient, doctor, start, "Offline", status="past")
+            diagnosis_id, _ = self._diagnosis(patient, doctor, start, ("Hospital", "HomeVisit")[index % 2], status="past")
             if index in (0, 3):  # evidence stored on the day: expires with the record (image retention rule)
                 self._consent(patient, None, "recording", start - timedelta(minutes=15))
                 self._evidence("image", doctor["user_id"], diagnosis_id, None, start, start + timedelta(minutes=40))
         # A child's record from 7 years ago is kept until 7 years after the patient turns 18 (DM-001).
         child = max(minors, key=lambda p: p.birth_date.toordinal() * -1)  # the oldest minor
-        self._diagnosis(child, self.doctors[2], at(seven_years_ago + timedelta(days=5), "10:00", self.tz), "Offline", status="past")
+        self._diagnosis(child, self.doctors[2], at(seven_years_ago + timedelta(days=5), "10:00", self.tz), "Hospital", status="past")
 
-        # Recent history: 1-3 visits per patient in the last two years, remote ones with video evidence.
+        # Recent history: 1-3 visits per patient in the last two years, of all three services (RD-001);
+        # remote ones with video evidence, hospital and home visits with images.
         for patient in patients:
             for _ in range(self.rng.randint(1, 3)):
                 eligible = [d for d in self.doctors if patient.area in PRACTICE_AREAS[d["practice"]][2]]
@@ -754,7 +795,7 @@ class Seeder:
                 if start < patient.registered_at:
                     start = patient.registered_at + timedelta(days=2)
                     start = start.replace(hour=10, minute=0, second=0, microsecond=0)
-                modality = "Remote" if self.rng.random() < 0.4 else "Offline"
+                modality = self.rng.choices(("Hospital", "HomeVisit", "Remote"), weights=(4, 3, 3))[0]
                 diagnosis_id, _ = self._diagnosis(patient, doctor, start, modality)
                 if (self.today - day).days > 60 and self.rng.random() < 0.5:
                     self.act_as(doctor["user_id"], note="Resolved at the follow-up visit.")
@@ -770,7 +811,7 @@ class Seeder:
             doctor = self.rng.choice([d for d in self.doctors if patient.area in PRACTICE_AREAS[d["practice"]][2]])
             self._diagnosis(patient, doctor, at(self.today - timedelta(days=2), "15:00", self.tz), "Remote", signed=signature)
         # DM-001: a record linked to a human trial has no retention end date.
-        self._diagnosis(patients[3], self.doctors[4], at(self.today - timedelta(days=40), "10:00", self.tz), "Offline",
+        self._diagnosis(patients[3], self.doctors[4], at(self.today - timedelta(days=40), "10:00", self.tz), "Hospital",
                         human_trial=True)
 
         # Upcoming remote appointments (RD-008): consents, and patient uploads waiting for the doctor.
@@ -846,7 +887,7 @@ def check(session: Session, tz: ZoneInfo) -> bool:
     q = lambda sql, **params: session.execute(text(sql), params).scalar_one()  # noqa: E731
     demo = session.execute(text(
         "SELECT (scheduled_start AT TIME ZONE current_setting('TimeZone'))::date FROM appointment"
-        " WHERE modality = 'Offline' AND status IN ('requested', 'confirmed') AND scheduled_start > now()"
+        " WHERE modality = 'HomeVisit' AND status IN ('requested', 'confirmed') AND scheduled_start > now()"
         " GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1")).scalar_one_or_none()
     per_area = session.execute(text(
         "SELECT a.area_name, count(DISTINCT pl.patient_id) AS n FROM area a"
@@ -857,10 +898,22 @@ def check(session: Session, tz: ZoneInfo) -> bool:
     visits = session.execute(text(
         "SELECT a.area_name, count(*) AS n FROM appointment ap JOIN location l ON l.location_id = ap.location_id"
         " JOIN area a ON a.area_type = 'patrol' AND ST_Covers(a.geom, l.geom)"
-        " WHERE ap.modality = 'Offline' AND ap.status IN ('requested', 'confirmed')"
+        " WHERE ap.modality = 'HomeVisit' AND ap.status IN ('requested', 'confirmed')"
         " AND (ap.scheduled_start AT TIME ZONE current_setting('TimeZone'))::date = :d"
         " GROUP BY a.area_id, a.area_name ORDER BY a.area_id"), {"d": demo}).all() if demo else []
+    services = session.execute(text(
+        "SELECT modality, count(*) AS n FROM appointment WHERE status IN ('requested', 'confirmed')"
+        " AND (scheduled_start AT TIME ZONE current_setting('TimeZone'))::date = :d GROUP BY 1 ORDER BY 1"),
+        {"d": demo}).all() if demo else []
+    diagnosed = session.execute(text("SELECT modality, count(*) AS n FROM diagnosis GROUP BY 1 ORDER BY 1")).all()
     items = [
+        ("one hospital, where every doctor works", q("SELECT count(*) FROM clinic") == 1
+         and q("SELECT count(*) FROM doctor WHERE clinic_id IS DISTINCT FROM (SELECT min(clinic_id) FROM clinic)") == 0, None),
+        ("hospital, home visit and remote appointments on the demo day", len(services) == 3,
+         ", ".join(f"{r.modality} {r.n}" for r in services)),
+        ("a video-call link on every remote appointment, and only there", q(
+            "SELECT count(*) FROM appointment WHERE (modality = 'Remote') <> (video_link IS NOT NULL)") == 0
+         and q("SELECT count(*) FROM appointment WHERE modality = 'Remote'") > 0, None),
         ("patients in several patrol areas", len(per_area) >= 2, ", ".join(f"{r.area_name} {r.n}" for r in per_area)),
         ("minors (with guardians)", q("SELECT count(*) FROM patient WHERE birth_date > current_date - interval '18 years'"
                                       " AND guardian_name IS NOT NULL") > 0, None),
@@ -882,6 +935,11 @@ def check(session: Session, tz: ZoneInfo) -> bool:
             " AND a.status IN ('requested', 'confirmed')"
             " AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(r.window_start, r.window_end)"
             " WHERE r.status = 'open'") > 0, None),
+        ("diagnoses of all three services (RD-001)", len(diagnosed) == 3, ", ".join(f"{r.modality} {r.n}" for r in diagnosed)),
+        ("a telemedicine consent before every remote diagnosis", q(
+            "SELECT count(*) FROM diagnosis d WHERE d.modality = 'Remote' AND NOT EXISTS (SELECT 1 FROM consent c"
+            " WHERE c.patient_id = d.patient_id AND c.consent_type = 'diagnosis' AND c.given_at <= d.diagnosed_at"
+            " AND (c.appointment_id IS NULL OR c.appointment_id = d.appointment_id))") == 0, None),
         ("diagnoses expiring within 30 days", q(
             "SELECT count(*) FROM diagnosis WHERE retention_until BETWEEN current_date AND current_date + 30") > 0, None),
         ("evidence files expiring within 30 days", q(

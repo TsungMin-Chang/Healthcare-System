@@ -4921,10 +4921,10 @@
     "/api/patients/{patient_id}/diagnoses": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "A patient's diagnoses in time order (remote first) with doctor, treatment, medication, evidence and viewers",
-        "description": "Reads through the logged `SECURITY DEFINER` function so each record read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\nA refused request is logged as a denied view of each of the patient's diagnoses.\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
+        "summary": "A patient's diagnoses in time order with doctor, treatment, medication, evidence and viewers",
+        "description": "All three services, or one with `modality` (`Hospital`, `HomeVisit`, `Remote`); `Remote` is the\ncourse spec query \"all remote diagnoses in time order\". Remote diagnoses carry their\nappointment's `video_link`. Reads through the logged `SECURITY DEFINER` function so each\nrecord read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\nA refused request is logged as a denied view of each of the patient's diagnoses.\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
         "operationId": "get_patient_diagnoses",
         "security": [
           {
@@ -4955,10 +4955,10 @@
                   "type": "null"
                 }
               ],
-              "description": "RD-001 lists remote diagnoses first; filter here.",
+              "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order.",
               "title": "Modality"
             },
-            "description": "RD-001 lists remote diagnoses first; filter here."
+            "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order."
           },
           {
             "name": "status",
@@ -5054,10 +5054,10 @@
     "/api/diagnoses": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "Record a remote diagnosis linked to an appointment",
-        "description": "Requires an identity check method (RD-004) and an active diagnosis consent (DM-007,\n409 `consent_required` otherwise). The doctor comes from the token and must be the\nappointment's doctor. One diagnosis per appointment (409 `diagnosis_exists`); the\nappointment must be for this patient (409 `appointment_mismatch`), not cancelled and of\nthe same modality. `retention_until` is set by the database trigger (DM-001). The record\nstarts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
+        "summary": "Record the diagnosis of a hospital, home visit or remote appointment",
+        "description": "The service comes from the appointment (`modality` may be left out; a different one is\n409 `modality_mismatch`). Every diagnosis needs an identity check method (RD-004): in person\nfor hospital and home visits, an ID document on the video call for remote ones. A remote\ndiagnosis also needs the patient's telemedicine consent (`consent_type` `diagnosis`) given\nbefore the call and still active (409 `consent_required`); hospital and home visits rely on\nthe hospital's normal consent. The doctor comes from the token and must be the\nappointment's doctor. One diagnosis per appointment (409 `diagnosis_exists`); the\nappointment must be for this patient (409 `appointment_mismatch`) and not cancelled.\n`retention_until` is set by the database trigger (DM-001). The record starts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
         "operationId": "create_diagnosis",
         "requestBody": {
           "content": {
@@ -5160,7 +5160,7 @@
     "/api/diagnoses/{diagnosis_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Get one diagnosis (logged read)",
         "description": "**Requirements:** RD-001, RD-007, RD-009\n\n**Roles:** doctor, patient",
@@ -5256,7 +5256,7 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Edit an unsigned diagnosis; signed records return 409 `record_signed`",
         "description": "Only the diagnosing doctor may edit. `medications`, when given, replaces the whole list.\nThe database logs the edit.\n\n**Requirements:** RD-002, RD-009, DM-005\n\n**Roles:** doctor",
@@ -5373,7 +5373,7 @@
     "/api/diagnoses/{diagnosis_id}/status-changes": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "History of status changes of a diagnosis",
         "description": "**Requirements:** RD-005\n\n**Roles:** doctor, patient",
@@ -5471,7 +5471,7 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Change a diagnosis status (current -> past), keeping the history row in the same transaction",
         "description": "The database trigger writes the history row with the doctor and the notes. Setting the\nstatus it already has returns 409 `status_unchanged`.\n\n**Requirements:** RD-005\n\n**Roles:** doctor",
@@ -5586,7 +5586,7 @@
     "/api/diagnoses/{diagnosis_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence files of a diagnosis with who viewed or downloaded each, and when",
         "description": "**Requirements:** RD-001, RD-003\n\n**Roles:** doctor, patient",
@@ -5685,7 +5685,7 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Upload an image or video and link it to the diagnosis",
         "description": "Checks type, content and size (413 above `EVIDENCE_MAX_BYTES`), requires recording consent\n(DM-007), hashes with SHA-256 (DM-010), encrypts at rest outside the database (DM-011) and\nlogs the upload. Signed diagnoses take no new files (409 `record_signed`).\n\n**Requirements:** RD-003, RD-009, DM-007, DM-010, DM-011\n\n**Roles:** doctor",
@@ -5824,7 +5824,7 @@
     "/api/appointments/{appointment_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Files the patient uploaded for an appointment, before or during the diagnosis",
         "description": "**Requirements:** RD-008\n\n**Roles:** doctor, patient",
@@ -5922,7 +5922,7 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Patient uploads symptom images/videos for an upcoming or current remote appointment",
         "description": "Only for the patient's own remote appointments that are requested or confirmed and not\nover (409 `not_remote` / `appointment_closed`); needs recording consent (DM-007).\n\n**Requirements:** RD-008, DM-007, DM-010, DM-011\n\n**Roles:** patient",
@@ -6060,7 +6060,7 @@
     "/api/evidence-files/{evidence_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence file metadata: hash, size, timestamps, integrity and retention",
         "description": "**Requirements:** RD-001, DM-010\n\n**Roles:** custodian, doctor, patient",
@@ -6156,7 +6156,7 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Attach a patient-uploaded file to a diagnosis of the same appointment",
         "description": "Only the diagnosing doctor; the file must come from the diagnosis's appointment\n(409 `appointment_mismatch`) and not belong to another diagnosis (409 `already_attached`).\n\n**Requirements:** RD-008\n\n**Roles:** doctor",
@@ -6271,7 +6271,7 @@
     "/api/evidence-files/{evidence_id}/content": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Download (decrypt and stream) an evidence file after re-verifying its hash",
         "description": "A hash mismatch marks the file `mismatch` and returns 409 `integrity_mismatch`; a missing\nfile is marked `missing` (409 `file_missing`). Every attempt, allowed or denied, is logged.\nFiles are never served from a public URL.\n\n**Requirements:** RD-009, DM-010, DM-011, SY-003\n\n**Roles:** doctor, patient",
@@ -6403,7 +6403,7 @@
     "/api/patients/{patient_id}/consents": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "All consents of a patient, including withdrawn ones",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, doctor, patient",
@@ -6502,7 +6502,7 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Record consent for diagnosis, recording or sharing: who, relationship, method, purpose",
         "description": "`proof` holds the signature or the acknowledged text; it is stored but never returned.\n`given_at` is the database time.\n\n**Requirements:** RD-006, DM-006\n\n**Roles:** admin, patient",
@@ -6609,7 +6609,7 @@
     "/api/patients/{patient_id}/consents/{consent_id}/withdrawal": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Withdraw a consent. Stops future recording/sharing; retained records are kept (DM-001)",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, patient",
@@ -6725,7 +6725,7 @@
     "/api/patients/{patient_id}/consent-status": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Whether an active consent covers a scope, so the UI can enable recording/upload buttons",
         "description": "**Requirements:** DM-007\n\n**Roles:** admin, doctor, patient",
@@ -6847,7 +6847,7 @@
     "/api/access-logs": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Query the append-only access log by record, user, action, outcome and time",
         "description": "Custodians and administrators see the whole log; doctors only the log of a diagnosis or\nevidence file of their own patients (filter by `diagnosis_id` or `evidence_id`).\n\n**Requirements:** RD-009\n\n**Roles:** admin, custodian, doctor",
@@ -15852,7 +15852,7 @@
               }
             ],
             "title": "Patrol Car Id",
-            "description": "Required for offline (home visit) requests."
+            "description": "Required for home visit requests."
           }
         },
         "additionalProperties": false,
@@ -15946,6 +15946,18 @@
           },
           "status": {
             "$ref": "#/components/schemas/AppointmentStatus"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "PAT-002: the hospital system's video-call link (remote appointments only)."
           },
           "updated_at": {
             "type": "string",
@@ -16445,7 +16457,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set for offline (home visit) requests."
+            "description": "Set for home visit requests."
           },
           "previous_doctor": {
             "type": "boolean",
@@ -16993,7 +17005,8 @@
       "ConsentCreate": {
         "properties": {
           "consent_type": {
-            "$ref": "#/components/schemas/ConsentType"
+            "$ref": "#/components/schemas/ConsentType",
+            "description": "`diagnosis`: the explicit telemedicine consent a remote diagnosis needs before the call (hospital and home visits rely on the hospital's normal consent). `recording`: images or video. `sharing`: data sharing."
           },
           "purpose_code": {
             "type": "string",
@@ -18139,11 +18152,18 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Appointment Id",
-            "description": "RD-002: a remote diagnosis is linked to an appointment."
+            "description": "RD-002: the appointment (hospital, home visit or remote) this diagnosis records."
           },
           "modality": {
-            "$ref": "#/components/schemas/Modality",
-            "default": "Remote"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Modality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service. Defaults to the appointment's; if given, it must match (409 `modality_mismatch`)."
           },
           "diagnosed_at": {
             "anyOf": [
@@ -18163,9 +18183,10 @@
             "maxLength": 200,
             "minLength": 3,
             "title": "Identity Check Method",
-            "description": "RD-004, e.g. 'NHI card shown on video'.",
+            "description": "RD-004: how the patient's identity was checked. Hospital and home visits: in person, e.g. the NHI card. Remote: an ID document shown on the video call.",
             "examples": [
-              "NHI card shown on video"
+              "NHI card checked in person",
+              "ID document shown on the video call"
             ]
           },
           "symptoms": {
@@ -18282,6 +18303,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -18441,7 +18474,7 @@
             },
             "type": "array",
             "title": "Diagnoses",
-            "description": "Remote first, then by diagnosed_at."
+            "description": "In time order (diagnosed_at)."
           }
         },
         "type": "object",
@@ -18477,6 +18510,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -20493,7 +20538,8 @@
       "Modality": {
         "type": "string",
         "enum": [
-          "Offline",
+          "Hospital",
+          "HomeVisit",
           "Remote"
         ],
         "title": "Modality"
@@ -23754,7 +23800,7 @@
               }
             ],
             "title": "Appointment Ids",
-            "description": "Stops to visit. Default: the car's offline appointments in the area that day."
+            "description": "Stops to visit. Default: the car's home visit appointments in the area that day."
           },
           "optimize_for": {
             "type": "string",
@@ -25523,8 +25569,8 @@
       "description": "Care requests, graph options and booking, appointments, graph exploration and sync (PAT-002, GFR-001 ... GFR-012, ADM-001)."
     },
     {
-      "name": "Remote diagnosis",
-      "description": "Diagnoses, evidence files, consent, access log (RD-001 ... RD-009)."
+      "name": "Diagnosis records",
+      "description": "Diagnoses of hospital, home and remote visits, evidence files, consent, access log (RD-001 ... RD-009)."
     },
     {
       "name": "Records management",

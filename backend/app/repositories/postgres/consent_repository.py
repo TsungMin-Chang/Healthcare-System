@@ -60,6 +60,25 @@ class ConsentRepository(PostgresRepository):
         """DM-007: the consent_id that covers this scope now, via the database function `has_consent`."""
         return self.check(patient_id, consent_type, appointment_id)[0]
 
+    def active_consent_given_by(
+        self, patient_id: int, consent_type: str, appointment_id: int | None, at: datetime | None
+    ) -> int | None:
+        """Like `active_consent`, but the consent must have been given no later than `at` (default: now).
+
+        RD-002: a remote diagnosis needs the telemedicine consent before the call, so a consent given
+        after the diagnosis time does not count.
+        """
+        return self.session.execute(
+            text(
+                "SELECT c.consent_id FROM consent c"
+                " WHERE c.patient_id = :patient_id AND c.consent_type = :consent_type AND c.withdrawn_at IS NULL"
+                "   AND c.given_at <= coalesce(CAST(:at AS timestamptz), now())"
+                "   AND (c.appointment_id IS NULL OR c.appointment_id = :appointment_id)"
+                " ORDER BY c.given_at DESC, c.consent_id DESC LIMIT 1"
+            ),
+            {"patient_id": patient_id, "consent_type": str(consent_type), "appointment_id": appointment_id, "at": at},
+        ).scalar_one_or_none()
+
     def check(self, patient_id: int, consent_type: str, appointment_id: int | None) -> tuple[int | None, datetime]:
         """(consent_id or None, database time of the check)."""
         row = self.session.execute(

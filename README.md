@@ -11,8 +11,8 @@ with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
 **Status.** The API contract is complete (147 operations, see `docs/openapi.json`).
 Implemented:
 
-* the **remote diagnosis module** (RD-001 ... RD-009: diagnoses, status history, evidence files,
-  consent, access log; 18 endpoints);
+* the **diagnosis records module** (RD-001 ... RD-009: diagnoses of hospital, home visit and
+  remote appointments, status history, evidence files, consent, access log; 18 endpoints);
 * the **system requirements** (SY-001 ... SY-005):
   * login, logout and accounts, with revocable sessions (SY-002);
   * the plan change log (SY-001);
@@ -23,8 +23,8 @@ Implemented:
 Every other endpoint returns `501 Not Implemented` with the requirement IDs it serves.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md),
-[`design/database_design.md`](design/database_design.md).
+[`docs/functional_requirements_v3.md`](docs/functional_requirements_v3.md) (current; v2 is kept for its
+change history), [`design/database_design.md`](design/database_design.md).
 
 ## Quick start
 
@@ -48,7 +48,7 @@ On first start:
   2. `db/init/20_reference_data.sql` (retention rules and processing purposes; without them no
      diagnosis or consent can be saved);
   3. `db/init/30_app_role.sql`, which creates the API's login role `POSTGRES_APP_USER`
-     (see "Remote diagnosis and the access log" below).
+     (see "Diagnosis records and the access log" below).
 * The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
 
 Both happen **only when the data volumes are empty**. After changing the design, reset with
@@ -60,6 +60,13 @@ reset (the schema itself cannot):
 docker compose up -d postgres   # recreates the container so it sees the files; data is kept
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/30_app_role.sql'
+```
+
+Schema changes made after a database was created come as migrations in `db/migrations`, applied
+once without a reset. FR v3 (the three services and the remote video-call link) needs:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   < db/migrations/v3_services_video_link.sql
 ```
 
 `.env` needs `POSTGRES_APP_PASSWORD` and `EVIDENCE_ENCRYPTION_KEY` (64 hex characters; generate
@@ -164,7 +171,18 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   Failed rows are retried, and answers built from stale entities carry `graph_may_be_stale`.
   Bookings always re-check conflicts in PostgreSQL (EXCLUDE constraints).
 
-### Remote diagnosis and the access log (RD-001 ... RD-009)
+### Diagnosis records and the access log (RD-001 ... RD-009)
+
+* **Three services (FR v3).** `appointment.modality`, `care_request.modality` and
+  `diagnosis.modality` are `Hospital` (at the hospital, no car), `HomeVisit` (the doctor rides in
+  the patrol car) or `Remote` (video call). A diagnosis takes the service of its appointment.
+  Retention, signing, hashing and the access log apply to all three. The telemedicine rules
+  apply to remote diagnoses only: they need the patient's consent (`consent_type` `diagnosis`)
+  given before the call, and the identity check is an ID document shown on the video call. Remote
+  appointments carry the hospital system's `video_link` (an `https://` link; the database
+  refuses one on any other appointment), and remote diagnoses return it. `GET
+  /api/patients/{id}/diagnoses` lists diagnoses in time order; `?modality=Remote` gives the course
+  spec query "all remote diagnoses in time order".
 
 * **The database enforces the access log.** The API logs in as `POSTGRES_APP_USER`, which has
   no SELECT on clinical content (diagnoses, medications, status history, evidence metadata).
@@ -179,8 +197,9 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
 * **Row rules** (`services/clinical_access.py`): patients see only their own records; doctors
   see patients they have an appointment with or have diagnosed. A refused request is logged as
   `denied` and committed before the 403.
-* **Consent first** (`has_consent`, DM-007): a diagnosis needs an active diagnosis consent,
-  an upload an active recording consent, for the appointment or standing.
+* **Consent first** (DM-007): a remote diagnosis needs an active telemedicine consent given
+  before the call, and every upload (any service) an active recording consent, for the
+  appointment or standing. Hospital and home visits rely on the hospital's normal consent.
 * **Evidence files** (`core/storage.py`): type and content checks, SHA-256 of the plaintext,
   AES-256-GCM in 1 MiB chunks under `EVIDENCE_DIR`; every download is decrypted and re-hashed
   first, and a mismatch marks the file `mismatch` (409).
@@ -224,15 +243,17 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   the host's clock, so keep the host's time synchronization (NTP) on.
 * **Synthetic data (SY-005).** `docker compose --profile seed run --rm seed` loads a
   reproducible demo dataset (`--seed`, default 42). It covers:
+  * one hospital, where all 10 doctors work;
   * 40 patients in four patrol areas of Hsinchu, including minors and one who moved;
   * 10 doctors with slots for 14 days;
   * 5 cars with crew shifts and equipment, one item broken and one expired;
   * overlapping and uncovered patrol schedules;
   * unavailable doctor, car and nurse windows, and conflicting care requests;
-  * home visits in every area on the demo day (the next weekday);
-  * about 100 diagnoses, some 7 years old (expiring within 30 days, or already past retention),
-    unsigned and human-trial records;
-  * consents, one of them withdrawn;
+  * all three services on the demo day (the next weekday): home visits in every area, hospital
+    appointments, and remote appointments with video-call links;
+  * about 100 diagnoses of all three services, some 7 years old (expiring within 30 days, or
+    already past retention), unsigned and human-trial records;
+  * a telemedicine consent before every remote diagnosis, recording consents, one of them withdrawn;
   * encrypted image and video evidence, including patient uploads.
 
   It runs as the database owner, in one transaction, and refuses a database that already has
@@ -312,8 +333,9 @@ Paths are relative to `/api`, except `/health`.
 | GFR-010 | Show all feasible options, each a combination of doctor, time slot, and (for ... | `/appointments/{appointment_id}/alternatives` GET<br>`/care-requests/{request_id}/options` GET |
 | GFR-011 | Book it as an appointment in PostgreSQL in one transaction, re-checking for ... | `/appointments` POST<br>`/appointments/{appointment_id}` PATCH |
 | GFR-012 | An authorized user shall be able to view the relationships of a selected ... | `/graph/neighborhoods` GET |
-| RD-001 | List all of the patient's diagnoses (remote diagnoses first, filterable by ... | `/diagnoses/{diagnosis_id}` GET<br>`/diagnoses/{diagnosis_id}/evidence-files` GET<br>`/evidence-files/{evidence_id}` GET<br>`/patients/{patient_id}/diagnoses` GET |
-| RD-002 | Provide a page for the doctor to record a remote diagnosis linked to an ... | `/diagnoses` POST<br>`/diagnoses/{diagnosis_id}` PATCH |
+| GFR-013 | Propose available doctors (on duty, not unavailable, right specialty when one ... | **none** (see below) |
+| RD-001 | List all of the patient's diagnoses (filterable by service: hospital, home ... | `/diagnoses/{diagnosis_id}` GET<br>`/diagnoses/{diagnosis_id}/evidence-files` GET<br>`/evidence-files/{evidence_id}` GET<br>`/patients/{patient_id}/diagnoses` GET |
+| RD-002 | Provide a page for the doctor to record a diagnosis (hospital, home care visit ... | `/diagnoses` POST<br>`/diagnoses/{diagnosis_id}` PATCH |
 | RD-003 | Allow the doctor to upload evidence files (images or videos) and link them to ... | `/diagnoses/{diagnosis_id}/evidence-files` GET, POST |
 | RD-004 | Require the doctor to confirm the patient's identity and record the method used ... | `/diagnoses` POST |
 | RD-005 | Allow the doctor to update a diagnosis status (current → past) and shall keep a ... | `/diagnoses/{diagnosis_id}/status-changes` GET, POST |
@@ -344,12 +366,12 @@ Paths are relative to `/api`, except `/health`.
 | RT-009 | The administrator shall be able to mark a patrol car unavailable for a time ... | `/resource-unavailabilities` GET, POST<br>`/resource-unavailabilities/{unavailability_id}` DELETE |
 | RT-010 | Propose reassigning its remaining visits to other patrol cars covering the same ... | `/reassignment-proposals` GET<br>`/reassignments` POST |
 | RT-011 | Notify a patient when their appointment time or the patrol car's ETA changes by ... | `/notifications` GET<br>`/notifications/{notification_id}` PATCH |
-| RT-012 | Notify a patient when the doctor becomes unavailable for their appointment and ... | `/appointments/{appointment_id}` PATCH<br>`/appointments/{appointment_id}/alternatives` GET<br>`/notifications` GET<br>`/notifications/{notification_id}` PATCH |
+| RT-012 | Notify a patient when their appointment cannot be kept, because the doctor ... | `/appointments/{appointment_id}` PATCH<br>`/appointments/{appointment_id}/alternatives` GET<br>`/notifications` GET<br>`/notifications/{notification_id}` PATCH |
 | RT-013 | The administrator shall be able to view each patrol car's live position and ... | `/patrol-car-positions` GET<br>`/patrol-cars/{patrol_car_id}/position` PUT |
 | PAT-001 | Register a new patient or update an existing one, with contact details ... | `/locations` POST<br>`/patients` GET, POST<br>`/patients/{patient_id}` GET, PATCH<br>`/patients/{patient_id}/locations` GET, POST |
 | PAT-002 | A patient (or the administrator on their behalf) shall be able to submit a care ... | `/care-requests` GET, POST<br>`/care-requests/{request_id}` GET, PATCH |
 | ADM-001 | The administrator shall be able to review the visits of a day and the patrol ... | `/appointments` GET<br>`/appointments/{appointment_id}` GET<br>`/crew-assignments` GET |
-| ADM-002 | The administrator shall be able to manage doctors, clinics, patrol cars, crew ... | `/clinics` GET, POST<br>`/clinics/{clinic_id}` GET, PATCH<br>`/crew-assignments` GET, POST<br>`/crew-assignments/{assignment_id}` DELETE<br>`/crew-members` GET, POST<br>`/crew-members/{crew_member_id}` GET, PATCH<br>`/doctors` GET, POST<br>`/doctors/{doctor_id}` GET, PATCH<br>`/doctors/{doctor_id}/availabilities` GET, POST<br>`/doctors/{doctor_id}/availabilities/{availability_id}` DELETE<br>`/equipment` GET, POST<br>`/equipment/{equipment_id}` GET, PATCH<br>`/patrol-cars` GET, POST<br>`/patrol-cars/{patrol_car_id}` GET, PATCH<br>`/patrol-cars/{patrol_car_id}/equipment` GET, POST<br>`/patrol-cars/{patrol_car_id}/equipment/{car_equipment_id}` PATCH, DELETE<br>`/specialties` GET, POST |
+| ADM-002 | The administrator shall be able to manage doctors, the hospital, patrol cars ... | `/clinics` GET, POST<br>`/clinics/{clinic_id}` GET, PATCH<br>`/crew-assignments` GET, POST<br>`/crew-assignments/{assignment_id}` DELETE<br>`/crew-members` GET, POST<br>`/crew-members/{crew_member_id}` GET, PATCH<br>`/doctors` GET, POST<br>`/doctors/{doctor_id}` GET, PATCH<br>`/doctors/{doctor_id}/availabilities` GET, POST<br>`/doctors/{doctor_id}/availabilities/{availability_id}` DELETE<br>`/equipment` GET, POST<br>`/equipment/{equipment_id}` GET, PATCH<br>`/patrol-cars` GET, POST<br>`/patrol-cars/{patrol_car_id}` GET, PATCH<br>`/patrol-cars/{patrol_car_id}/equipment` GET, POST<br>`/patrol-cars/{patrol_car_id}/equipment/{car_equipment_id}` PATCH, DELETE<br>`/specialties` GET, POST |
 | SY-001 | Log every real-time plan change: the trigger, the old plan, the new plan, who ... | `/dispatches/{dispatch_id}` PATCH<br>`/plan-changes` GET<br>`/plan-changes/{change_id}` GET<br>`/reassignments` POST<br>`/routes/{route_id}/recalculations` POST |
 | SY-002 | Every user shall authenticate before using the system, and access shall follow ... | `/auth-logs` GET<br>`/auth/login` POST<br>`/auth/logout` POST<br>`/auth/me` GET<br>`/patients/{patient_id}/diagnoses` GET<br>`/users` GET, POST<br>`/users/{user_id}` GET, PATCH |
 | SY-003 | All transmission of medical records, evidence files, and credentials between ... | `/evidence-files/{evidence_id}/content` GET |
@@ -362,6 +384,7 @@ Paths are relative to `/api`, except `/health`.
 | ID | Why | Where it lives instead |
 | --- | --- | --- |
 | GFR-001, GFR-002, GFR-003 | Creating graph nodes and relationships and keeping their keys unique is the sync worker's job, not an HTTP call. | `workers/outbox_sync.py` (+ `repositories/graph/projection_repository.py`) and the constraints in `design/graph_schema.cypher`. Observable through `GET /graph/neighborhoods`, `GET /graph/sync-status` and Neo4j Browser. |
+| GFR-013 | New in FR v3 (emergency doctor assignment); not in the API contract yet. | The GFR/RT owners; `emergency_alert.assigned_doctor_id` is not in the schema yet. |
 | SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (Compose service `seed`). |
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
 | SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, PostgreSQL `ssl=on`, Neo4j TLS settings, uvicorn `--ssl-*`), `db/postgres/pg_hba.conf`, `scripts/dev_certs.py`. Production needs certificates from a real CA. |
@@ -375,7 +398,7 @@ outbox losing keys on delete, the road network import, ...) are listed, with the
 far, in
 [`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
 Their effect on each requirement is summarised in the "Design status" section of
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md#design-status-checked-2026-11-27).
+[`docs/functional_requirements_v3.md`](docs/functional_requirements_v3.md#design-status-checked-2026-11-27).
 
 ## Notes
 

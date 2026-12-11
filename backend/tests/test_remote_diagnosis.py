@@ -1,4 +1,6 @@
-"""Remote diagnosis end to end against PostgreSQL (RD-001 ... RD-009, DM-007, DM-010, DM-011).
+"""Diagnosis records end to end against PostgreSQL (RD-001 ... RD-009, DM-007, DM-010, DM-011).
+
+Hospital, home visit and remote diagnoses (FR v3); the telemedicine rules apply to remote ones only.
 
 Runs inside the backend container against PostgreSQL; see conftest.py. Because each test is one
 transaction, now() does not move: the log keeps one row per user, record and action within a test.
@@ -8,7 +10,7 @@ import hashlib
 import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -25,6 +27,11 @@ from tests.support import bearer
 PNG = b"\x89PNG\r\n\x1a\n" + os.urandom(2000)
 JPEG = b"\xff\xd8\xff\xe0" + os.urandom(500)
 CAPTURED = "2026-12-01T10:00:00+08:00"
+VIDEO_LINK = "https://meet.hospital.example.org/abc-defg-hij"
+
+
+def days_ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
 
 
 # ---------------------------------------------------------------- fixtures (engine, db, settings, client: conftest.py)
@@ -42,7 +49,7 @@ class World:
 
 @pytest.fixture
 def world(db: Session, settings: Settings) -> World:
-    """Synthetic clinic: doctor1 has a remote and an offline appointment with patient1; doctor2 has none."""
+    """Synthetic hospital: doctor1 has a remote, a home visit and a hospital appointment with patient1; doctor2 has none."""
     tag = uuid.uuid4().hex[:8]
     run = lambda sql, **params: db.execute(text(sql), params).scalar_one()  # noqa: E731
     w = World(settings, db=db)
@@ -67,12 +74,14 @@ def world(db: Session, settings: Settings) -> World:
         " RETURNING appointment_id",
         p=w.ids["patient1"], d=w.ids["doctor1"], l=location,
     )
-    w.ids["offline_appointment"] = run(
-        "INSERT INTO appointment (patient_id, doctor_id, location_id, modality, scheduled_start, scheduled_end, status)"
-        " VALUES (:p, :d, :l, 'Offline', now() - interval '3 days', now() - interval '3 days' + interval '1 hour', 'done')"
-        " RETURNING appointment_id",
-        p=w.ids["patient1"], d=w.ids["doctor1"], l=location,
-    )
+    db.execute(text("UPDATE appointment SET video_link = :v WHERE appointment_id = :a"), {"v": VIDEO_LINK, "a": w.ids["appointment"]})
+    for name, modality, days in (("home_visit_appointment", "HomeVisit", 3), ("hospital_appointment", "Hospital", 2)):
+        w.ids[name] = run(
+            "INSERT INTO appointment (patient_id, doctor_id, location_id, modality, scheduled_start, scheduled_end, status)"
+            " VALUES (:p, :d, :l, :m, now() - make_interval(days => :days), now() - make_interval(days => :days)"
+            " + interval '1 hour', 'done') RETURNING appointment_id",
+            p=w.ids["patient1"], d=w.ids["doctor1"], l=location, m=modality, days=days,
+        )
     accounts = {
         "doctor1": (Role.doctor, {"doctor_id": w.ids["doctor1"]}),
         "doctor2": (Role.doctor, {"doctor_id": w.ids["doctor2"]}),
@@ -160,6 +169,7 @@ def test_create_diagnosis_needs_consent_and_stores_the_record(client: TestClient
 
     assert created["doctor"]["doctor_id"] == world.ids["doctor1"]
     assert created["modality"] == "Remote" and created["status"] == "current" and not created["is_signed"]
+    assert created["video_link"] == VIDEO_LINK  # RD-002: the call used the appointment's link
     assert [m["drug_name"] for m in created["medications"]] == ["Acetaminophen"]
     diagnosed = datetime.fromisoformat(created["diagnosed_at"]).astimezone(ZoneInfo("Asia/Taipei")).date()
     assert date.fromisoformat(created["retention_until"]) == diagnosed.replace(year=diagnosed.year + 7)  # DM-001
@@ -171,40 +181,67 @@ def test_create_diagnosis_needs_consent_and_stores_the_record(client: TestClient
 
     again = client.post("/api/diagnoses", headers=world.auth("doctor1"), json=diagnosis_body(world))
     assert again.status_code == 409 and again.json()["code"] == "diagnosis_exists"
-    other_doctor = client.post("/api/diagnoses", headers=world.auth("doctor2"), json=diagnosis_body(world, "offline_appointment"))
+    other_doctor = client.post("/api/diagnoses", headers=world.auth("doctor2"), json=diagnosis_body(world, "home_visit_appointment"))
     assert other_doctor.status_code == 403
 
 
+def test_in_person_diagnoses_need_no_telemedicine_consent(client: TestClient, world: World) -> None:
+    """FR v3: hospital and home visits rely on the hospital's normal consent; the service comes from the appointment."""
+    for appointment, modality in (("hospital_appointment", "Hospital"), ("home_visit_appointment", "HomeVisit")):
+        created = create_diagnosis(client, world, appointment, identity_check_method="NHI card checked in person")
+        assert created["modality"] == modality and created["video_link"] is None
+        assert created["identity_check_method"] == "NHI card checked in person"
+
+    mismatch = client.post(
+        "/api/diagnoses", headers=world.auth("doctor1"), json=diagnosis_body(world, "appointment", modality="Hospital")
+    )
+    assert mismatch.status_code == 409 and mismatch.json()["code"] == "modality_mismatch"
+
+
+def test_remote_consent_must_come_before_the_call(client: TestClient, world: World) -> None:
+    give_consent(client, world, "diagnosis")  # given now
+    before = client.post(
+        "/api/diagnoses", headers=world.auth("doctor1"), json=diagnosis_body(world, diagnosed_at=days_ago(1))
+    )
+    assert before.status_code == 409 and before.json()["code"] == "consent_required"
+    assert create_diagnosis(client, world, modality="Remote")["modality"] == "Remote"
+
+
 # ---------------------------------------------------------------- RD-001, RD-007, RD-009
-def test_timeline_puts_remote_first_and_shows_who_viewed_each_file(client: TestClient, world: World, db: Session) -> None:
+def test_timeline_is_in_time_order_and_shows_who_viewed_each_file(client: TestClient, world: World, db: Session) -> None:
     give_consent(client, world, "diagnosis", appointment=None)
     give_consent(client, world, "recording", appointment=None)
     remote = create_diagnosis(client, world)
-    offline = create_diagnosis(
-        client, world, "offline_appointment", modality="Offline", diagnosed_at="2026-11-28T09:00:00+08:00", icd10_code="R51"
-    )
+    home_visit = create_diagnosis(client, world, "home_visit_appointment", diagnosed_at=days_ago(3), icd10_code="R51")
+    hospital = create_diagnosis(client, world, "hospital_appointment", diagnosed_at=days_ago(2), icd10_code="I10")
     uploaded = upload(client, world, f"/api/diagnoses/{remote['diagnosis_id']}/evidence-files", "doctor1")
     assert uploaded.status_code == 201, uploaded.text
 
     response = client.get(f"/api/patients/{world.ids['patient1']}/diagnoses", headers=world.auth("patient1"))
     assert response.status_code == 200, response.text
     diagnoses = response.json()["diagnoses"]
-    assert [d["diagnosis_id"] for d in diagnoses] == [remote["diagnosis_id"], offline["diagnosis_id"]]
-    files = diagnoses[0]["evidence_files"]
+    assert [d["diagnosis_id"] for d in diagnoses] == [home_visit["diagnosis_id"], hospital["diagnosis_id"], remote["diagnosis_id"]]
+    assert [d["video_link"] for d in diagnoses] == [None, None, VIDEO_LINK]
+    files = diagnoses[-1]["evidence_files"]
     assert [f["evidence_id"] for f in files] == [uploaded.json()["evidence_id"]]
     viewers = {(v["user"]["user_id"], v["action"]) for v in files[0]["viewers"]}
     assert (world.users["doctor1"].user_id, "view") in viewers
     assert (world.users["patient1"].user_id, "view") in viewers
 
-    for diagnosis in (remote, offline):
+    for diagnosis in (remote, home_visit, hospital):
         assert (world.users["patient1"].user_id, diagnosis["diagnosis_id"], None, "view", "allowed") in log_rows(
             db, diagnosis_id=diagnosis["diagnosis_id"]
         )
 
-    only_offline = client.get(
+    for service, expected in (("Remote", remote), ("HomeVisit", home_visit), ("Hospital", hospital)):
+        only = client.get(
+            f"/api/patients/{world.ids['patient1']}/diagnoses", params={"modality": service}, headers=world.auth("doctor1")
+        )
+        assert [d["diagnosis_id"] for d in only.json()["diagnoses"]] == [expected["diagnosis_id"]], service
+    retired = client.get(
         f"/api/patients/{world.ids['patient1']}/diagnoses", params={"modality": "Offline"}, headers=world.auth("doctor1")
     )
-    assert [d["diagnosis_id"] for d in only_offline.json()["diagnoses"]] == [offline["diagnosis_id"]]
+    assert retired.status_code == 422  # v2's home visit value is gone
 
 
 def test_denied_reads_are_refused_and_logged(client: TestClient, world: World, db: Session) -> None:
@@ -314,7 +351,7 @@ def test_patient_upload_is_attached_by_the_doctor(client: TestClient, world: Wor
     assert attached.status_code == 200, attached.text
     assert attached.json()["diagnosis_id"] == diagnosis_id
 
-    closed = upload(client, world, f"/api/appointments/{world.ids['offline_appointment']}/evidence-files", "patient1")
+    closed = upload(client, world, f"/api/appointments/{world.ids['home_visit_appointment']}/evidence-files", "patient1")
     assert closed.status_code == 409 and closed.json()["code"] == "not_remote"
 
 
@@ -386,6 +423,21 @@ def test_the_application_role_cannot_bypass_the_log(db: Session, statement: str)
     with pytest.raises(DBAPIError) as raised, db.begin_nested():
         db.execute(text(statement))
     assert raised.value.orig.sqlstate == "42501"  # insufficient_privilege
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE appointment SET video_link = 'https://meet.hospital.example.org/x' WHERE appointment_id = :hospital",
+        "UPDATE appointment SET video_link = 'http://meet.hospital.example.org/x' WHERE appointment_id = :remote",
+        "UPDATE appointment SET modality = 'Offline', video_link = NULL WHERE appointment_id = :remote",
+    ],
+)
+def test_services_and_video_links_are_checked_by_the_database(world: World, db: Session, statement: str) -> None:
+    """FR v3: Hospital / HomeVisit / Remote only; an https video link only on remote appointments."""
+    with pytest.raises(DBAPIError) as raised, db.begin_nested():
+        db.execute(text(statement), {"hospital": world.ids["hospital_appointment"], "remote": world.ids["appointment"]})
+    assert raised.value.orig.sqlstate == "23514"  # check_violation
 
 
 def test_clinical_reads_need_a_user(client: TestClient, world: World, db: Session) -> None:

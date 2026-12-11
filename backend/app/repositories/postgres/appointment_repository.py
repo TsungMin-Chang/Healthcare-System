@@ -6,7 +6,7 @@ Booking relies on the EXCLUDE constraints (doctor and car time ranges); map the
 exclusion_violation (SQLSTATE 23P01) to 409 `booking_conflict`.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -27,6 +27,19 @@ class AppointmentRepository(PostgresRepository):
             ),
             {"id": appointment_id},
         ).one_or_none()
+
+    def video_links(self, appointment_ids: Collection[int]) -> dict[int, str]:
+        """RD-002: the hospital system's video-call links of these appointments (only remote ones have one)."""
+        if not appointment_ids:
+            return {}
+        rows = self.session.execute(
+            text(
+                "SELECT appointment_id, video_link FROM appointment"
+                " WHERE appointment_id = ANY (:ids) AND video_link IS NOT NULL"
+            ),
+            {"ids": list(appointment_ids)},
+        )
+        return {row.appointment_id: row.video_link for row in rows}
 
     def doctor_has_patient(self, doctor_id: int, patient_id: int) -> bool:
         """SY-002 row rule: a doctor sees the records of patients they have appointments with or treated."""

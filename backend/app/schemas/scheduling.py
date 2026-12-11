@@ -122,7 +122,7 @@ class BookingOption(ApiModel):
     alternative_reason: Literal["other_time_same_doctor", "other_doctor_same_time", "other_time_other_doctor"] | None = None
     doctor: DoctorBrief
     slot: SlotRead
-    patrol_car: PatrolCarBrief | None = Field(default=None, description="Set for offline (home visit) requests.")
+    patrol_car: PatrolCarBrief | None = Field(default=None, description="Set for home visit requests.")
     previous_doctor: bool
 
 
@@ -144,7 +144,7 @@ class AppointmentCreate(ApiRequest):
     care_request_id: Id
     doctor_id: Id
     slot_id: Id
-    patrol_car_id: Id | None = Field(default=None, description="Required for offline (home visit) requests.")
+    patrol_car_id: Id | None = Field(default=None, description="Required for home visit requests.")
 
 
 class AppointmentUpdate(ApiRequest):
@@ -166,6 +166,9 @@ class AppointmentRead(ApiModel):
     scheduled_end: AwareDatetime
     triage_level: UrgencyLevel | None = None
     status: AppointmentStatus
+    video_link: str | None = Field(
+        default=None, description="PAT-002: the hospital system's video-call link (remote appointments only)."
+    )
     updated_at: AwareDatetime
 
 

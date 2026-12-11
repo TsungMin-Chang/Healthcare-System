@@ -1,9 +1,15 @@
-"""Remote diagnoses (RD-001, RD-002, RD-004, RD-005, RD-007) and the access log query (RD-009).
+"""Diagnoses of all three services (RD-001, RD-002, RD-004, RD-005, RD-007) and the access log query (RD-009).
+
+Hospital, home visit and remote diagnoses share the record, retention, signature and logging
+rules. The telemedicine rules apply to remote diagnoses only: they need the patient's explicit
+consent before the call, and their appointment carries the video-call link (FR v3).
 
 The database does the logging: clinical reads go through logged functions and writes are logged
 by triggers, so this layer decides only who may do what. Every method that touches a clinical
 record commits, because even a read writes `access_log` rows.
 """
+
+from collections.abc import Mapping
 
 from sqlalchemy import Row
 from sqlalchemy.orm import Session
@@ -31,7 +37,7 @@ from app.schemas.diagnosis import (
     StatusChangeCreate,
     StatusChangeRead,
 )
-from app.schemas.enums import AppointmentStatus, ConsentType, Role
+from app.schemas.enums import AppointmentStatus, ConsentType, Modality, Role
 from app.services.clinical_access import ClinicalAccess
 from app.services.evidence_service import evidence_with_viewers
 
@@ -42,11 +48,12 @@ _DIAGNOSIS_COLUMNS = (
 )
 
 
-def diagnosis_fields(row: Row) -> dict:
-    """A `read_diagnoses` row as DiagnosisRead fields."""
+def diagnosis_fields(row: Row, video_links: Mapping[int, str]) -> dict:
+    """A `read_diagnoses` row as DiagnosisRead fields, with its appointment's video link (remote only)."""
     values = row._mapping
     return {
         **{name: values[name] for name in _DIAGNOSIS_COLUMNS},
+        "video_link": video_links.get(values["appointment_id"]),
         "doctor": DoctorBrief(
             doctor_id=values["doctor_id"], full_name=values["doctor_name"], specialty_code=values["specialty_code"]
         ),
@@ -73,7 +80,7 @@ class DiagnosisService:
 
     # ---------------------------------------------------------------- reads (RD-001, RD-007)
     def timeline(self, patient_id: int, query: DiagnosisTimelineQuery, ctx: AuditContext) -> DiagnosisTimeline:
-        """All of a patient's diagnoses, remote first, with evidence files and who viewed each."""
+        """A patient's diagnoses in time order (all services, or one), with evidence files and who viewed each."""
         set_audit_context(self._session, ctx)
         if self._patients.get(patient_id) is None:
             raise NotFound("Patient", patient_id)
@@ -89,9 +96,10 @@ class DiagnosisService:
             status=query.status.value if query.status else None,
         )
         files = evidence_with_viewers(self._evidence, self._log, [row.diagnosis_id for row in rows])
+        links = self._appointments.video_links([row.appointment_id for row in rows if row.appointment_id])
         self._session.commit()
         entries = [
-            DiagnosisTimelineEntry(**diagnosis_fields(row), evidence_files=files.get(row.diagnosis_id, []))
+            DiagnosisTimelineEntry(**diagnosis_fields(row, links), evidence_files=files.get(row.diagnosis_id, []))
             for row in rows
         ]
         return DiagnosisTimeline(patient_id=patient_id, diagnoses=entries)
@@ -105,6 +113,7 @@ class DiagnosisService:
 
     # ---------------------------------------------------------------- writes (RD-002, RD-004)
     def create(self, body: DiagnosisCreate, ctx: AuditContext) -> DiagnosisRead:
+        """Record the diagnosis of an appointment; the service (modality) is the appointment's."""
         doctor_id = require_doctor(ctx)
         if not self._consents.purpose_exists(body.purpose_code):
             raise ApiError(422, "unknown_purpose", f"Unknown processing purpose '{body.purpose_code}' (DM-006).")
@@ -121,12 +130,21 @@ class DiagnosisService:
             raise Forbidden("Only the doctor of the appointment can record its diagnosis.")
         if appointment.status == AppointmentStatus.cancelled:
             raise Conflict("appointment_cancelled", f"Appointment {appointment.appointment_id} was cancelled.")
-        if appointment.modality != body.modality:
-            raise Conflict("modality_mismatch", f"Appointment {appointment.appointment_id} is {appointment.modality}, not {body.modality}.")
+        modality = Modality(appointment.modality)
+        if body.modality is not None and body.modality != modality:
+            raise Conflict("modality_mismatch", f"Appointment {appointment.appointment_id} is {modality}, not {body.modality}.")
         if self._diagnoses.exists_for_appointment(appointment.appointment_id):
             raise Conflict("diagnosis_exists", f"Appointment {appointment.appointment_id} already has a diagnosis; edit that one.")
-        if self._consents.active_consent(body.patient_id, ConsentType.diagnosis, appointment.appointment_id) is None:
-            raise Conflict("consent_required", "The patient has no active consent to diagnosis for this appointment (DM-007).")
+        # Telemedicine rule (remote only): explicit consent, given before the call. Hospital and home
+        # visits rely on the hospital's normal consent (FR v3, "Which diagnosis rules apply").
+        if modality == Modality.remote and self._consents.active_consent_given_by(
+            body.patient_id, ConsentType.diagnosis, appointment.appointment_id, body.diagnosed_at
+        ) is None:
+            raise Conflict(
+                "consent_required",
+                "A remote diagnosis needs the patient's active telemedicine consent (consent_type 'diagnosis') for "
+                "this appointment, given before the call (RD-006, DM-007).",
+            )
 
         self._patients.mark_identity_verified(body.patient_id)  # RD-004: the method is stored with the diagnosis
         diagnosis_id = self._diagnoses.insert(
@@ -134,7 +152,7 @@ class DiagnosisService:
                 "patient_id": body.patient_id,
                 "doctor_id": doctor_id,
                 "appointment_id": body.appointment_id,
-                "modality": body.modality.value,
+                "modality": modality.value,
                 "diagnosed_at": body.diagnosed_at,
                 "symptoms": body.symptoms,
                 "icd10_code": body.icd10_code,
@@ -237,7 +255,9 @@ class DiagnosisService:
         return owner
 
     def _read_one(self, diagnosis_id: int) -> DiagnosisRead:
-        return DiagnosisRead(**diagnosis_fields(self._diagnoses.read(diagnosis_id=diagnosis_id)[0]))
+        row = self._diagnoses.read(diagnosis_id=diagnosis_id)[0]
+        links = self._appointments.video_links([row.appointment_id] if row.appointment_id else [])
+        return DiagnosisRead(**diagnosis_fields(row, links))
 
     def _require_doctor_log_scope(self, filters: AccessLogFilter, ctx: AuditContext) -> None:
         patients: list[int | None] = []

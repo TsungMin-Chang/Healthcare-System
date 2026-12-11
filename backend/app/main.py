@@ -44,7 +44,10 @@ TAGS: list[dict[str, Any]] = [
         "description": "Care requests, graph options and booking, appointments, graph exploration and sync "
         "(PAT-002, GFR-001 ... GFR-012, ADM-001).",
     },
-    {"name": "Remote diagnosis", "description": "Diagnoses, evidence files, consent, access log (RD-001 ... RD-009)."},
+    {
+        "name": "Diagnosis records",
+        "description": "Diagnoses of hospital, home and remote visits, evidence files, consent, access log (RD-001 ... RD-009).",
+    },
     {"name": "Records management", "description": "Retention, destruction, signatures, privacy, backups (DM-001 ... DM-012)."},
     {"name": "Real-time", "description": "Traffic, alerts, dispatch, unavailability, notifications, plan log (RT-001 ... RT-013, SY-001)."},
     {"name": "Admin", "description": "Doctors, clinics, cars, crew, equipment, shifts, accounts (ADM-002, SY-002)."},

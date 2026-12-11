@@ -46,7 +46,7 @@ def short(text: str, limit: int = 80) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--spec", type=Path, default=ROOT / "docs" / "openapi.json")
-    parser.add_argument("--requirements", type=Path, default=ROOT / "docs" / "functional_requirements_v2.md")
+    parser.add_argument("--requirements", type=Path, default=ROOT / "docs" / "functional_requirements_v3.md")
     parser.add_argument("--prefix", default="/api", help="path prefix to strip in the table")
     parser.add_argument("--unmapped", action="store_true")
     parser.add_argument("--update-readme", action="store_true", help="rewrite the table between the README markers")

@@ -1,4 +1,4 @@
-"""Remote diagnosis (RD-001 ... RD-009): diagnoses, evidence files, consent, access log."""
+"""Diagnosis records (RD-001 ... RD-009): diagnoses of all three services, evidence files, consent, access log."""
 
 from datetime import date
 from ipaddress import IPv4Address, IPv6Address
@@ -41,11 +41,17 @@ class DiagnosisCreate(ApiRequest):
     """The diagnosing doctor is the authenticated user (RD-004), never a body field."""
 
     patient_id: Id
-    appointment_id: Id = Field(description="RD-002: a remote diagnosis is linked to an appointment.")
-    modality: Modality = Modality.remote
+    appointment_id: Id = Field(description="RD-002: the appointment (hospital, home visit or remote) this diagnosis records.")
+    modality: Modality | None = Field(
+        default=None, description="The service. Defaults to the appointment's; if given, it must match (409 `modality_mismatch`)."
+    )
     diagnosed_at: AwareDatetime | None = Field(default=None, description="Defaults to the database time.")
     identity_check_method: str = Field(
-        min_length=3, max_length=200, description="RD-004, e.g. 'NHI card shown on video'.", examples=["NHI card shown on video"]
+        min_length=3,
+        max_length=200,
+        description="RD-004: how the patient's identity was checked. Hospital and home visits: in person, e.g. the NHI "
+        "card. Remote: an ID document shown on the video call.",
+        examples=["NHI card checked in person", "ID document shown on the video call"],
     )
     symptoms: str | None = Field(default=None, max_length=4000)
     icd10_code: Icd10Code | None = None
@@ -74,6 +80,9 @@ class DiagnosisRead(ApiModel):
     doctor: DoctorBrief
     appointment_id: int | None = None
     modality: Modality
+    video_link: str | None = Field(
+        default=None, description="RD-002: the appointment's video-call link from the hospital system (remote only)."
+    )
     diagnosed_at: AwareDatetime
     identity_check_method: str
     symptoms: str | None = None
@@ -93,7 +102,10 @@ class DiagnosisRead(ApiModel):
 
 
 class DiagnosisTimelineQuery(QueryModel):
-    modality: Modality | None = Field(default=None, description="RD-001 lists remote diagnoses first; filter here.")
+    modality: Modality | None = Field(
+        default=None,
+        description="RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order.",
+    )
     status: DiagnosisStatus | None = None
 
 
@@ -139,7 +151,7 @@ class DiagnosisTimelineEntry(DiagnosisRead):
 
 class DiagnosisTimeline(ApiModel):
     patient_id: int
-    diagnoses: list[DiagnosisTimelineEntry] = Field(description="Remote first, then by diagnosed_at.")
+    diagnoses: list[DiagnosisTimelineEntry] = Field(description="In time order (diagnosed_at).")
 
 
 # ---------------------------------------------------------------- status history (RD-005)
@@ -162,7 +174,10 @@ class StatusChangeRead(ApiModel):
 class ConsentCreate(ApiRequest):
     """`given_at` is the database time when the consent is recorded (SY-004)."""
 
-    consent_type: ConsentType
+    consent_type: ConsentType = Field(
+        description="`diagnosis`: the explicit telemedicine consent a remote diagnosis needs before the call (hospital "
+        "and home visits rely on the hospital's normal consent). `recording`: images or video. `sharing`: data sharing."
+    )
     purpose_code: str = Field(description="DM-006 processing purpose, e.g. `telemedicine`.")
     appointment_id: Id | None = Field(default=None, description="Omit for a standing consent.")
     given_by_name: str = Field(min_length=1, max_length=200)

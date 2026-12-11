@@ -167,7 +167,7 @@ class RoutePlanCreate(ApiRequest):
     patrol_car_id: Id
     departure: Point | None = Field(default=None, description="Defaults to the car's depot location.")
     appointment_ids: list[Id] | None = Field(
-        default=None, description="Stops to visit. Default: the car's offline appointments in the area that day."
+        default=None, description="Stops to visit. Default: the car's home visit appointments in the area that day."
     )
     optimize_for: Literal["distance"] = Field(default="distance", description="SD-003 optimizes total road distance.")
 

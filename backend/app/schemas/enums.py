@@ -21,9 +21,10 @@ class AuthEvent(StrEnum):  # auth_log.event
     login_failed = "login_failed"
 
 
-class Modality(StrEnum):  # appointment / care_request / diagnosis .modality
-    offline = "Offline"  # home visit by a patrol car
-    remote = "Remote"
+class Modality(StrEnum):  # appointment / care_request / diagnosis .modality: the service (FR v3)
+    hospital = "Hospital"  # at the hospital, no patrol car
+    home_visit = "HomeVisit"  # the doctor rides in the patrol car; an emergency is an urgent home visit
+    remote = "Remote"  # video call; the appointment carries the hospital system's video_link
 
 
 class AreaType(StrEnum):

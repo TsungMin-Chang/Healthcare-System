@@ -82,7 +82,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 //   AND NOT EXISTS { MATCH (s)<-[:USES]-(x:Appointment) WHERE x.status IN ['requested','confirmed'] }
 //   AND NOT EXISTS { MATCH (d)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
 // OPTIONAL MATCH (car:PatrolCar)-[cv:COVERS]->(a)
-// WHERE $modality = 'Offline' AND cv.day_of_week = s.starts_at.dayOfWeek % 7
+// WHERE $modality = 'HomeVisit' AND cv.day_of_week = s.starts_at.dayOfWeek % 7
 //   AND cv.start_time <= time(s.starts_at) AND cv.end_time >= time(s.ends_at)
 //   AND (sp.required_equipment_type IS NULL
 //        OR EXISTS { MATCH (car)-[:CARRIES]->(:Equipment {equipment_type: sp.required_equipment_type}) })
@@ -91,7 +91,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 //                    AND x.scheduled_start < s.ends_at AND x.scheduled_end > s.starts_at }
 //   AND NOT EXISTS { MATCH (car)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
 // WITH p, d, s, car, (s.starts_at >= $from AND s.ends_at <= $to) AS as_requested
-// WHERE $modality = 'Remote' OR car IS NOT NULL
+// WHERE $modality IN ['Hospital', 'Remote'] OR car IS NOT NULL
 // RETURN d.doctor_id, d.full_name, s.slot_id, s.starts_at, car.patrol_car_id,
 //        CASE WHEN as_requested THEN 'as requested' ELSE 'alternative' END AS option_kind,
 //        EXISTS { (d)-[:TREATED]->(p) } AS previous_doctor
