@@ -3,12 +3,13 @@
 // Set NEXT_PUBLIC_USE_MOCK=false in .env.local to call the real FastAPI backend
 // (Next.js forwards /api/* to http://localhost:8000, see next.config.ts).
 import * as mock from "@/mocks/handlers";
+import { readSession, type Session } from "./session";
 import type {
   AppointmentCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
-  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, TrafficImpactCollection, TrafficFeedStatus,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -20,19 +21,8 @@ export class ApiError extends Error {
   }
 }
 
-// Dev tokens per role, printed by: docker compose exec backend python scripts/dev_token.py --role admin
-// (NEXT_PUBLIC_ variables must be written out literally so Next.js can inline them.)
-const TOKENS: Record<Role, string | undefined> = {
-  admin: process.env.NEXT_PUBLIC_TOKEN_ADMIN,
-  doctor: process.env.NEXT_PUBLIC_TOKEN_DOCTOR,
-  patient: process.env.NEXT_PUBLIC_TOKEN_PATIENT,
-  crew: process.env.NEXT_PUBLIC_TOKEN_CREW,
-  custodian: process.env.NEXT_PUBLIC_TOKEN_CUSTODIAN,
-};
-
-function currentRole(): Role {
-  if (typeof window === "undefined") return "admin";
-  return (localStorage.getItem("role") as Role) ?? "admin";
+function currentToken(): string | undefined {
+  return readSession()?.token;
 }
 
 type Query = Record<string, string | number | boolean | undefined | null>;
@@ -47,7 +37,7 @@ async function call<T>(
   }
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== null) qs.set(k, String(v));
-  const token = TOKENS[currentRole()];
+  const token = currentToken();
   const res = await fetch(`/api${path}${qs.size ? `?${qs}` : ""}`, {
     method: opts.method ?? "GET",
     headers: {
@@ -58,10 +48,29 @@ async function call<T>(
   });
   if (!res.ok) {
     const p = await res.json().catch(() => ({}));
+    if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
+      // token expired: back to the login page
+      localStorage.removeItem("session");
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- not a component, no router here
+      window.location.href = "/login";
+    }
     throw new ApiError(res.status, p.code, p.detail ?? p.title ?? `HTTP ${res.status}`);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
+
+// ---------- Auth (SY-002) ----------
+type TokenResponse = { access_token: string; user: { username: string; role: Role; patient_id: number | null; doctor_id: number | null; crew_member_id: number | null } };
+export async function login(username: string, password: string): Promise<Session> {
+  const r = await call<TokenResponse>("/auth/login", { method: "POST", body: { username, password }, mock: () => mock.login(username, password) });
+  return { token: r.access_token, ...r.user };
+}
+export const logout = () => call<void>("/auth/logout", { method: "POST", mock: () => undefined });
+
+// ---------- Reference data ----------
+export type Specialty = { specialty_code: string; name: string };
+export const listSpecialties = () => call<Specialty[]>("/specialties", { mock: mock.listSpecialties });
+export const getEmergencyContact = () => call<{ phone: string }>("/emergency-contact", { mock: mock.getEmergencyContact });
 
 // ---------- Spatial (SD) ----------
 export const listAreas = () => call<Page<AreaRead>>("/areas", { query: { limit: 100 }, mock: mock.listAreas });
@@ -75,6 +84,9 @@ export const getRoute = (route_id: number) =>
   call<RouteRead>(`/routes/${route_id}`, { mock: () => mock.getRoute(route_id) });
 export const getCoverageGaps = (date: string) =>
   call<CoverageGapReport>("/coverage-gaps", { query: { date }, mock: () => mock.getCoverageGaps(date) });
+
+export const getTrafficImpacts = () => call<TrafficImpactCollection>("/traffic-impacts", { mock: mock.getTrafficImpacts });
+export const getTrafficFeedStatus = () => call<TrafficFeedStatus>("/traffic-feed/status", { mock: mock.getTrafficFeedStatus });
 
 // ---------- Patients ----------
 export const listPatients = () => call<Page<PatientRead>>("/patients", { query: { limit: 100 }, mock: mock.listPatients });
@@ -99,6 +111,8 @@ export const getDiagnosisTimeline = (patient_id: number, filters: { modality?: M
     query: filters,
     mock: () => mock.getDiagnosisTimeline(patient_id, filters),
   });
+export const getDiagnosis = (diagnosis_id: number) =>
+  call<DiagnosisRead>(`/diagnoses/${diagnosis_id}`, { mock: () => mock.getDiagnosis(diagnosis_id) });
 export const listStatusChanges = (diagnosis_id: number) =>
   call<StatusChangeRead[]>(`/diagnoses/${diagnosis_id}/status-changes`, { mock: () => mock.listStatusChanges(diagnosis_id) });
 export const changeDiagnosisStatus = (diagnosis_id: number, new_status: DiagnosisStatus, notes?: string) =>
@@ -122,7 +136,7 @@ export const checkIntegrity = (evidence_id: number) =>
 /** Download an evidence file (the backend logs the access). Returns null in mock mode. */
 export async function openEvidence(evidence_id: number): Promise<Blob | null> {
   if (USE_MOCK) return null;
-  const token = TOKENS[currentRole()];
+  const token = currentToken();
   const res = await fetch(`/api/evidence-files/${evidence_id}/content`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (!res.ok) throw new ApiError(res.status, undefined, `Could not open file (HTTP ${res.status}).`);
   return res.blob();
@@ -149,7 +163,7 @@ export const decideDestruction = (request_id: number, status: "approved" | "reje
   });
 
 // ---------- Appointments ----------
-export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; modality?: Modality }) =>
+export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality }) =>
   call<Page<AppointmentRead>>("/appointments", { query: q, mock: () => mock.listAppointments(q) });
 
 // ---------- Consent (RD-006, DM-007) ----------
@@ -168,7 +182,7 @@ export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, 
   form.set("file", file);
   form.set("file_type", file_type);
   form.set("captured_at", captured_at);
-  const token = TOKENS[currentRole()];
+  const token = currentToken();
   const res = await fetch(`/api/diagnoses/${diagnosis_id}/evidence-files`, {
     method: "POST",
     body: form, // the browser sets the multipart Content-Type itself

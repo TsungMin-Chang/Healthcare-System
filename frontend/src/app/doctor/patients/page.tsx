@@ -1,9 +1,13 @@
 "use client";
-// Doctor: a patient's full diagnosis timeline before diagnosing them. (RD-001 + compliance badges)
+// Doctor: a patient's medical records before diagnosing them. (RD-001 + compliance badges)
+// Search by medical record ID or patient ID; each card shows its IDs and the patient's name.
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ShowGraph } from "@/components/graph/show-graph";
 import { DiagnosisTimelineView } from "@/components/records/diagnosis-timeline";
+import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
+import { CARE_TYPES } from "@/lib/modality";
 import type { DiagnosisStatus, DiagnosisTimeline, Modality, PatientRead } from "@/lib/types";
 
 const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime()) / (365.25 * 24 * 3600 * 1000));
@@ -14,6 +18,11 @@ export default function PatientTimelinePage() {
   const [modality, setModality] = useState<Modality | "">("");
   const [status, setStatus] = useState<DiagnosisStatus | "">("");
   const [data, setData] = useState<DiagnosisTimeline | null>(null);
+
+  // search
+  const [searchBy, setSearchBy] = useState<"record" | "patient">("record");
+  const [query, setQuery] = useState("");
+  const [onlyRecord, setOnlyRecord] = useState<number | null>(null);
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items));
@@ -30,16 +39,53 @@ export default function PatientTimelinePage() {
     load();
   }, [load]);
 
+  const search = async () => {
+    const id = Number(query.trim().replace(/^#/, ""));
+    if (!Number.isInteger(id) || id < 1) return toast.error("Type a number, e.g. 4");
+    if (searchBy === "patient") {
+      if (!patients.some((p) => p.patient_id === id)) return toast.error(`No patient #${id}.`);
+      setOnlyRecord(null);
+      setPatientId(id);
+      return;
+    }
+    try {
+      const d = await api.getDiagnosis(id); // tells us which patient the record belongs to
+      setModality(""); setStatus("");
+      setPatientId(d.patient_id);
+      setOnlyRecord(id);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
   const p = patients.find((x) => x.patient_id === patientId);
+  const shown = data ? (onlyRecord ? data.diagnoses.filter((d) => d.diagnosis_id === onlyRecord) : data.diagnoses) : [];
 
   return (
     <div className="max-w-4xl space-y-5">
-      <h1 className="text-2xl font-semibold">Patient timeline</h1>
+      <h1 className="text-2xl font-semibold">Medical records</h1>
+
+      {/* search */}
+      <form className="flex flex-wrap items-end gap-2 rounded-lg border bg-[var(--muted)] p-3 text-sm" onSubmit={(e) => { e.preventDefault(); search(); }}>
+        <label className="space-y-1">
+          <div className="font-medium">Search by</div>
+          <select className="rounded-md border bg-white px-2 py-1.5" value={searchBy} onChange={(e) => setSearchBy(e.target.value as "record" | "patient")}>
+            <option value="record">Medical record ID</option>
+            <option value="patient">Patient ID</option>
+          </select>
+        </label>
+        <label className="flex-1 space-y-1">
+          <div className="font-medium">ID</div>
+          <input className="w-full rounded-md border bg-white px-2 py-1.5" inputMode="numeric" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder={searchBy === "record" ? "e.g. 3" : "e.g. 1"} />
+        </label>
+        <Button type="submit">Search</Button>
+      </form>
 
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="space-y-1">
           <div className="font-medium">Patient</div>
-          <select className="rounded-md border px-2 py-1.5" value={patientId} onChange={(e) => setPatientId(Number(e.target.value))}>
+          <select className="rounded-md border px-2 py-1.5" value={patientId} onChange={(e) => { setOnlyRecord(null); setPatientId(Number(e.target.value)); }}>
             {patients.map((x) => <option key={x.patient_id} value={x.patient_id}>#{x.patient_id} {x.full_name}</option>)}
           </select>
         </label>
@@ -47,8 +93,7 @@ export default function PatientTimelinePage() {
           <div className="font-medium">Type</div>
           <select className="rounded-md border px-2 py-1.5" value={modality} onChange={(e) => setModality(e.target.value as Modality | "")}>
             <option value="">All</option>
-            <option value="Remote">📹 Remote only</option>
-            <option value="Offline">🚑 Home visit only</option>
+            {CARE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.icon} {t.label} only</option>)}
           </select>
         </label>
         <label className="space-y-1">
@@ -62,17 +107,25 @@ export default function PatientTimelinePage() {
       </div>
 
       {p && (
-        <div className="rounded-lg border bg-neutral-50 p-3 text-sm">
+        <div className="rounded-lg border bg-[var(--muted)] p-3 text-sm">
           <b>#{p.patient_id} {p.full_name}</b> · age {age(p.birth_date)}
           {age(p.birth_date) < 18 && " (minor: records kept until 7 years after turning 18)"}
           {p.guardian_name && ` · guardian ${p.guardian_name}`}
           {p.identity_verified_at && ` · identity verified ${p.identity_verified_at.slice(0, 10)}`}
+          <div className="mt-2"><ShowGraph type="patient" id={p.patient_id} label="Show this patient in the graph" /></div>
         </div>
       )}
 
-      <p className="text-xs text-muted-foreground">🔒 Opening this timeline is recorded in the access log, as the electronic medical records rules require.</p>
+      <p className="text-xs text-muted-foreground">🔒 Opening these records is recorded in the access log, as the electronic medical records rules require.</p>
 
-      {data && <DiagnosisTimelineView diagnoses={data.diagnoses} mode="doctor" onChanged={load} />}
+      {onlyRecord && (
+        <div className="flex items-center gap-3 rounded-md bg-[var(--info-bg)] px-3 py-2 text-sm text-[var(--info)]">
+          Showing medical record #{onlyRecord} only.
+          <button className="font-medium underline" onClick={() => setOnlyRecord(null)}>Show all of this patient&apos;s records</button>
+        </div>
+      )}
+
+      {data && <DiagnosisTimelineView diagnoses={shown} mode="doctor" onChanged={load} patientName={p?.full_name} expandId={onlyRecord} />}
     </div>
   );
 }

@@ -1,13 +1,14 @@
 // Mock implementations of the API, used while the backend returns 501.
 // Each function returns exactly what the real endpoint will return.
 import { ApiError } from "@/lib/api";
+import { isHomeVisit } from "@/lib/modality";
 import type {
   AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
-  ExpiringRecord, GraphEntityType, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
+  ExpiringRecord, GraphEntityType, TrafficImpactCollection, TrafficFeedStatus, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
-import { DEMO_DATE, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
+import { DEMO_DATE, areas, carBrief, carOneVisits, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
 
 const page = <T,>(items: T[]): Page<T> => ({ items, total: items.length, limit: 100, offset: 0 });
 const now = () => new Date().toISOString();
@@ -101,10 +102,11 @@ export function getBookingOptions(request_id: number): BookingOptionList {
 }
 
 function buildOptions(request_id: number): BookingOptionList {
-  const visit = (lastRequest?.modality ?? "Offline") === "Offline";
+  const visit = isHomeVisit(lastRequest?.modality ?? "Offline"); // only home visits need a car
+  const day = lastRequest?.window_start.slice(0, 10) ?? DEMO_DATE;
   const slot = (slot_id: number, doctor_id: number, hhmm: string) => ({
-    slot_id, doctor_id, starts_at: `${DEMO_DATE}T${hhmm}:00+08:00`,
-    ends_at: `${DEMO_DATE}T${hhmm.slice(0, 2)}:30:00+08:00`, slot_type: "regular" as const, is_free: true,
+    slot_id, doctor_id, starts_at: `${day}T${hhmm}:00+08:00`,
+    ends_at: `${day}T${hhmm.slice(0, 2)}:30:00+08:00`, slot_type: "regular" as const, is_free: true,
   });
   return {
     graph_may_be_stale: false, stale_entities: [], request_id, appointment_id: null, no_match_reason: null,
@@ -128,7 +130,14 @@ export function bookAppointment(body: AppointmentCreate): AppointmentRead {
     location: locById(req?.location_id ?? 1), slot_id: body.slot_id, care_request_id: body.care_request_id,
     modality: req?.modality ?? "Offline", scheduled_start: slot?.starts_at ?? `${DEMO_DATE}T10:00:00+08:00`, scheduled_end: slot?.ends_at ?? `${DEMO_DATE}T10:30:00+08:00`,
     triage_level: null, status: "confirmed", updated_at: now(),
-  };
+    // v3: remote appointments get a video-call link from the hospital system (PAT-002)
+    video_link: (req?.modality ?? "Offline") === "Remote" ? fakeMeetLink() : null,
+  } as AppointmentRead;
+}
+
+function fakeMeetLink() {
+  const part = (n: number) => Array.from({ length: n }, () => "abcdefghijkmnopqrstuvwxyz"[Math.floor(Math.random() * 25)]).join("");
+  return `https://meet.google.com/${part(3)}-${part(4)}-${part(3)}`;
 }
 
 export function getNeighborhood(entity_type: GraphEntityType, entity_id: number): GraphNeighborhood {
@@ -218,14 +227,26 @@ function baseTimeline(patient_id: number): DiagnosisTimelineEntry[] {
       }),
       entry({
         diagnosis_id: 2, diagnosed_at: "2026-09-02T09:30:00+08:00", disease_name: "Essential hypertension", icd10_code: "I10",
-        doctor: doctorBrief(2), modality: "Offline", treatment: "Lifestyle advice, daily BP log",
+        doctor: doctorBrief(2), modality: "Offline", identity_check_method: "NHI card checked at the patient's home", treatment: "Lifestyle advice, daily BP log",
         medications: [{ medication_id: 2, drug_name: "Amlodipine", dose: "5 mg", frequency: "once daily", duration_days: 90 }],
+      }),
+      entry({
+        diagnosis_id: 5, diagnosed_at: "2026-06-15T11:20:00+08:00", disease_name: "Type 2 diabetes mellitus", icd10_code: "E11.9",
+        doctor: doctorBrief(1), modality: "Hospital", identity_check_method: "NHI card checked at the hospital counter", status: "current",
+        treatment: "Diet advice, HbA1c in 3 months",
+        medications: [{ medication_id: 3, drug_name: "Metformin", dose: "500 mg", frequency: "twice daily", duration_days: 90 }],
       }),
       entry({
         diagnosis_id: 1, diagnosed_at: "2019-12-20T16:00:00+08:00", disease_name: "Low back pain", icd10_code: "M54.5",
         doctor: doctorBrief(3), status: "past", treatment: "Physiotherapy referral",
       }),
   ].map((d) => ({ ...d, patient_id }));
+}
+
+export function getDiagnosis(diagnosis_id: number): DiagnosisRead {
+  // Mock: records #1-#5 exist (shown for patient #1); anything else is "not found".
+  if (diagnosis_id < 1 || diagnosis_id > 5) throw new ApiError(404, "not_found", `No medical record #${diagnosis_id}.`);
+  return { diagnosis_id, patient_id: 1 } as unknown as DiagnosisRead;
 }
 
 export const listStatusChanges = (diagnosis_id: number): StatusChangeRead[] =>
@@ -288,7 +309,10 @@ const pendingFor = (r: Rec) => [...requests.values()].find((q) => q.record_type 
 
 export const listExpiringRecords = (within_days = 30, record_type?: "diagnosis" | "evidence"): ExpiringRecord[] =>
   records
-    .map((r) => ({ ...r, days_left: daysUntil(r.retention_until), pending_destruction_request_id: pendingFor(r)?.request_id ?? null }))
+    .map((r) => ({
+      ...r, days_left: daysUntil(r.retention_until), pending_destruction_request_id: pendingFor(r)?.request_id ?? null,
+      patient_name: patients.find((p) => p.patient_id === r.patient_id)?.full_name ?? null, // asked of the backend team
+    }))
     .filter((r) => r.days_left <= within_days && (!record_type || r.record_type === record_type))
     .sort((a, b) => a.days_left - b.days_left);
 
@@ -324,15 +348,29 @@ export function decideDestruction(request_id: number, status: "approved" | "reje
 export const listDestructionLogs = (): Page<DestructionLogRead> => page(destructionLogs);
 
 // ---------- Appointments ----------
-export function listAppointments(q: { date?: string; doctor_id?: number; modality?: Modality }): Page<AppointmentRead> {
-  const appt = (appointment_id: number, patient_id: number, start: string, end: string): AppointmentRead => ({
+export function listAppointments(q: { date?: string; doctor_id?: number; patrol_car_id?: number; modality?: Modality }): Page<AppointmentRead> {
+  const appt = (appointment_id: number, patient_id: number, start: string, end: string, modality: Modality = "Remote"): AppointmentRead => ({
     appointment_id, patient_id, doctor: doctorBrief(1), patrol_car: null, crew: [],
     location: patients.find((p) => p.patient_id === patient_id)!.primary_location!.location,
-    slot_id: null, care_request_id: null, modality: "Remote",
+    slot_id: null, care_request_id: null, modality,
     scheduled_start: `${q.date ?? DEMO_DATE}T${start}:00+08:00`, scheduled_end: `${q.date ?? DEMO_DATE}T${end}:00+08:00`,
     triage_level: 3, status: "confirmed", updated_at: now(),
-  });
-  return page([appt(110, 1, "15:00", "15:30"), appt(111, 2, "15:30", "16:00"), appt(112, 3, "16:00", "16:30")]);
+    video_link: modality === "Remote" ? `https://meet.google.com/abc-defg-${appointment_id}` : null,
+  }) as AppointmentRead;
+  if (q.patrol_car_id) {
+    // a car's home visits for the day (used for booked times on the route panel)
+    if (q.patrol_car_id !== 1) return page([]);
+    return page(carOneVisits.map((v) => ({
+      ...appt(v.appointment_id, v.patient_id, v.booked, `${v.booked.slice(0, 2)}:30`, "Offline"),
+      location: locById(v.location_id), patrol_car: carBrief(1),
+    })));
+  }
+  const all = [
+    appt(113, 6, "09:30", "10:00", "Hospital"),
+    appt(114, 4, "10:30", "11:00", "Offline"),
+    appt(110, 1, "15:00", "15:30"), appt(111, 2, "15:30", "16:00"), appt(112, 3, "16:00", "16:30"),
+  ];
+  return page(q.modality ? all.filter((a) => a.modality === q.modality) : all);
 }
 
 // ---------- Consent ----------
@@ -364,3 +402,50 @@ export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, 
     integrity_status: "ok", last_verified_at: now(), retention_until: null, deleted: false,
   };
 }
+
+// ---------- Auth + reference data ----------
+// Same demo accounts as the team's seed data (password demo1234). Mock data only has a few people,
+// so the mock accepts pt01-pt06, dr01-dr03 and crew01.
+export function login(username: string, password: string) {
+  const u = username.trim().toLowerCase();
+  if (password !== "demo1234") throw new ApiError(401, "invalid_credentials", "Wrong username or password.");
+  const num = (prefix: string, max: number) => {
+    const m = u.match(new RegExp(`^${prefix}(\\d{2})$`));
+    const n = m ? Number(m[1]) : 0;
+    return n >= 1 && n <= max ? n : null;
+  };
+  const base = { patient_id: null as number | null, doctor_id: null as number | null, crew_member_id: null as number | null };
+  let user: { username: string; role: "admin" | "custodian" | "doctor" | "crew" | "patient" } & typeof base;
+  if (u === "admin" || u === "custodian") user = { username: u, role: u, ...base };
+  else if (num("dr", 3)) user = { username: u, role: "doctor", ...base, doctor_id: num("dr", 3) };
+  else if (num("crew", 1)) user = { username: u, role: "crew", ...base, crew_member_id: num("crew", 1) };
+  else if (num("pt", 6)) user = { username: u, role: "patient", ...base, patient_id: num("pt", 6) };
+  else throw new ApiError(401, "invalid_credentials", "Wrong username or password.");
+  return { access_token: `mock-token-${u}`, user };
+}
+
+export const listSpecialties = () => [
+  { specialty_code: "FM", name: "Family medicine" },
+  { specialty_code: "GER", name: "Geriatrics" },
+  { specialty_code: "CARD", name: "Cardiology" },
+  { specialty_code: "RESP", name: "Pulmonology" },
+  { specialty_code: "WOUND", name: "Wound care" },
+  { specialty_code: "PALL", name: "Palliative care" },
+];
+
+export const getEmergencyContact = () => ({ phone: "03-5326151" });
+
+// ---------- Traffic (RT-001, RT-004) ----------
+// One slowdown on Guangfu Rd. on car 1's morning route: it is why stop 2 is 6 minutes late.
+export const getTrafficImpacts = (): TrafficImpactCollection => ({
+  type: "FeatureCollection",
+  features: [{
+    type: "Feature", id: 1,
+    geometry: { type: "LineString", coordinates: [[120.982, 24.791], [120.990, 24.795]] },
+    properties: { traffic_event_id: 1, event_type: "congestion", is_blocked: false, ends_at: `${DEMO_DATE}T11:00:00+08:00`, affected_route_ids: [1], affected_patrol_car_ids: [1], affected_appointment_ids: [101] },
+  }],
+} as unknown as TrafficImpactCollection);
+
+export const getTrafficFeedStatus = (): TrafficFeedStatus => ({
+  source: "simulated", interval_minutes: 5, last_observed_at: now(), edges_with_live_speed: 42, active_tdx_events: 0, is_stale: false,
+} as unknown as TrafficFeedStatus);

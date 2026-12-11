@@ -1,18 +1,19 @@
 "use client";
 // Request care → see every feasible option → book one.
 // PAT-002 (request), GFR-007..GFR-010 (graph search for options + alternatives), GFR-011 (booking, re-checked in PostgreSQL).
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { GraphLegend, GraphView, type GLink, type GNode } from "@/components/graph";
-import { useRole } from "@/components/layout/role-provider";
+import { ShowGraph } from "@/components/graph/show-graph";
+import { useAuth } from "@/components/layout/role-provider";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
-import { DEMO_IDENTITY } from "@/lib/roles";
 import type { AppointmentRead, BookingOption, BookingOptionList, CareRequestRead, PatientRead } from "@/lib/types";
-import { DEMO_DATE } from "@/mocks/data";
+import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
+import { CARE_TYPES, HOME_VISIT, HOSPITAL_ADDRESS, careLabel, isHomeVisit, isRemote } from "@/lib/modality";
+import type { Modality } from "@/lib/types";
 
 const hhmm = (iso: string) => iso.slice(11, 16);
 const REASON: Record<string, string> = {
@@ -21,18 +22,24 @@ const REASON: Record<string, string> = {
   other_time_other_doctor: "Another doctor and time",
 };
 
+type Booked = AppointmentRead & { video_link?: string | null }; // video_link is new in the v3 API
+
 export default function RequestPage() {
-  const { role } = useRole();
-  const isPatient = role === "patient";
+  const { user } = useAuth();
+  const isPatient = user?.role === "patient";
+  const myPatientId = user?.patient_id ?? 1;
 
   // ---- step 1: the request form
   const [patients, setPatients] = useState<PatientRead[]>([]);
-  const [patientId, setPatientId] = useState<number>(DEMO_IDENTITY.patient_id);
-  const [modality, setModality] = useState<"Offline" | "Remote">("Offline");
+  const [patientId, setPatientId] = useState<number>(1);
+  const [modality, setModality] = useState<Modality>(HOME_VISIT);
   const [date, setDate] = useState(DEMO_DATE);
   const [from, setFrom] = useState("10:00");
   const [to, setTo] = useState("12:00");
   const [specialty, setSpecialty] = useState("");
+  const [specialties, setSpecialties] = useState<api.Specialty[]>([]);
+  const [emergencyPhone, setEmergencyPhone] = useState("");
+  const [showGraph, setShowGraph] = useState(false);
   const [notes, setNotes] = useState("");
 
   // ---- step 2 + 3
@@ -41,18 +48,26 @@ export default function RequestPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [taken, setTaken] = useState<string[]>([]); // options rejected as double-booked
   const [booking, setBooking] = useState<string | null>(null);
-  const [booked, setBooked] = useState<AppointmentRead | null>(null);
+  const [booked, setBooked] = useState<Booked | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    api.listPatients().then((p) => setPatients(p.items));
+    api.listPatients().then((p) => setPatients(p.items)).catch(() => {});
+    api.listSpecialties().then(setSpecialties).catch(() => {});
+    api.getEmergencyContact().then((c) => setEmergencyPhone(c.phone)).catch(() => {});
   }, []);
+
+  // PAT-002: the window must be inside the next 14 days, and end after it starts.
+  const dateProblem =
+    date < TODAY ? "That date has already passed." :
+    date > BOOKING_HORIZON_END ? `You can book up to 14 days ahead (until ${BOOKING_HORIZON_END}).` :
+    from >= to ? "The end time must be after the start time." : "";
 
   const search = async () => {
     setLoading(true);
     try {
       const req = await api.createCareRequest({
-        patient_id: isPatient ? DEMO_IDENTITY.patient_id : patientId,
+        patient_id: isPatient ? myPatientId : patientId,
         modality,
         window_start: `${date}T${from}:00+08:00`,
         window_end: `${date}T${to}:00+08:00`,
@@ -93,7 +108,7 @@ export default function RequestPage() {
     }
   };
 
-  const reset = () => { setRequest(null); setResult(null); setBooked(null); setSelected(null); setTaken([]); };
+  const reset = () => { setRequest(null); setResult(null); setBooked(null); setSelected(null); setTaken([]); setShowGraph(false); };
 
   // Graph of the options: patient ← doctor → slot → car. Highlights the selected row.
   const graph = useMemo(() => {
@@ -130,18 +145,21 @@ export default function RequestPage() {
           <div><b>Appointment</b> #{booked.appointment_id} · <StatusBadge value={booked.status} /></div>
           <div><b>Doctor</b> {booked.doctor.full_name}</div>
           <div><b>When</b> {booked.scheduled_start.slice(0, 10)} {hhmm(booked.scheduled_start)}–{hhmm(booked.scheduled_end)}</div>
-          <div><b>Type</b> {booked.modality === "Offline" ? "Home visit" : "Remote (video)"}</div>
-          {booked.patrol_car && <div><b>Patrol car</b> {booked.patrol_car.plate_number}</div>}
-          <div><b>Where</b> {booked.location.address}</div>
+          <div><b>Type</b> {careLabel(booked.modality)}</div>
+          {booked.patrol_car && !isPatient && <div><b>Patrol car</b> {booked.patrol_car.plate_number}</div>}
+          {!isRemote(booked.modality) && <div><b>Where</b> {booked.modality === "Hospital" ? HOSPITAL_ADDRESS : booked.location.address}</div>}
         </div>
+        {booked.video_link && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] p-4 text-sm">
+            <span>📹 <b>Video call</b>: join at the appointment time</span>
+            <a href={booked.video_link} target="_blank" rel="noreferrer" className="rounded-md bg-[var(--brand-primary)] px-3 py-1.5 font-medium text-white hover:bg-[var(--brand-primary-hover)]">Join video call</a>
+            <span className="break-all font-mono text-xs text-muted-foreground">{booked.video_link}</span>
+          </div>
+        )}
         <div className="flex gap-2">
           <Button onClick={reset}>New request</Button>
-          {!isPatient && (
-            <Button variant="outline" nativeButton={false} render={<Link href={`/graph?type=appointment&id=${booked.appointment_id}`} />}>
-              See it in the graph
-            </Button>
-          )}
         </div>
+        {!isPatient && <ShowGraph type="appointment" id={booked.appointment_id} label="Show this appointment in the graph" />}
       </div>
     );
 
@@ -154,7 +172,7 @@ export default function RequestPage() {
         <label className="space-y-1">
           <span className="font-medium">Patient</span>
           {isPatient ? (
-            <div className="rounded-md border bg-neutral-50 px-2 py-1.5">#{DEMO_IDENTITY.patient_id} (you)</div>
+            <div className="rounded-md border bg-[var(--muted)] px-2 py-1.5">#{myPatientId} (you)</div>
           ) : (
             <select className="w-full rounded-md border px-2 py-1.5" value={patientId} onChange={(e) => setPatientId(Number(e.target.value))}>
               {patients.map((p) => <option key={p.patient_id} value={p.patient_id}>#{p.patient_id} {p.full_name}</option>)}
@@ -163,17 +181,19 @@ export default function RequestPage() {
         </label>
         <div className="space-y-1">
           <span className="font-medium">Type of care</span>
-          <div className="flex gap-2">
-            {(["Offline", "Remote"] as const).map((m) => (
-              <Button key={m} size="sm" variant={modality === m ? "default" : "outline"} onClick={() => setModality(m)}>
-                {m === "Offline" ? "🚑 Home visit" : "📹 Remote (video)"}
+          <div className="flex flex-wrap gap-2">
+            {CARE_TYPES.map((t) => (
+              <Button key={t.value} size="sm" variant={modality === t.value ? "default" : "outline"} onClick={() => setModality(t.value)}>
+                {t.icon} {t.label}
               </Button>
             ))}
           </div>
+          <span className="text-xs text-muted-foreground">{CARE_TYPES.find((t) => t.value === modality)?.patientHint}</span>
         </div>
         <label className="space-y-1">
           <span className="font-medium">Date</span>
-          <input type="date" className="w-full rounded-md border px-2 py-1.5" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input type="date" min={TODAY} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateProblem ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => setDate(e.target.value)} />
+          <span className="text-xs text-muted-foreground">You can book up to 14 days ahead.</span>
         </label>
         <div className="space-y-1">
           <span className="font-medium">Time window</span>
@@ -184,20 +204,25 @@ export default function RequestPage() {
           </div>
         </div>
         <label className="space-y-1">
-          <span className="font-medium">Specialty (optional)</span>
-          <select className="w-full rounded-md border px-2 py-1.5" value={specialty} onChange={(e) => setSpecialty(e.target.value)}>
-            <option value="">Any</option>
-            <option value="GP">General practice</option>
-            <option value="CARD">Cardiology</option>
+          <span className="font-medium">Department *</span>
+          <select className={`w-full rounded-md border px-2 py-1.5 ${specialty ? "" : "text-muted-foreground"}`} value={specialty} onChange={(e) => setSpecialty(e.target.value)}>
+            <option value="">Choose a department…</option>
+            {specialties.map((sp) => <option key={sp.specialty_code} value={sp.specialty_code}>{sp.name}</option>)}
           </select>
+          <span className="text-xs text-muted-foreground">Not sure? Choose Family medicine.</span>
         </label>
         <label className="space-y-1">
           <span className="font-medium">Notes (optional)</span>
           <input className="w-full rounded-md border px-2 py-1.5" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. follow-up on cough" />
         </label>
         <div className="col-span-2">
-          <Button onClick={search} disabled={loading}>{loading ? "Searching…" : "Find options"}</Button>
-          <span className="ml-3 text-xs text-muted-foreground">Urgent? Use the emergency alert instead.</span>
+          {dateProblem && <p className="mb-2 text-sm text-[var(--danger)]">{dateProblem}</p>}
+          <Button onClick={search} disabled={loading || !!dateProblem || !specialty}>{loading ? "Searching…" : "Find options"}</Button>
+          <span className="ml-3 text-xs text-muted-foreground">
+            {isPatient
+              ? <>Emergency? Call the hospital at <b className="text-[var(--danger)]">{emergencyPhone || "the emergency number"}</b>; staff will send a car with a doctor.</>
+              : "Emergencies phoned in by patients go through the emergency alert instead."}
+          </span>
         </div>
       </section>
 
@@ -210,10 +235,10 @@ export default function RequestPage() {
           </div>
           {result.no_match_reason && <p className="text-sm text-red-600">{result.no_match_reason}</p>}
 
-          <div className={`grid grid-cols-1 gap-6 ${isPatient ? "" : "xl:grid-cols-[1fr_440px]"}`}>
+          <div className={`grid grid-cols-1 gap-6 ${!isPatient && showGraph ? "xl:grid-cols-[1fr_440px]" : ""}`}>
             <table className="w-full text-sm">
               <thead className="border-b text-left text-muted-foreground">
-                <tr><th className="py-2">#</th><th>Match</th><th>Doctor</th><th>Time</th>{modality === "Offline" && <th>Patrol car</th>}<th /></tr>
+                <tr><th className="py-2">#</th><th>Match</th><th>Doctor</th><th>Time</th>{isHomeVisit(modality) && !isPatient && <th>Patrol car</th>}<th /></tr>
               </thead>
               <tbody>
                 {result.options.map((o) => {
@@ -236,7 +261,7 @@ export default function RequestPage() {
                         </div>
                       </td>
                       <td>{hhmm(o.slot.starts_at)}–{hhmm(o.slot.ends_at)}</td>
-                      {modality === "Offline" && (
+                      {isHomeVisit(modality) && !isPatient && (
                         <td>{o.patrol_car ? <>{o.patrol_car.plate_number} <StatusBadge value={o.patrol_car.status} /></> : "–"}</td>
                       )}
                       <td className="text-right">
@@ -254,13 +279,18 @@ export default function RequestPage() {
               </tbody>
             </table>
 
-            {/* Staff only: patients just need the list, not the database picture. */}
+            {/* Staff only, and only on request (v3 "Show graph"). Patients just need the list. */}
             {!isPatient && (
-            <div className="space-y-2">
-              <div className="text-sm font-medium">How the options connect <span className="font-normal text-muted-foreground">(hover a row)</span></div>
-              <GraphView nodes={graph.nodes} links={graph.links} height={380} />
-              <GraphLegend labels={["Patient", "Doctor", "TimeSlot", ...(modality === "Offline" ? ["PatrolCar"] : [])]} />
-            </div>
+              <div className="space-y-2">
+                <Button size="sm" variant="outline" onClick={() => setShowGraph(!showGraph)}>{showGraph ? "Hide graph" : "🕸 Show graph"}</Button>
+                {showGraph && (
+                  <>
+                    <div className="text-sm font-medium">How the options connect <span className="font-normal text-muted-foreground">(hover a row)</span></div>
+                    <GraphView nodes={graph.nodes} links={graph.links} height={380} />
+                    <GraphLegend labels={["Patient", "Doctor", "TimeSlot", ...(isHomeVisit(modality) ? ["PatrolCar"] : [])]} />
+                  </>
+                )}
+              </div>
             )}
           </div>
         </section>

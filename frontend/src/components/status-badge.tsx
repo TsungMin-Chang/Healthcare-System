@@ -1,40 +1,30 @@
 // One colour language for every status in the app.
 import { cn } from "@/lib/utils";
 
+// Colours follow Juan's palette: success / warning / danger / info / primary / neutral.
 const COLORS: Record<string, string> = {
   // patrol car status
-  idle: "bg-emerald-100 text-emerald-800",
-  en_route: "bg-sky-100 text-sky-800",
-  on_visit: "bg-violet-100 text-violet-800",
-  unavailable: "bg-neutral-200 text-neutral-600",
+  idle: "bg-[var(--success-bg)] text-[var(--success)]", en_route: "bg-[var(--info-bg)] text-[var(--info)]", on_visit: "bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]", unavailable: "bg-[#EFEDE8] text-[#5C564D]",
   // urgency (1 critical, 2 urgent, 3 normal)
-  "urgency-1": "bg-red-100 text-red-800",
-  "urgency-2": "bg-orange-100 text-orange-800",
-  "urgency-3": "bg-neutral-100 text-neutral-700",
+  "urgency-1": "bg-[var(--danger-bg)] text-[var(--danger)]", "urgency-2": "bg-[var(--warning-bg)] text-[var(--warning)]", "urgency-3": "bg-[var(--info-bg)] text-[var(--info)]",
   // records
-  current: "bg-sky-100 text-sky-800",
-  past: "bg-neutral-100 text-neutral-600",
-  unsigned: "bg-amber-100 text-amber-800",
-  ok: "bg-emerald-100 text-emerald-800",
-  mismatch: "bg-red-100 text-red-800",
-  missing: "bg-red-100 text-red-800",
-  stale: "bg-amber-100 text-amber-800",
+  current: "bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]", past: "bg-[#EFEDE8] text-[#5C564D]", unsigned: "bg-[var(--warning-bg)] text-[var(--warning)]", signed: "bg-[var(--success-bg)] text-[var(--success)]",
+  ok: "bg-[var(--success-bg)] text-[var(--success)]", mismatch: "bg-[var(--danger-bg)] text-[var(--danger)]", missing: "bg-[var(--warning-bg)] text-[var(--warning)]", stale: "bg-[var(--warning-bg)] text-[var(--warning)]", expiring: "bg-[var(--warning-bg)] text-[var(--warning)]",
   // booking options
-  as_requested: "bg-emerald-100 text-emerald-800",
-  alternative: "bg-amber-100 text-amber-800",
+  as_requested: "bg-[var(--success-bg)] text-[var(--success)]", alternative: "bg-[var(--warning-bg)] text-[var(--warning)]",
+  // appointments
+  confirmed: "bg-[var(--success-bg)] text-[var(--success)]", requested: "bg-[var(--info-bg)] text-[var(--info)]", done: "bg-[#EFEDE8] text-[#5C564D]", cancelled: "bg-[#EFEDE8] text-[#5C564D]", rescheduled: "bg-[var(--warning-bg)] text-[var(--warning)]",
   // destruction requests
-  pending: "bg-amber-100 text-amber-800",
-  approved: "bg-emerald-100 text-emerald-800",
-  rejected: "bg-neutral-200 text-neutral-600",
+  pending: "bg-[var(--warning-bg)] text-[var(--warning)]", approved: "bg-[var(--success-bg)] text-[var(--success)]", rejected: "bg-[#EFEDE8] text-[#5C564D]",
 };
 
 export const CAR_COLORS: Record<string, string> = {
-  idle: "#059669", en_route: "#0284c7", on_visit: "#7c3aed", unavailable: "#737373",
+  idle: "#17763F", en_route: "#4F46B8", on_visit: "#0F6B63", unavailable: "#948D82",
 };
 
 export function StatusBadge({ value, label }: { value: string; label?: string }) {
   return (
-    <span className={cn("inline-flex rounded-full px-2 py-0.5 text-xs font-medium", COLORS[value] ?? "bg-neutral-100")}>
+    <span className={cn("inline-flex rounded-full px-2 py-0.5 text-xs font-medium", COLORS[value] ?? "bg-[#EFEDE8] text-[#5C564D]")}>
       {label ?? value.replaceAll("_", " ")}
     </span>
   );

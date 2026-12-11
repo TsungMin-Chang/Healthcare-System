@@ -1,23 +1,45 @@
 "use client";
-// Demo "login": a role switcher instead of real authentication.
+// Who is signed in. Real mode: POST /api/auth/login (SY-002). Mock mode: the team's demo accounts.
 import { createContext, useContext, useEffect, useState } from "react";
+import * as api from "@/lib/api";
+import { clearSession, readSession, saveSession, type Session } from "@/lib/session";
 import type { Role } from "@/lib/types";
 
-const RoleContext = createContext<{ role: Role; setRole: (r: Role) => void }>({ role: "admin", setRole: () => {} });
+type Auth = {
+  user: Session | null;
+  ready: boolean; // false until the saved session has been read
+  login: (username: string, password: string) => Promise<Session>;
+  logout: () => void;
+};
+
+const AuthContext = createContext<Auth>({ user: null, ready: false, login: async () => { throw new Error("no provider"); }, logout: () => {} });
 
 export function RoleProvider({ children }: { children: React.ReactNode }) {
-  const [role, setRoleState] = useState<Role>("admin");
+  const [user, setUser] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+
   useEffect(() => {
-    const saved = localStorage.getItem("role") as Role | null;
-    // Read the saved role after the first render (localStorage only exists in the browser).
+    // localStorage only exists in the browser, so read it after the first render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (saved) setRoleState(saved);
+    setUser(readSession());
+    setReady(true);
   }, []);
-  const setRole = (r: Role) => {
-    localStorage.setItem("role", r);
-    setRoleState(r);
+
+  const login = async (username: string, password: string) => {
+    const s = await api.login(username, password);
+    saveSession(s);
+    setUser(s);
+    return s;
   };
-  return <RoleContext.Provider value={{ role, setRole }}>{children}</RoleContext.Provider>;
+  const logout = () => {
+    api.logout().catch(() => {});
+    clearSession();
+    setUser(null);
+  };
+
+  return <AuthContext.Provider value={{ user, ready, login, logout }}>{children}</AuthContext.Provider>;
 }
 
-export const useRole = () => useContext(RoleContext);
+export const useAuth = () => useContext(AuthContext);
+/** Shortcut used by pages: the signed-in role (admin until someone signs in). */
+export const useRole = (): { role: Role } => ({ role: useContext(AuthContext).user?.role ?? "admin" });

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
+import { careColor, careLabel } from "@/lib/modality";
 import type { AccessLogRead, DiagnosisTimelineEntry, EvidenceFileWithViewers, StatusChangeRead } from "@/lib/types";
 
 // Always show times in Taipei time (SY-004), whatever offset the ISO string carries.
@@ -17,21 +18,29 @@ const isOverdue = (d: DiagnosisTimelineEntry) => !d.is_signed && Date.now() - ne
 
 export function DiagnosisTimelineView({
   diagnoses, mode, onChanged,
-}: { diagnoses: DiagnosisTimelineEntry[]; mode: "doctor" | "patient"; onChanged: () => void }) {
+  patientName, expandId,
+}: {
+  diagnoses: DiagnosisTimelineEntry[]; mode: "doctor" | "patient"; onChanged: () => void;
+  patientName?: string; // shown on every card so a record can be identified (and confirmed before deletion)
+  expandId?: number | null; // open this record's details straight away (e.g. after a search)
+}) {
   if (!diagnoses.length) return <p className="text-sm text-muted-foreground">No diagnoses match these filters.</p>;
   return (
     <ol className="relative space-y-6 border-l-2 border-neutral-200 pl-6">
       {diagnoses.map((d) => (
         <li key={d.diagnosis_id} className="relative">
-          <span className={`absolute -left-[33px] top-5 size-4 rounded-full border-2 border-white ${d.modality === "Remote" ? "bg-sky-500" : "bg-violet-500"}`} />
-          <DiagnosisCard d={d} mode={mode} onChanged={onChanged} />
+          <span className="absolute -left-[33px] top-5 size-4 rounded-full border-2 border-white" style={{ background: careColor(d.modality) }} />
+          <DiagnosisCard key={`${d.diagnosis_id}-${expandId === d.diagnosis_id}`} d={d} mode={mode} onChanged={onChanged} patientName={patientName} startOpen={expandId === d.diagnosis_id} />
         </li>
       ))}
     </ol>
   );
 }
 
-function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode: "doctor" | "patient"; onChanged: () => void }) {
+function DiagnosisCard({ d, mode, onChanged, patientName, startOpen }: {
+  d: DiagnosisTimelineEntry; mode: "doctor" | "patient"; onChanged: () => void; patientName?: string; startOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(!!startOpen);
   const [tab, setTab] = useState<"none" | "history" | "access">("none");
   const [history, setHistory] = useState<StatusChangeRead[]>([]);
   const [logs, setLogs] = useState<AccessLogRead[]>([]);
@@ -60,10 +69,21 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
 
   return (
     <div className="space-y-3 rounded-lg border bg-white p-4">
+      {/* identity row: record ID, patient ID and name (used to find and confirm records) */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Record #{d.diagnosis_id}</span>
+        <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Patient #{d.patient_id}</span>
+        {patientName && <span className="font-medium">{patientName}</span>}
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+          className="ml-auto rounded-md px-2 py-1 text-sm font-medium text-[var(--brand-primary)] hover:bg-[var(--brand-primary-soft)]">
+          {open ? "Hide details ▴" : "Show details ▾"}
+        </button>
+      </div>
+
       {/* header */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">{dt(d.diagnosed_at)}</span>
-        <span className="text-sm">{d.modality === "Remote" ? "📹 Remote" : "🚑 Home visit"}</span>
+        <span className="text-sm">{careLabel(d.modality)}</span>
         <StatusBadge value={d.status} />
         {!d.is_signed && <StatusBadge value={isOverdue(d) ? "mismatch" : "unsigned"} label={isOverdue(d) ? "unsigned · over 24 h" : "unsigned"} />}
         {d.is_signed && d.signature_type === "institutional" && <StatusBadge value="unsigned" label="institutional signature" />}
@@ -80,6 +100,7 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
         </div>
         <div className="text-sm text-muted-foreground">{d.doctor.full_name} · {d.doctor.specialty_code} · identity: {d.identity_check_method}</div>
       </div>
+      {open && (<>
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">
         {d.symptoms && <><dt className="text-muted-foreground">Symptoms</dt><dd>{d.symptoms}</dd></>}
         {d.treatment && <><dt className="text-muted-foreground">Treatment</dt><dd>{d.treatment}</dd></>}
@@ -144,6 +165,7 @@ function DiagnosisCard({ d, mode, onChanged }: { d: DiagnosisTimelineEntry; mode
         </table>
         </div>
       )}
+      </>)}
     </div>
   );
 }

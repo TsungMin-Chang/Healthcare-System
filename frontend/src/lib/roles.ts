@@ -24,10 +24,9 @@ export const NAV: Record<Role, NavItem[]> = {
     { href: "/admin/setup", label: "Setup & sync status" },
   ],
   doctor: [
-    { href: "/doctor/patients", label: "Patient timeline" },
-    { href: "/doctor/diagnose", label: "New remote diagnosis" },
+    { href: "/doctor/patients", label: "Medical records" },
+    { href: "/doctor/diagnose", label: "New diagnosis" },
     { href: "/doctor/schedule", label: "My schedule" },
-    { href: "/graph", label: "Graph explorer" },
   ],
   patient: [
     { href: "/request", label: "Request care" },

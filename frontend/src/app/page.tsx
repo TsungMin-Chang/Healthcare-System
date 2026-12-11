@@ -2,11 +2,13 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { HOME } from "@/lib/roles";
-import { useRole } from "@/components/layout/role-provider";
+import { useAuth } from "@/components/layout/role-provider";
 
 export default function Home() {
-  const { role } = useRole();
+  const { user, ready } = useAuth();
   const router = useRouter();
-  useEffect(() => router.replace(HOME[role]), [role, router]);
+  useEffect(() => {
+    if (ready) router.replace(user ? HOME[user.role] : "/login");
+  }, [ready, user, router]);
   return null;
 }

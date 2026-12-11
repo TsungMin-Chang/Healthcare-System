@@ -8,6 +8,9 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import type { DestructionLogRead, ExpiringRecord } from "@/lib/types";
 
+// The name lets the custodian confirm they are destroying the right person's records.
+type Row = ExpiringRecord & { patient_name?: string | null };
+
 const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 function daysLabel(d: number) {
@@ -19,12 +22,14 @@ function daysLabel(d: number) {
 export default function ExpiringRecordsPage() {
   const [within, setWithin] = useState(30);
   const [type, setType] = useState<"" | "diagnosis" | "evidence">("");
-  const [rows, setRows] = useState<ExpiringRecord[]>([]);
+  const [all, setAll] = useState<Row[]>([]);
+  const [searchBy, setSearchBy] = useState<"record" | "patient" | "name">("record");
+  const [query, setQuery] = useState("");
   const [logs, setLogs] = useState<DestructionLogRead[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    api.listExpiringRecords(within, type || undefined).then(setRows).catch((e) => toast.error(e.message));
+    api.listExpiringRecords(within, type || undefined).then(setAll).catch((e) => toast.error(e.message));
     api.listDestructionLogs().then((p) => setLogs(p.items)).catch(() => {});
   }, [within, type]);
 
@@ -43,6 +48,24 @@ export default function ExpiringRecordsPage() {
       setBusy(null);
       load();
     }
+  };
+
+  const q = query.trim().toLowerCase().replace(/^#/, "");
+  const rows = !q ? all : all.filter((r) =>
+    searchBy === "record" ? String(r.record_id) === q :
+    searchBy === "patient" ? String(r.patient_id) === q :
+    (r.patient_name ?? "").toLowerCase().includes(q));
+  // When the search narrows to one patient, offer to request destruction for all of their records at once.
+  const onePatient = q && rows.length > 0 && rows.every((r) => r.patient_id === rows[0].patient_id) && searchBy !== "record" ? rows[0] : null;
+  const requestable = rows.filter((r) => !r.pending_destruction_request_id);
+
+  const requestAll = async () => {
+    if (!onePatient) return;
+    const name = onePatient.patient_name ?? `patient #${onePatient.patient_id}`;
+    if (!window.confirm(`Request destruction of ${requestable.length} record(s) of ${name} (patient #${onePatient.patient_id})?\n\nCheck the name is right. Each request still needs approval, and only after its retention date.`)) return;
+    await act("all", async () => {
+      for (const r of requestable) await api.requestDestruction(r.record_type, r.record_id);
+    }, `Destruction requested for ${requestable.length} record(s) of ${name}`);
   };
 
   const expired = rows.filter((r) => r.days_left <= 0).length;
@@ -76,6 +99,33 @@ export default function ExpiringRecordsPage() {
         </label>
       </div>
 
+      {/* search: medical record ID, patient ID or patient name */}
+      <form className="flex flex-wrap items-end gap-2 rounded-lg border bg-[var(--muted)] p-3 text-sm" onSubmit={(e) => e.preventDefault()}>
+        <label className="space-y-1">
+          <div className="font-medium">Search by</div>
+          <select className="rounded-md border bg-white px-2 py-1.5" value={searchBy} onChange={(e) => setSearchBy(e.target.value as typeof searchBy)}>
+            <option value="record">Medical record ID</option>
+            <option value="patient">Patient ID</option>
+            <option value="name">Patient name</option>
+          </select>
+        </label>
+        <label className="flex-1 space-y-1">
+          <div className="font-medium">{searchBy === "name" ? "Name" : "ID"}</div>
+          <input className="w-full rounded-md border bg-white px-2 py-1.5" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder={searchBy === "name" ? "e.g. Chang" : "e.g. 41"} />
+        </label>
+        {query && <Button type="button" variant="ghost" onClick={() => setQuery("")}>Clear</Button>}
+      </form>
+
+      {onePatient && requestable.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] p-3 text-sm">
+          <span>All shown records belong to <b>{onePatient.patient_name ?? "this patient"}</b> (patient #{onePatient.patient_id}).</span>
+          <Button size="sm" variant="destructive" disabled={busy !== null} onClick={requestAll}>
+            Request destruction for all {requestable.length}
+          </Button>
+        </div>
+      )}
+
       {/* summary */}
       <div className="grid grid-cols-3 gap-4">
         <Stat label={`${type === "diagnosis" ? "Diagnosis records" : type === "evidence" ? "Evidence files" : "Records"} ending within ${within} days`} value={rows.length} />
@@ -86,11 +136,11 @@ export default function ExpiringRecordsPage() {
       {/* table */}
       <table className="w-full text-sm">
         <thead className="border-b text-left text-muted-foreground">
-          <tr><th className="py-2">Record</th><th>Patient</th><th>Retained until</th><th>Time left</th><th>Destruction</th></tr>
+          <tr><th className="py-2">Record</th><th>Patient ID</th><th>Patient name</th><th>Retained until</th><th>Time left</th><th>Destruction</th></tr>
         </thead>
         <tbody>
           {rows.length === 0 && (
-            <tr><td colSpan={5} className="py-6 text-center text-muted-foreground">No records end within {within} days.</td></tr>
+            <tr><td colSpan={6} className="py-6 text-center text-muted-foreground">{q ? "No records match this search." : `No records end within ${within} days.`}</td></tr>
           )}
           {rows.map((r) => {
             const key = `${r.record_type}-${r.record_id}`;
@@ -99,15 +149,19 @@ export default function ExpiringRecordsPage() {
             return (
               <tr key={key} className="border-b align-middle">
                 <td className="py-3">
-                  {r.record_type === "diagnosis" ? "📄 Diagnosis" : r.file_type === "video" ? "🎬 Video" : "🖼️ Image"} #{r.record_id}
+                  {r.record_type === "diagnosis" ? "📄 Medical record" : r.file_type === "video" ? "🎬 Video" : "🖼️ Image"} #{r.record_id}
                 </td>
                 <td>#{r.patient_id}</td>
+                <td>{r.patient_name ?? <span className="text-muted-foreground">–</span>}</td>
                 <td>{r.retention_until}</td>
                 <td>{daysLabel(r.days_left)}</td>
                 <td>
                   {!req ? (
                     <Button size="sm" variant="outline" disabled={busy !== null}
-                      onClick={() => act(key, () => api.requestDestruction(r.record_type, r.record_id), "Destruction requested")}>
+                      onClick={() => {
+                        if (!window.confirm(`Request destruction of ${r.record_type} #${r.record_id} of ${r.patient_name ?? `patient #${r.patient_id}`}?`)) return;
+                        act(key, () => api.requestDestruction(r.record_type, r.record_id), "Destruction requested");
+                      }}>
                       Request destruction
                     </Button>
                   ) : (
@@ -117,7 +171,7 @@ export default function ExpiringRecordsPage() {
                       <span title={locked ? `Locked: this record must be kept until ${r.retention_until}` : undefined} className={locked ? "cursor-not-allowed" : ""}>
                         <Button size="sm" variant="destructive" disabled={locked || busy !== null}
                           onClick={() => {
-                            if (!window.confirm(`Permanently destroy ${r.record_type} #${r.record_id}? This cannot be undone.`)) return;
+                            if (!window.confirm(`Permanently destroy ${r.record_type} #${r.record_id} of ${r.patient_name ?? `patient #${r.patient_id}`}? This cannot be undone.`)) return;
                             act(key, () => api.decideDestruction(req, "approved"), `${r.record_type} #${r.record_id} destroyed`);
                           }}>
                           Approve

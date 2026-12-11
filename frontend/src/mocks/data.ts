@@ -1,8 +1,15 @@
 // Synthetic demo data around Hsinchu (no real people). Shapes follow docs/openapi.json.
-// Demo day: Tuesday 2026-12-08.
+// Demo day: tomorrow (see DEMO_DATE).
 import type { AreaRead, LocationRead, PatientRead, DoctorRead, PatrolCarStatus, RouteRead } from "@/lib/types";
 
-export const DEMO_DATE = "2026-12-08";
+// Demo day = tomorrow (Taipei time), so mock dates always fall inside the 14-day booking window.
+const taipeiToday = () => new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
+export const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+export const TODAY = ymd(taipeiToday());
+export const DEMO_DATE = ymd(addDays(taipeiToday(), 1));
+/** Last day patients may book (PAT-002: the next 14 days). */
+export const BOOKING_HORIZON_END = ymd(addDays(taipeiToday(), 14));
 const T = "2026-12-01T09:00:00+08:00"; // generic updated_at
 
 const box = (w: number, s: number, e: number, n: number): AreaRead["geometry"] => ({
@@ -27,6 +34,7 @@ export const locations: LocationRead[] = [
   loc(4, 120.985, 24.826, "No. 31, Zhonghua Rd. Sec. 2, North Dist."),
   loc(5, 121.015, 24.820, "No. 66, Guangming 6th Rd., Zhubei"),
   loc(6, 120.998, 24.783, "No. 9, Gaofeng Rd., East Dist."),
+  loc(7, 120.984, 24.782, "No. 3, Daxue Rd., East Dist."),
   loc(10, 120.968, 24.801, "Clinic depot, East Dist.", "depot"),
 ];
 export const locById = (id: number) => locations.find((l) => l.location_id === id)!;
@@ -50,9 +58,9 @@ export const patients: PatientRead[] = [
 ];
 
 export const doctors: Pick<DoctorRead, "doctor_id" | "full_name" | "specialty_code" | "clinic_id" | "practice_area_id">[] = [
-  { doctor_id: 1, full_name: "Dr. Wang Chia-hao", specialty_code: "GP", clinic_id: 1, practice_area_id: 1 },
+  { doctor_id: 1, full_name: "Dr. Wang Chia-hao", specialty_code: "FM", clinic_id: 1, practice_area_id: 1 },
   { doctor_id: 2, full_name: "Dr. Hsu Ya-ting", specialty_code: "CARD", clinic_id: 1, practice_area_id: 1 },
-  { doctor_id: 3, full_name: "Dr. Lee Po-wen", specialty_code: "GP", clinic_id: 1, practice_area_id: 2 },
+  { doctor_id: 3, full_name: "Dr. Lee Po-wen", specialty_code: "FM", clinic_id: 1, practice_area_id: 2 },
 ];
 export const doctorBrief = (id: number) => {
   const d = doctors.find((x) => x.doctor_id === id)!;
@@ -81,18 +89,31 @@ export const schedules = [
 const at = (hhmm: string) => `${DEMO_DATE}T${hhmm}:00+08:00`;
 const pt = (lon: number, lat: number) => ({ type: "Point" as const, coordinates: [lon, lat] as [number, number] });
 
+// Car 1's home visits tomorrow, planned in two blocks (SD-003 v3):
+// morning = visits booked before 12:00, afternoon = the rest, each block in shortest-road order.
+// The car reaches the first visit of a block at its booked time, then drives on without waiting.
+export const carOneVisits = [
+  { appointment_id: 102, patient_id: 2, location_id: 2, booked: "09:00" },
+  { appointment_id: 101, patient_id: 1, location_id: 1, booked: "10:00" },
+  { appointment_id: 106, patient_id: 6, location_id: 6, booked: "14:00" },
+  { appointment_id: 107, patient_id: 6, location_id: 7, booked: "15:00" },
+];
+
 export const routes: RouteRead[] = [
   {
     route_id: 1, patrol_car_id: 1, route_date: DEMO_DATE, version: 1, is_active: true, reason: "planned",
-    supersedes_route_id: null, distance_km: 7.4, est_minutes: 26, computed_at: at("07:30"),
+    supersedes_route_id: null, distance_km: 9.8, est_minutes: 41, computed_at: at("07:30"),
     geometry: {
       type: "LineString",
-      coordinates: [[120.968, 24.801], [120.971, 24.794], [120.975, 24.788], [120.982, 24.791], [120.990, 24.795], [120.995, 24.789], [120.998, 24.783]],
+      coordinates: [[120.968, 24.801], [120.971, 24.794], [120.975, 24.788], [120.982, 24.791], [120.990, 24.795], [120.995, 24.789], [120.998, 24.783], [120.991, 24.782], [120.984, 24.782]],
     },
     stops: [
-      { route_stop_id: 11, stop_seq: 1, location_id: 2, point: pt(120.975, 24.788), appointment_id: 102, alert_id: null, eta: at("09:00"), delay_minutes: 0, arrived_at: at("09:02"), reachable: true },
-      { route_stop_id: 12, stop_seq: 2, location_id: 1, point: pt(120.990, 24.795), appointment_id: 101, alert_id: null, eta: at("10:00"), delay_minutes: 5, arrived_at: null, reachable: true },
-      { route_stop_id: 13, stop_seq: 3, location_id: 6, point: pt(120.998, 24.783), appointment_id: 106, alert_id: null, eta: at("11:00"), delay_minutes: 5, arrived_at: null, reachable: true },
+      // morning: on time, then traffic on Guangfu Rd. makes stop 2 six minutes late
+      { route_stop_id: 11, stop_seq: 1, location_id: 2, point: pt(120.975, 24.788), stop_type: "home_visit", appointment_id: 102, alert_id: null, trip_id: null, eta: at("09:00"), delay_minutes: 0, arrived_at: null, reachable: true },
+      { route_stop_id: 12, stop_seq: 2, location_id: 1, point: pt(120.990, 24.795), stop_type: "home_visit", appointment_id: 101, alert_id: null, trip_id: null, eta: at("10:06"), delay_minutes: 6, arrived_at: null, reachable: true },
+      // afternoon: starts at the first afternoon booking, the next visit follows without waiting
+      { route_stop_id: 13, stop_seq: 3, location_id: 6, point: pt(120.998, 24.783), stop_type: "home_visit", appointment_id: 106, alert_id: null, trip_id: null, eta: at("14:00"), delay_minutes: 0, arrived_at: null, reachable: true },
+      { route_stop_id: 14, stop_seq: 4, location_id: 7, point: pt(120.984, 24.782), stop_type: "home_visit", appointment_id: 107, alert_id: null, trip_id: null, eta: at("14:42"), delay_minutes: 0, arrived_at: null, reachable: true },
     ],
     unreachable: [],
   },

@@ -1,5 +1,7 @@
 "use client";
-// New remote diagnosis, as a step-by-step wizard:
+// New diagnosis for any of the 3 services (hospital, home visit, remote), as a step-by-step wizard.
+// The rules differ by service (v3 table "Which diagnosis rules apply"): identity in person vs on video,
+// telemedicine consent only for remote, recording consent whenever images or video are stored.
 // 1 appointment → 2 identity check (RD-004) → 3 consent (RD-006, DM-007) → 4 diagnosis (RD-002) → 5 evidence (RD-003, DM-010) → done (DM-005 sign).
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -8,10 +10,13 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { DEMO_DATE } from "@/mocks/data";
+import { useAuth } from "@/components/layout/role-provider";
+import { careLabel, isRemote } from "@/lib/modality";
 import type { AppointmentRead, ConsentType, DiagnosisRead, EvidenceFileRead, MedicationIn, PatientRead } from "@/lib/types";
 
 const STEPS = ["Appointment", "Identity", "Consent", "Diagnosis", "Evidence", "Done"];
-const ID_METHODS = ["NHI card shown on video", "National ID card shown on video", "Known patient, confirmed by guardian on video", "Other (describe in summary)"];
+const ID_METHODS_VIDEO = ["NHI card shown on video", "National ID card shown on video", "Known patient, confirmed by guardian on video", "Other (describe in summary)"];
+const ID_METHODS_IN_PERSON = ["NHI card checked in person", "National ID card checked in person", "Known patient, confirmed by guardian in person", "Other (describe in summary)"];
 // ICD-10 format, e.g. J06.9, R05, M54.5
 const ICD10 = /^[A-TV-Z][0-9][0-9AB](\.[0-9A-TV-Z]{1,4})?$/;
 const MAX_MB = 200;
@@ -21,6 +26,8 @@ const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime(
 const input = "w-full rounded-md border px-2 py-1.5 text-sm";
 
 export default function NewDiagnosisPage() {
+  const { user } = useAuth();
+  const doctorId = user?.doctor_id ?? 1;
   const [step, setStep] = useState(0);
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [appts, setAppts] = useState<AppointmentRead[]>([]);
@@ -45,8 +52,8 @@ export default function NewDiagnosisPage() {
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items));
-    api.listAppointments({ date: DEMO_DATE, doctor_id: 1, modality: "Remote" }).then((p) => setAppts(p.items));
-  }, []);
+    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId }).then((p) => setAppts(p.items));
+  }, [doctorId]);
 
   const loadConsent = async (a: AppointmentRead) => {
     const types: ConsentType[] = ["diagnosis", "recording", "sharing"];
@@ -73,6 +80,10 @@ export default function NewDiagnosisPage() {
     }
   };
 
+  const remote = isRemote(appt?.modality);
+  // Remote needs explicit telemedicine consent; in person, the hospital's normal consent covers the diagnosis.
+  const diagnosisConsentOk = remote ? consent.diagnosis : true;
+
   const icdOk = !form.icd10_code || ICD10.test(form.icd10_code.toUpperCase());
   // Medication is optional, but a row that was added must be filled in completely (or removed with ✕).
   const medFilled = (m: MedicationIn) => !!m.drug_name.trim() && !!m.dose?.trim() && !!m.frequency?.trim() && !!m.duration_days && m.duration_days > 0;
@@ -83,7 +94,7 @@ export default function NewDiagnosisPage() {
     setSaving(true);
     try {
       const d = await api.createDiagnosis({
-        patient_id: appt.patient_id, appointment_id: appt.appointment_id, modality: "Remote",
+        patient_id: appt.patient_id, appointment_id: appt.appointment_id, modality: appt.modality,
         identity_check_method: idMethod,
         symptoms: form.symptoms || null, disease_name: form.disease_name,
         icd10_code: form.icd10_code ? form.icd10_code.toUpperCase() : null,
@@ -132,7 +143,7 @@ export default function NewDiagnosisPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">New remote diagnosis</h1>
+      <h1 className="text-2xl font-semibold">New diagnosis</h1>
 
       {/* stepper */}
       <ol className="flex flex-wrap gap-2 text-xs">
@@ -145,20 +156,26 @@ export default function NewDiagnosisPage() {
 
       {appt && patient && step > 0 && (
         <div className="rounded-lg border bg-neutral-50 p-3 text-sm">
-          Appointment #{appt.appointment_id} · {hhmm(appt.scheduled_start)}–{hhmm(appt.scheduled_end)} · <b>#{patient.patient_id} {patient.full_name}</b>, age {age(patient.birth_date)}
+          {careLabel(appt.modality)} · Appointment #{appt.appointment_id} · {hhmm(appt.scheduled_start)}–{hhmm(appt.scheduled_end)} · <b>#{patient.patient_id} {patient.full_name}</b>, age {age(patient.birth_date)}
           {patient.guardian_name && ` · guardian ${patient.guardian_name}`}
+          {(appt as AppointmentRead & { video_link?: string | null }).video_link && (
+            <a href={(appt as AppointmentRead & { video_link?: string | null }).video_link!} target="_blank" rel="noreferrer"
+              className="ml-3 inline-block rounded-md bg-[var(--brand-primary)] px-2.5 py-1 text-xs font-medium text-white hover:bg-[var(--brand-primary-hover)]">
+              📹 Join video call
+            </a>
+          )}
         </div>
       )}
 
       {/* 1. appointment */}
       {step === 0 && (
         <section className="space-y-3">
-          <p className="text-sm text-muted-foreground">Your remote appointments on {DEMO_DATE}. Pick the one you are starting.</p>
+          <p className="text-sm text-muted-foreground">Your appointments on {DEMO_DATE}. Pick the one you are starting.</p>
           {appts.map((a) => {
             const p = patients.find((x) => x.patient_id === a.patient_id);
             return (
               <button key={a.appointment_id} onClick={() => pickAppointment(a)} className="flex w-full items-center justify-between rounded-lg border p-4 text-left text-sm hover:bg-neutral-50">
-                <span><b>{hhmm(a.scheduled_start)}</b> · 📹 #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>
+                <span><b>{hhmm(a.scheduled_start)}</b> · {careLabel(a.modality)} · #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>
                 <span className="text-muted-foreground">Appointment #{a.appointment_id} →</span>
               </button>
             );
@@ -169,17 +186,17 @@ export default function NewDiagnosisPage() {
       {/* 2. identity */}
       {step === 1 && (
         <section className="space-y-4 rounded-lg border p-4 text-sm">
-          <h2 className="font-medium">Confirm who is on the video</h2>
+          <h2 className="font-medium">{remote ? "Confirm who is on the video" : "Confirm who is in front of you"}</h2>
           <label className="block space-y-1">
             <span>How did you check the patient&apos;s identity?</span>
             <select className={input} value={idMethod} onChange={(e) => setIdMethod(e.target.value)}>
               <option value="">Choose a method…</option>
-              {ID_METHODS.map((m) => <option key={m}>{m}</option>)}
+              {(remote ? ID_METHODS_VIDEO : ID_METHODS_IN_PERSON).map((m) => <option key={m}>{m}</option>)}
             </select>
           </label>
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={idConfirmed} onChange={(e) => setIdConfirmed(e.target.checked)} />
-            I confirm the person on video is patient #{appt?.patient_id} {patient?.full_name}.
+            I confirm the person {remote ? "on video" : "in front of me"} is patient #{appt?.patient_id} {patient?.full_name}.
           </label>
           <p className="text-xs text-muted-foreground">Your own identity comes from your login, not from this form.</p>
           <div className="flex gap-2">
@@ -194,15 +211,15 @@ export default function NewDiagnosisPage() {
         <section className="space-y-4 rounded-lg border p-4 text-sm">
           <h2 className="font-medium">Consent</h2>
           {(["diagnosis", "recording", "sharing"] as ConsentType[]).map((t) => (
-            <ConsentRow key={t} type={t} active={consent[t]} patient={patient} onRecord={recordConsent} />
+            <ConsentRow key={t} type={t} active={consent[t]} patient={patient} onRecord={recordConsent} remote={remote} />
           ))}
-          {!consent.recording && consent.diagnosis && (
+          {!consent.recording && diagnosisConsentOk && (
             <p className="rounded-md bg-amber-50 p-2 text-amber-800">No recording consent: you can save the diagnosis, but uploading video or photos will be blocked.</p>
           )}
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setStep(1)}>Back</Button>
             {/* if the diagnosis is already saved (came back to add recording consent), jump straight to evidence */}
-            <Button disabled={!consent.diagnosis} onClick={() => setStep(diagnosis ? 4 : 3)}>Next</Button>
+            <Button disabled={!diagnosisConsentOk} onClick={() => setStep(diagnosis ? 4 : 3)}>Next</Button>
           </div>
         </section>
       )}
@@ -315,8 +332,8 @@ export default function NewDiagnosisPage() {
   );
 }
 
-function ConsentRow({ type, active, patient, onRecord }: {
-  type: ConsentType; active: boolean; patient: PatientRead;
+function ConsentRow({ type, active, patient, onRecord, remote }: {
+  type: ConsentType; active: boolean; patient: PatientRead; remote: boolean;
   onRecord: (t: ConsentType, name: string, rel: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned") => void;
 }) {
   const minor = age(patient.birth_date) < 18;
@@ -324,7 +341,14 @@ function ConsentRow({ type, active, patient, onRecord }: {
   const [name, setName] = useState(minor && patient.guardian_name ? patient.guardian_name : patient.full_name);
   const [rel, setRel] = useState<"self" | "guardian" | "agent">(minor ? "guardian" : "self");
   const [method, setMethod] = useState<"e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned">("verbal_recorded");
-  const what = { diagnosis: "Remote diagnosis (required)", recording: "Recording video / photos (needed for evidence)", sharing: "Sharing with other providers (not used yet)" }[type];
+  const what = {
+    diagnosis: remote ? "Telemedicine consent (required before a remote diagnosis)" : "Diagnosis consent (covered by the hospital's normal consent)",
+    recording: "Recording video / photos (needed for evidence)",
+    sharing: "Sharing with other providers (not used yet)",
+  }[type];
+  // In person, no separate diagnosis consent is needed (v3 rules table).
+  if (type === "diagnosis" && !remote && !active)
+    return <div className="flex items-center justify-between rounded-md border p-3"><span>{what}</span><StatusBadge value="ok" label="✓ not needed separately" /></div>;
 
   return (
     <div className="rounded-md border p-3">

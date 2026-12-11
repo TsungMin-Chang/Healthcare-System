@@ -49,38 +49,50 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+  /* Ignis & Terra Health palette (Juan, v2): Terra teal leads, Ignis ember is brand-only. */
+  --brand-primary: #0F6B63;
+  --brand-primary-hover: #0A3B37;
+  --brand-primary-soft: #E7F4F2;
+  --brand-accent: #B5442A;
+  --brand-accent-fill: #E0613F;
+  --success: #17763F; --success-bg: #E6F4EC; --success-border: #A9D9BC;
+  --warning: #A35200; --warning-bg: #FFF3E0; --warning-border: #F2C58C;
+  --danger: #C62828;  --danger-bg: #FDECEC;  --danger-border: #F2B3B3;
+  --info: #4F46B8;    --info-bg: #EFEEFB;    --info-border: #C6C2EF;
+  --map-patient: #C2410C; --map-route: #0A2E57; --map-area: #1D4ED8; --map-uncovered: #B91C1C; --map-doctor: #6A3FB5;
+
+  --background: #FFFFFF;
+  --foreground: #1C1915;
+  --card: #FFFFFF;
+  --card-foreground: #1C1915;
+  --popover: #FFFFFF;
+  --popover-foreground: #1C1915;
+  --primary: #0F6B63;
+  --primary-foreground: #FFFFFF;
+  --secondary: #EFEDE8;
+  --secondary-foreground: #1C1915;
+  --muted: #F7F6F3;
+  --muted-foreground: #5C564D;
+  --accent: #E7F4F2;
+  --accent-foreground: #0A3B37;
+  --destructive: #C62828;
+  --border: #DEDAD2;
+  --input: #DEDAD2;
+  --ring: #0F6B63;
+  --chart-1: #0F6B63;
+  --chart-2: #1F8F84;
+  --chart-3: #6FBDB2;
+  --chart-4: #E0613F;
+  --chart-5: #948D82;
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: #F7F6F3;
+  --sidebar-foreground: #1C1915;
+  --sidebar-primary: #0F6B63;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #E7F4F2;
+  --sidebar-accent-foreground: #0A3B37;
+  --sidebar-border: #DEDAD2;
+  --sidebar-ring: #0F6B63;
 }
 
 .dark {
