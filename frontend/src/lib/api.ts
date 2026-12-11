@@ -10,6 +10,8 @@ import type {
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, TrafficImpactCollection, TrafficFeedStatus,
+  PatientCreate, PrivacyNoticeRead, NoticeAckRead, CrewAppointmentRead, CrewAssignmentRead, CrewMemberRead, PatrolCarRead, DoctorRead,
+  SyncStatusSummary, SyncEventRead, ReconciliationReport, BackupRead, TravelEstimate,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -194,3 +196,59 @@ export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, 
   }
   return res.json();
 }
+
+// ---------- Patient registration + privacy notice (PAT-001, DM-008) ----------
+export const listPrivacyNotices = () => call<PrivacyNoticeRead[]>("/privacy-notices", { mock: mock.listPrivacyNotices });
+export const createPatient = (body: PatientCreate) =>
+  call<PatientRead>("/patients", { method: "POST", body, mock: () => mock.createPatient(body) });
+export const acknowledgeNotice = (patient_id: number, notice_version: number) =>
+  call<NoticeAckRead>(`/patients/${patient_id}/notice-acknowledgements`, { method: "POST", body: { notice_version }, mock: () => mock.acknowledgeNotice(patient_id, notice_version) });
+
+// ---------- Consents (RD-006) ----------
+export const listConsents = (patient_id: number) =>
+  call<ConsentRead[]>(`/patients/${patient_id}/consents`, { mock: () => mock.listConsents(patient_id) });
+export const withdrawConsent = (patient_id: number, consent_id: number) =>
+  call<ConsentRead>(`/patients/${patient_id}/consents/${consent_id}/withdrawal`, { method: "POST", mock: () => mock.withdrawConsent(patient_id, consent_id) });
+
+// ---------- Patient symptom uploads (RD-008) ----------
+export const listAppointmentEvidence = (appointment_id: number) =>
+  call<EvidenceFileRead[]>(`/appointments/${appointment_id}/evidence-files`, { mock: () => mock.listAppointmentEvidence(appointment_id) });
+export async function uploadAppointmentEvidence(appointment_id: number, file: File, file_type: EvidenceFileType, captured_at: string): Promise<EvidenceFileRead> {
+  if (USE_MOCK) return mock.uploadAppointmentEvidence(appointment_id, file, file_type, captured_at);
+  const form = new FormData();
+  form.set("file", file);
+  form.set("file_type", file_type);
+  form.set("captured_at", captured_at);
+  const token = currentToken();
+  const res = await fetch(`/api/appointments/${appointment_id}/evidence-files`, { method: "POST", body: form, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    const p = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, p.code, p.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+// ---------- Crew (SD-005, ADM-001) ----------
+/** The signed-in crew member's visits: address, car and times only (SY-002). */
+export const listMyCrewVisits = (date: string) =>
+  call<Page<CrewAppointmentRead>>("/appointments", { query: { date }, mock: () => mock.listMyCrewVisits(date) });
+export const getTravelEstimate = (patrol_car_id: number, location_id: number) =>
+  call<TravelEstimate>("/travel-estimates", { query: { patrol_car_id, location_id }, mock: () => mock.getTravelEstimate(patrol_car_id, location_id) });
+
+// ---------- Administration (ADM-001, ADM-002) ----------
+export const listDayVisits = (date: string) =>
+  call<Page<AppointmentRead>>("/appointments", { query: { date, limit: 200 }, mock: () => mock.listDayVisits(date) });
+export const listCrewAssignments = (date: string) =>
+  call<Page<CrewAssignmentRead>>("/crew-assignments", { query: { date, limit: 200 }, mock: mock.listCrewAssignments });
+export const listCrewMembers = () => call<Page<CrewMemberRead>>("/crew-members", { query: { limit: 200 }, mock: mock.listCrewMembers });
+export const listPatrolCars = () => call<Page<PatrolCarRead>>("/patrol-cars", { query: { limit: 200 }, mock: mock.listPatrolCars });
+export const listDoctors = () => call<Page<DoctorRead>>("/doctors", { query: { limit: 200 }, mock: mock.listDoctors });
+
+// ---------- Graph sync + backups (GFR-004..006, DM-009) ----------
+export const getSyncStatus = () => call<SyncStatusSummary>("/graph/sync-status", { mock: mock.getSyncStatus });
+export const listSyncEvents = (status?: "pending" | "done" | "failed") =>
+  call<Page<SyncEventRead>>("/graph/sync-events", { query: { status, limit: 50 }, mock: () => mock.listSyncEvents(status) });
+export const runReconciliation = (requeue: boolean) =>
+  call<ReconciliationReport>("/graph/reconciliations", { method: "POST", body: { requeue }, mock: () => mock.runReconciliation(requeue) });
+export const listBackups = () => call<Page<BackupRead>>("/backups", { query: { limit: 20 }, mock: mock.listBackups });
+export const startBackup = () => call<BackupRead>("/backups", { method: "POST", mock: mock.startBackup });

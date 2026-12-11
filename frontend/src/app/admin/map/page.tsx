@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MapView } from "@/components/map";
+import { RouteBlocks } from "@/components/route-blocks";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
@@ -113,7 +114,7 @@ export default function AdminMapPage() {
           {route && (
             <div className="text-sm">
               <div className="mb-2 text-muted-foreground">{route.distance_km} km · ~{route.est_minutes} min · v{route.version} ({route.reason})</div>
-              <RouteBlocks route={route} appts={routeAppts} patients={patients} trafficAppts={trafficApptIds} />
+              <RouteBlocks route={route} trafficAppts={trafficApptIds} label={(s) => { const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return patients.find((p) => p.patient_id === a?.patient_id)?.full_name ?? `Appointment #${s.appointment_id}`; }} bookedAt={(s) => routeAppts.find((x) => x.appointment_id === s.appointment_id)?.scheduled_start.slice(11, 16) ?? null} />
             </div>
           )}
         </section>
@@ -148,55 +149,3 @@ export default function AdminMapPage() {
   );
 }
 
-/** The route split into a morning and an afternoon block (SD-003 v3), with booked time vs planned arrival. */
-function RouteBlocks({ route, appts, patients, trafficAppts }: { route: RouteRead; appts: AppointmentRead[]; patients: PatientRead[]; trafficAppts: number[] }) {
-  const booked = new Map(appts.map((a) => [a.appointment_id, a]));
-  const rows = route.stops.map((s) => {
-    const a = s.appointment_id ? booked.get(s.appointment_id) : undefined;
-    const bookedAt = a ? a.scheduled_start.slice(11, 16) : null;
-    return { s, a, bookedAt, morning: (bookedAt ?? s.eta?.slice(11, 16) ?? "00:00") < "12:00" };
-  });
-  const blocks = [
-    { title: "☀️ Morning", note: "visits booked before 12:00", rows: rows.filter((r) => r.morning) },
-    { title: "🌇 Afternoon", note: "starts from the last morning stop", rows: rows.filter((r) => !r.morning) },
-  ];
-  return (
-    <div className="space-y-3">
-      {blocks.map((b) => b.rows.length > 0 && (
-        <div key={b.title}>
-          <div className="mb-1 text-xs font-semibold">{b.title} <span className="font-normal text-muted-foreground">· {b.note}</span></div>
-          <ol className="space-y-1.5">
-            {b.rows.map(({ s, a, bookedAt }) => {
-              const eta = s.eta ? s.eta.slice(11, 16) : "–";
-              const late = (s.delay_minutes ?? 0) > 0;
-              const early = !late && bookedAt && eta < bookedAt;
-              const name = patients.find((p) => p.patient_id === a?.patient_id)?.full_name;
-              return (
-                <li key={s.route_stop_id} className="rounded-md border px-2 py-1.5">
-                  <div className="flex justify-between gap-2">
-                    <span><b>{s.stop_seq}.</b> {name ?? `Appointment #${s.appointment_id}`}</span>
-                    <span>ETA <b>{eta}</b></span>
-                  </div>
-                  <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-                    <span>booked {bookedAt ?? "–"}</span>
-                    {late ? (
-                      <span className="text-[var(--warning)]">+{s.delay_minutes} min{s.appointment_id && trafficAppts.includes(s.appointment_id) ? " · traffic" : ""}</span>
-                    ) : early ? (
-                      <span className="text-[var(--info)]">early: no waiting in a block</span>
-                    ) : (
-                      <span className="text-[var(--success)]">on time</span>
-                    )}
-                  </div>
-                  {!s.reachable && <div className="text-xs text-[var(--danger)]">Cannot be reached by road</div>}
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      ))}
-      {(route.unreachable?.length ?? 0) > 0 && (
-        <div className="text-xs text-[var(--danger)]">{route.unreachable!.length} stop(s) left out: no road connection.</div>
-      )}
-    </div>
-  );
-}

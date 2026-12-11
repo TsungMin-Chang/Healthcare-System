@@ -6,9 +6,11 @@ import type {
   AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
   ExpiringRecord, GraphEntityType, TrafficImpactCollection, TrafficFeedStatus, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
-  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
+  ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
+  PatientCreate, PatientRead, PrivacyNoticeRead, NoticeAckRead, CrewAppointmentRead, CrewAssignmentRead, CrewMemberRead, PatrolCarRead, DoctorRead,
+  SyncStatusSummary, SyncEventRead, ReconciliationReport, BackupRead, TravelEstimate, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
-import { DEMO_DATE, areas, carBrief, carOneVisits, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
+import { DEMO_DATE, areas, carBrief, carOneVisits, cars, doctorBrief, doctors, locById, locations, patients, routes, schedules } from "./data";
 
 const page = <T,>(items: T[]): Page<T> => ({ items, total: items.length, limit: 100, offset: 0 });
 const now = () => new Date().toISOString();
@@ -348,7 +350,7 @@ export function decideDestruction(request_id: number, status: "approved" | "reje
 export const listDestructionLogs = (): Page<DestructionLogRead> => page(destructionLogs);
 
 // ---------- Appointments ----------
-export function listAppointments(q: { date?: string; doctor_id?: number; patrol_car_id?: number; modality?: Modality }): Page<AppointmentRead> {
+export function listAppointments(q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality }): Page<AppointmentRead> {
   const appt = (appointment_id: number, patient_id: number, start: string, end: string, modality: Modality = "Remote"): AppointmentRead => ({
     appointment_id, patient_id, doctor: doctorBrief(1), patrol_car: null, crew: [],
     location: patients.find((p) => p.patient_id === patient_id)!.primary_location!.location,
@@ -370,25 +372,51 @@ export function listAppointments(q: { date?: string; doctor_id?: number; patrol_
     appt(114, 4, "10:30", "11:00", "Offline"),
     appt(110, 1, "15:00", "15:30"), appt(111, 2, "15:30", "16:00"), appt(112, 3, "16:00", "16:30"),
   ];
-  return page(q.modality ? all.filter((a) => a.modality === q.modality) : all);
+  return page(all.filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id)));
 }
 
-// ---------- Consent ----------
+// ---------- Consent (RD-006, DM-007) ----------
 // Patient 1 has given everything; patient 2 agreed to the diagnosis but NOT to recording (demo of DM-007).
-const consents = new Map<string, number>([["1:diagnosis", 1], ["1:recording", 2], ["2:diagnosis", 3]]);
+const PURPOSE_OF: Record<ConsentType, string> = { diagnosis: "clinical_record", recording: "recording", sharing: "sharing" };
+const consentRecords: ConsentRead[] = [];
+const seedConsent = (patient_id: number, consent_type: ConsentType, given_at: string) =>
+  consentRecords.push({
+    consent_id: consentRecords.length + 1, patient_id, appointment_id: null, consent_type, purpose_code: PURPOSE_OF[consent_type],
+    given_by_name: patients.find((p) => p.patient_id === patient_id)!.full_name, relationship: "self", method: "checkbox",
+    given_at, withdrawn_at: null, is_active: true,
+  });
+seedConsent(1, "diagnosis", "2026-11-01T10:00:00+08:00");
+seedConsent(1, "recording", "2026-11-01T10:01:00+08:00");
+seedConsent(2, "diagnosis", "2026-11-03T14:20:00+08:00");
+
+const activeConsent = (patient_id: number, type: ConsentType) =>
+  consentRecords.find((c) => c.patient_id === patient_id && c.consent_type === type && c.is_active);
 
 export function getConsentStatus(patient_id: number, consent_type: ConsentType, appointment_id?: number): ConsentStatus {
-  const id = consents.get(`${patient_id}:${consent_type}`) ?? null;
-  return { patient_id, consent_type, appointment_id: appointment_id ?? null, active: id !== null, consent_id: id, checked_at: now() };
+  const c = activeConsent(patient_id, consent_type);
+  return { patient_id, consent_type, appointment_id: appointment_id ?? null, active: !!c, consent_id: c?.consent_id ?? null, checked_at: now() };
 }
 
+export const listConsents = (patient_id: number): ConsentRead[] =>
+  consentRecords.filter((c) => c.patient_id === patient_id).sort((a, b) => b.given_at.localeCompare(a.given_at));
+
 export function giveConsent(patient_id: number, body: ConsentCreate): ConsentRead {
-  const consent_id = 100 + consents.size;
-  consents.set(`${patient_id}:${body.consent_type}`, consent_id);
-  return {
-    consent_id, patient_id, appointment_id: body.appointment_id ?? null, consent_type: body.consent_type, purpose_code: body.purpose_code,
-    given_by_name: body.given_by_name, relationship: body.relationship, method: body.method, given_at: now(), withdrawn_at: null, is_active: true,
+  if (activeConsent(patient_id, body.consent_type)) throw new ApiError(409, "already_given", `Active ${body.consent_type} consent already exists.`);
+  const c: ConsentRead = {
+    consent_id: consentRecords.length + 1, patient_id, appointment_id: body.appointment_id ?? null, consent_type: body.consent_type,
+    purpose_code: body.purpose_code, given_by_name: body.given_by_name, relationship: body.relationship, method: body.method,
+    given_at: now(), withdrawn_at: null, is_active: true,
   };
+  consentRecords.push(c);
+  return c;
+}
+
+export function withdrawConsent(patient_id: number, consent_id: number): ConsentRead {
+  const c = consentRecords.find((x) => x.consent_id === consent_id && x.patient_id === patient_id);
+  if (!c) throw new ApiError(404, "not_found", "Consent not found.");
+  c.withdrawn_at = now();
+  c.is_active = false;
+  return c;
 }
 
 // ---------- Evidence upload ----------
@@ -449,3 +477,124 @@ export const getTrafficImpacts = (): TrafficImpactCollection => ({
 export const getTrafficFeedStatus = (): TrafficFeedStatus => ({
   source: "simulated", interval_minutes: 5, last_observed_at: now(), edges_with_live_speed: 42, active_tdx_events: 0, is_stale: false,
 } as unknown as TrafficFeedStatus);
+
+// ---------- Patient registration + privacy notice (PAT-001, DM-008) ----------
+const NOTICE: PrivacyNoticeRead = {
+  notice_version: 1, published_at: "2026-11-01T09:00:00+08:00",
+  body: [
+    "Ignis & Terra Health collects your name, contact details, home location, national ID (stored only as a fingerprint) and medical information.",
+    "We use it to schedule care (hospital, home visit or video), to keep your medical record, and to meet Taiwan's medical record laws.",
+    "Medical records are kept for at least 7 years (minors: until 7 years after turning 18) and then destroyed with a custodian's approval.",
+    "Only staff involved in your care can open your records, and every access is logged. Video or photos are recorded only with your consent.",
+    "You can see your records and who opened them, and withdraw consent for recording or sharing at any time (Personal Data Protection Act).",
+  ].join("\n\n"),
+};
+export const listPrivacyNotices = (): PrivacyNoticeRead[] => [NOTICE];
+
+export function createPatient(body: PatientCreate): PatientRead {
+  if (body.privacy_notice_version !== NOTICE.notice_version) throw new ApiError(422, "notice_required", "The privacy notice must be acknowledged first.");
+  const id = Math.max(...patients.map((p) => p.patient_id)) + 1;
+  const location = body.home_location?.geometry
+    ? { location_id: 100 + id, address: body.home_location.address ?? null, location_type: "home" as const, geometry: body.home_location.geometry, updated_at: now() }
+    : null;
+  if (location) locations.push(location);
+  const p: PatientRead = {
+    patient_id: id, full_name: body.full_name, birth_date: body.birth_date, phone: body.phone ?? null, email: body.email ?? null,
+    emergency_contact_name: body.emergency_contact_name ?? null, emergency_contact_phone: body.emergency_contact_phone ?? null,
+    guardian_name: body.guardian_name ?? null, guardian_phone: body.guardian_phone ?? null,
+    has_national_id: !!body.national_id, identity_verified_at: null,
+    primary_location: location ? { patient_location_id: 100 + id, patient_id: id, location, label: "Home", is_primary: true, valid_from: now(), valid_to: null } : null,
+    updated_at: now(),
+  };
+  patients.push(p);
+  return p;
+}
+
+export const acknowledgeNotice = (patient_id: number, notice_version: number): NoticeAckRead => ({ ack_id: Date.now(), patient_id, notice_version, acknowledged_at: now() });
+
+// ---------- Patient symptom uploads (RD-008) ----------
+const apptEvidence = new Map<number, EvidenceFileRead[]>();
+export const listAppointmentEvidence = (appointment_id: number) => apptEvidence.get(appointment_id) ?? [];
+export async function uploadAppointmentEvidence(appointment_id: number, file: File, file_type: EvidenceFileType, captured_at: string): Promise<EvidenceFileRead> {
+  const f = { ...(await uploadDiagnosisEvidence(0, file, file_type, captured_at)), diagnosis_id: null, appointment_id, uploaded_by: 21 };
+  apptEvidence.set(appointment_id, [...(apptEvidence.get(appointment_id) ?? []), f]);
+  return f;
+}
+
+// ---------- Crew (SD-005) ----------
+export const listMyCrewVisits = (date: string): Page<CrewAppointmentRead> =>
+  page(carOneVisits.map((v) => ({
+    appointment_id: v.appointment_id, patrol_car: carBrief(1), location: locById(v.location_id),
+    scheduled_start: `${date}T${v.booked}:00+08:00`, scheduled_end: `${date}T${v.booked.slice(0, 2)}:30:00+08:00`, status: "confirmed" as const,
+  })));
+
+export function getTravelEstimate(patrol_car_id: number, location_id: number): TravelEstimate {
+  const c = cars.find((x) => x.patrol_car_id === patrol_car_id)!;
+  const [lon, lat] = locById(location_id).geometry.coordinates as number[];
+  const km = Math.hypot((lon - c.lon) * 101, (lat - c.lat) * 111) * 1.35; // road ≈ 1.35 × straight line
+  return {
+    patrol_car: carBrief(patrol_car_id), origin: { type: "Point", coordinates: [c.lon, c.lat] }, destination: { type: "Point", coordinates: [lon, lat] },
+    destination_location_id: location_id, distance_km: Math.round(km * 10) / 10, travel_minutes: Math.max(2, Math.round(km * 2.4)),
+    uses_live_traffic: false, computed_at: now(),
+    geometry: { type: "LineString", coordinates: [[c.lon, c.lat], [lon, lat]] },
+  } as TravelEstimate;
+}
+
+// ---------- Administration (ADM-001, ADM-002) ----------
+const crew: CrewMemberRead[] = [
+  { crew_member_id: 1, full_name: "Lai Chun-hung", role: "driver", license_no: "DRV-0001", phone: "0922-000-001", status: "active", updated_at: now() },
+  { crew_member_id: 2, full_name: "Tsai Mei-ling", role: "nurse", license_no: "RN-0002", phone: "0922-000-002", status: "active", updated_at: now() },
+  { crew_member_id: 3, full_name: "Kuo Wei-jie", role: "driver", license_no: "DRV-0003", phone: "0922-000-003", status: "active", updated_at: now() },
+  { crew_member_id: 4, full_name: "Hsieh Ya-wen", role: "paramedic", license_no: "PM-0004", phone: "0922-000-004", status: "active", updated_at: now() },
+  { crew_member_id: 5, full_name: "Lu Chien-ming", role: "driver", license_no: "DRV-0005", phone: "0922-000-005", status: "inactive", updated_at: now() },
+];
+export const listCrewMembers = () => page(crew);
+export const listCrewAssignments = (): Page<CrewAssignmentRead> => page([
+  { assignment_id: 1, patrol_car_id: 1, crew_member_id: 1, shift_start: `${DEMO_DATE}T08:00:00+08:00`, shift_end: `${DEMO_DATE}T17:00:00+08:00`, updated_at: now() },
+  { assignment_id: 2, patrol_car_id: 1, crew_member_id: 2, shift_start: `${DEMO_DATE}T08:00:00+08:00`, shift_end: `${DEMO_DATE}T17:00:00+08:00`, updated_at: now() },
+  { assignment_id: 3, patrol_car_id: 2, crew_member_id: 3, shift_start: `${DEMO_DATE}T08:00:00+08:00`, shift_end: `${DEMO_DATE}T17:00:00+08:00`, updated_at: now() },
+  { assignment_id: 4, patrol_car_id: 3, crew_member_id: 4, shift_start: `${DEMO_DATE}T08:00:00+08:00`, shift_end: `${DEMO_DATE}T17:00:00+08:00`, updated_at: now() },
+]);
+export const listPatrolCars = (): Page<PatrolCarRead> => page(cars.map((c) => ({
+  patrol_car_id: c.patrol_car_id, plate_number: c.plate_number, vehicle_model: "Toyota HiAce (medical)", status: c.status,
+  current_position: { type: "Point", coordinates: [c.lon, c.lat] }, last_seen_at: now(), depot_location_id: 10, updated_at: now(),
+}) as PatrolCarRead));
+export const listDoctors = (): Page<DoctorRead> => page(doctors.map((d) => ({
+  ...d, license_no: `SYN-DOC-${String(d.doctor_id).padStart(4, "0")}`, phone: null, email: `dr${String(d.doctor_id).padStart(2, "0")}@ignis-terra.example`, updated_at: now(),
+}) as DoctorRead));
+
+export function listDayVisits(date: string): Page<AppointmentRead> {
+  const crewOf = (car: number) => listCrewAssignments().items.filter((a) => a.patrol_car_id === car)
+    .map((a) => { const m = crew.find((c) => c.crew_member_id === a.crew_member_id)!; return { crew_member_id: m.crew_member_id, full_name: m.full_name, role: m.role }; });
+  const carVisits = listAppointments({ date, patrol_car_id: 1 }).items.map((a) => ({ ...a, crew: crewOf(1) }));
+  const others = listAppointments({ date }).items.filter((a) => !carVisits.some((c) => c.appointment_id === a.appointment_id));
+  return page([...carVisits, ...others].sort((a, b) => a.scheduled_start.localeCompare(b.scheduled_start)));
+}
+
+// ---------- Graph sync + backups (GFR-004..006, DM-009) ----------
+export const getSyncStatus = (): SyncStatusSummary => ({ pending: 2, done: 1548, failed: 1, oldest_pending_at: now(), last_processed_at: now(), lag_seconds: 3.2 });
+const syncEvents: SyncEventRead[] = [
+  { event_id: 1551, entity: "appointment", entity_id: "900", op: "upsert", status: "pending", attempts: 0, last_error: null, created_at: now(), processed_at: null },
+  { event_id: 1550, entity: "patient_location", entity_id: "57", op: "upsert", status: "pending", attempts: 0, last_error: null, created_at: now(), processed_at: null },
+  { event_id: 1549, entity: "route", entity_id: "12", op: "upsert", status: "failed", attempts: 3, last_error: "Neo4j unavailable: connection timed out", created_at: "2026-12-10T22:14:00+08:00", processed_at: null },
+] as SyncEventRead[];
+export const listSyncEvents = (status?: string) => page(syncEvents.filter((e) => !status || e.status === status));
+export const runReconciliation = (requeue: boolean): ReconciliationReport => ({
+  started_at: now(), finished_at: now(), requeued_events: requeue ? 2 : 0,
+  labels: [
+    { label: "Patient", postgres_count: 40, graph_count: 40, missing_in_graph: [], orphaned_in_graph: [], duplicated_in_graph: [], invalid_keys_in_graph: [] },
+    { label: "Appointment", postgres_count: 213, graph_count: 212, missing_in_graph: ["900"], orphaned_in_graph: [], duplicated_in_graph: [], invalid_keys_in_graph: [] },
+    { label: "Route", postgres_count: 9, graph_count: 8, missing_in_graph: ["12"], orphaned_in_graph: [], duplicated_in_graph: [], invalid_keys_in_graph: [] },
+  ],
+  relationships: [{ type: "SERVED_BY", missing_in_graph: 1, orphaned_in_graph: 0, duplicated_in_graph: [], invalid_keys_in_graph: [], wrong_endpoints_in_graph: [], outdated_source_ids_in_graph: [] }],
+} as ReconciliationReport);
+const backups: BackupRead[] = [3, 2, 1].map((n) => ({
+  backup_id: n, started_at: `2026-12-${String(8 + n).padStart(2, "0")}T03:00:00+08:00`, finished_at: `2026-12-${String(8 + n).padStart(2, "0")}T03:02:41+08:00`,
+  target_uri: `file:///data/backups/backup_${n}.tar.gz`, size_bytes: 48_000_000 + n * 1_200_000, checksum: `sha256:${"ab12cd34".repeat(8)}`, status: "ok" as const,
+}));
+export const listBackups = () => page(backups);
+export function startBackup(): BackupRead {
+  const b: BackupRead = { backup_id: backups.length + 1, started_at: now(), finished_at: now(), target_uri: `file:///data/backups/backup_${backups.length + 1}.tar.gz`, size_bytes: 52_100_000, checksum: `sha256:${"ef56ab78".repeat(8)}`, status: "ok" };
+  backups.unshift(b);
+  return b;
+}

@@ -52,4 +52,30 @@ Start: `cd frontend && npm run dev`, open http://localhost:3000. Mock data; refr
 | 39 | No waiting inside a block | Same | Stop 4: booked 15:00, ETA 14:42, "early: no waiting in a block" |
 | 40 | Traffic source badge | Route panel header | "traffic: simulated" (green), tooltip "Road speeds refresh every 5 min" |
 
-## Batch 3: waiting on the team (real backend URL, HomeVisit value, patient name)
+## Batch 3: new pages A–E, built 12/11 (not yet tested)
+
+| # | Feature | Steps | Pass if |
+|---|---|---|---|
+| 41 | A. Register patient: notice first | `admin` → Register patient | Privacy notice (version 1) on top; the form below is greyed out until "has read" is ticked |
+| 42 | A. Required fields | Fill nothing | "Still needed: full name, birth date, home location on the map" and the button is disabled |
+| 43 | A. Minor needs guardian | Birth date in 2015 | Guardian gets "*", amber note about 7 years after 18; still needed lists the guardian |
+| 44 | A. Pick home on map | Click the map | Orange dot + "Picked: lat, lon" |
+| 45 | A. Register | Fill name, birth date, map point → Register | "Patient registered ✅" with new patient #7, "National ID stored as a fingerprint only" if given |
+| 46 | A. New patient appears | Book for a patient → Patient list | #7 is in the list |
+| 47 | B. Tabs | `pt01` → My records | 3 tabs: My records / My consents / Send photos to my doctor |
+| 48 | B. Consents | My consents | Remote diagnosis ✓, Recording ✓, Sharing "not given"; history lines under each |
+| 49 | B. Withdraw | Withdraw Recording → OK | Becomes "not given"; history shows "withdrawn <time>"; confirm text says kept records are not deleted |
+| 50 | B. Upload blocked | Send photos tab (after #49) | Red box "needs your recording consent", link jumps to My consents |
+| 51 | B. Give + upload | Give Recording again → Send photos → drop a photo | Row with size, "sent <time>", integrity ok |
+| 52 | B. Wizard sees it | `dr01` → New diagnosis → 15:00 Lin → Consent | Recording consent status matches what pt01 just did |
+| 53 | C. Crew route | `crew01` → My route | Car HC-1201, "Next stop" box with address, booked/planned times, km + minutes by road |
+| 54 | C. Blocks + privacy | Same page | Morning/Afternoon list shows **addresses**, not patient names; note "addresses and times only" |
+| 55 | C. Map | Same page | Route line, only crew's own car, amber slow-traffic segment |
+| 56 | D. Day visits | `admin` → Day visits | 7 visits sorted by time; counts per type; car + crew (Lai Chun-hung, Tsai Mei-ling) on home visits |
+| 57 | D. Filter | Type → 🏥 Hospital | Only the 09:30 Huang visit |
+| 58 | E. Graph sync | `admin` → Setup & sync status | Opens on Graph sync: "needs attention", 2 waiting, 1 failed with the Neo4j timeout error |
+| 59 | E. Reconcile | "Compare PostgreSQL and Neo4j" | Report table: Appointment and Route each 1 missing; "Compare and fix" says 2 re-queued |
+| 60 | E. Lists | Doctors / Patrol cars / Crew & shifts tabs | 3 doctors; 4 cars with status; 5 crew, 4 on shift, 1 inactive "off" |
+| 61 | E. Backups | Backups tab → Back up now | New row #4 on top, status ok |
+
+## Batch 4: waiting on the team (real backend URL, HomeVisit value, patient name)
