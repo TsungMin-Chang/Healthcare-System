@@ -1,20 +1,25 @@
 """Test configuration and the shared database fixtures.
 
-Settings need these variables; inside the backend container the real ones are already set,
-so `setdefault` leaves them alone.
+The database tests run against a throwaway PostgreSQL with this branch's schema, connected as the
+application role (RD-009):
 
-Database tests run inside the backend container, which connects as the application role:
+    docker compose --profile test run --rm tests
 
-    docker compose exec backend pytest
-
-Each test runs in one database transaction that is rolled back at the end (the services' commits
-become savepoints), so nothing is left behind. They are skipped when PostgreSQL is unreachable.
+Compose starts the `test-db` service for them; it keeps nothing on disk. Each test runs in one
+database transaction that is rolled back at the end (the services' commits become savepoints),
+so nothing is left behind. Without TEST_POSTGRES_URI the database tests are skipped.
 """
 
 import os
 
-os.environ.setdefault("POSTGRES_PASSWORD", "test-only")
-os.environ.setdefault("NEO4J_PASSWORD", "test-only")
+# Tests write rows, so they use only TEST_POSTGRES_URI, never the online databases named in the
+# environment or in .env (variables set here win over .env). Neo4j is never contacted.
+TEST_POSTGRES_URI = os.environ.get("TEST_POSTGRES_URI", "")
+os.environ["POSTGRES_URI"] = TEST_POSTGRES_URI or "postgresql://nobody@test-db.invalid/none"
+os.environ["NEO4J_URI"] = "neo4j+s://neo4j.invalid:7687"
+os.environ["NEO4J_USER"] = "neo4j"
+os.environ["NEO4J_PASSWORD"] = "test-only"
+os.environ["NEO4J_DATABASE"] = ""
 os.environ.setdefault("JWT_SECRET", "test-only-secret-0123456789abcdef0123")
 
 from collections.abc import Iterator  # noqa: E402
@@ -33,12 +38,14 @@ from app.main import create_app  # noqa: E402
 
 @pytest.fixture(scope="session")
 def engine() -> Iterator[Engine]:
+    if not TEST_POSTGRES_URI:
+        pytest.skip("no test database; run `docker compose --profile test run --rm tests`")
     engine = create_db_engine(get_settings())
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
     except OperationalError:
-        pytest.skip("PostgreSQL is not reachable (run inside the backend container)")
+        pytest.skip("the test database (TEST_POSTGRES_URI) is not reachable")
     yield engine
     engine.dispose()
 

@@ -419,7 +419,7 @@ def test_access_log_query_is_scoped(client: TestClient, world: World) -> None:
 )
 def test_the_application_role_cannot_bypass_the_log(db: Session, statement: str) -> None:
     if db.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar_one():
-        pytest.skip("connected as a superuser; run inside the backend container (application role)")
+        pytest.skip("connected as a superuser; TEST_POSTGRES_URI should use the application role")
     with pytest.raises(DBAPIError) as raised, db.begin_nested():
         db.execute(text(statement))
     assert raised.value.orig.sqlstate == "42501"  # insufficient_privilege

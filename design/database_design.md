@@ -4,14 +4,14 @@ This design implements [`docs/functional_requirements_v3.md`](../docs/functional
 
 1. Edit `model.py`.
 2. In `design/`, run `python model.py .`.
-3. Reset the databases: `docker compose down -v && docker compose up -d`. This deletes all data (see the README).
-   To keep the data instead, write a migration in `db/migrations` that makes the same change (e.g.
-   `v3_services_video_link.sql`) and apply it once.
+3. Write a migration in `db/migrations` that makes the same change for the online database (e.g.
+   `v3_services_video_link.sql`) and apply it once (see the README). The throwaway test database
+   loads `schema_tables.sql` on every start.
 
 | File | What it is |
 | --- | --- |
-| `schema_tables.sql` | PostgreSQL DDL: 44 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
-| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (15 uniqueness constraints, 2 indexes). |
+| `schema_tables.sql` | PostgreSQL DDL: 44 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). It is loaded into an empty database; the Compose `test-db` service does so on every start (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
+| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. Apply it once to Neo4j Aura (15 uniqueness constraints, 2 indexes, all `IF NOT EXISTS`). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
 The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-11).
@@ -171,7 +171,7 @@ Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagno
 3. **Destroying a diagnosis is blocked by its evidence.** `evidence_file.diagnosis_id` has no `ON DELETE` action, so deleting an expired diagnosis fails while evidence rows exist. Either define the deletion order (evidence first) or change the FK. (DM-004)
 4. **The outbox loses the keys `TREATED` needs on delete.** A `diagnosis` delete enqueues only `diagnosis_id`. Once the row is gone, the worker can't tell which (doctor, patient) `TREATED` edge to recompute. Add the old FK IDs (or a payload) to `graph_sync_outbox` for deletes. (GFR-004)
 5. **Fixed 2026-12-02 for the API: append-only logs weren't enforced.** The application role has no INSERT, UPDATE or DELETE on `access_log` (rows come only from the logging functions and triggers), and no UPDATE or DELETE on `auth_log`, `destruction_log`, `plan_change_log`, `backup_log` and `notice_ack`. The owner account used by the workers can still change them. (RD-009)
-6. **Fixed 2026-12-02 for the API: the backend connected as a superuser.** The API now logs in as `POSTGRES_APP_USER` (`db/init/30_app_role.sql`), which has no SELECT on clinical content and reads it through the logged `SECURITY DEFINER` functions. The outbox worker and the scheduler still use the owner account.
+6. **Fixed 2026-12-02 for the API, open again online: the backend connected as a superuser.** The application role `healthcare_app` (`db/init/30_app_role.sql`) has no SELECT on clinical content and reads it through the logged `SECURITY DEFINER` functions; the tests connect as it. Since 2026-12-11 the backend uses the online Supabase database as the user in `POSTGRES_URI` (`postgres`), because the role doesn't exist there yet. The outbox worker, the scheduler and the seed use the owner account.
 7. **Partly fixed: database objects named in the requirements.** Added 2026-12-02: `has_consent(patient, appointment, type)` (DM-007), the logged read functions (RD-001), the `diagnosis_update` status trigger (RD-005). Still missing: `cars_covering(location_id, ts)` (SD-002) and the views for DM-002, DM-005 and ADM-001.
 8. **Fixed 2026-12-02: `consent` couldn't store the signature or checkbox acknowledgement.** New column `consent.proof`. (RD-006)
 9. **`patrol_schedule` has no effective date range,** although SD-001 says "effective time intervals". Nothing stops one car being scheduled in two areas at overlapping times.
@@ -183,13 +183,14 @@ Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagno
 
 These come from `docker-compose.yml` and `.env`:
 
-- **Schema loading.** `schema_tables.sql`, `db/init/20_reference_data.sql` (retention rules, processing purposes) and `db/init/30_app_role.sql` (the API's role and grants) are mounted into the PostgreSQL image's init directory and run in that order, only when the data volume is empty. The two `db/init` files are idempotent, so they can also be applied to an existing database (commands in their headers). `graph_schema.cypher` is applied by the one-shot `neo4j-init` service on every start; it uses `IF NOT EXISTS` throughout.
-- **Time zone (SY-004).** PostgreSQL `timezone` and Neo4j `db.temporal.timezone` are both set from `APP_TIMEZONE` (default `Asia/Taipei`). Columns are TIMESTAMPTZ, so stored instants don't depend on it.
-- **Database accounts (RD-009).** The API uses `POSTGRES_APP_USER` / `POSTGRES_APP_PASSWORD`; the outbox worker, the scheduler, the seed (`seed` service) and schema changes use the owner `POSTGRES_USER`.
+- **The databases are online** (since 2026-12-11): PostgreSQL on Supabase (`POSTGRES_URI`, PostgreSQL 17 with PostGIS 3.3 and pgRouting 3.4) and Neo4j on Neo4j Aura (`NEO4J_URI`, Neo4j 5.27). The shared Supabase database still has the teammates' schema, without this branch's RD/SY additions (see the README).
+- **Schema loading.** Into an empty database, as the owner: `schema_tables.sql`, then `db/init/20_reference_data.sql` (retention rules, processing purposes), then `db/init/30_app_role.sql` (the API's role and grants); commands in the README. The two `db/init` files are idempotent, so they can also be applied to an existing database. `graph_schema.cypher` uses `IF NOT EXISTS` throughout and is applied to Aura by hand. The Compose `test-db` service (tests only, kept in memory) loads the three SQL files on every start.
+- **Time zone (SY-004).** Supabase runs in Asia/Taipei and `test-db` in `APP_TIMEZONE` (default `Asia/Taipei`); Neo4j Aura runs in UTC and cannot be changed. Columns are TIMESTAMPTZ, so stored instants don't depend on it.
+- **Database accounts (RD-009).** The API should use the application role `healthcare_app`; the outbox worker, the scheduler, the seed (`seed` service) and schema changes use the owner. Online, everything uses the user in `POSTGRES_URI` until the role exists there; the tests connect to `test-db` as the role.
 - **TLS (SY-003).**
-  - The one-shot `certs` service (`backend/scripts/dev_certs.py`) puts a development CA and server certificates in the `certs` volume. It discards the CA's key after signing.
-  - PostgreSQL runs with `ssl=on` (TLS 1.2 or newer). `db/postgres/pg_hba.conf` allows TCP connections only over TLS with `scram-sha-256`; the Unix socket inside the container stays `trust` for the init scripts.
-  - Neo4j requires TLS on Bolt (`server.bolt.tls_level=REQUIRED`) and serves its browser over HTTPS on 7473, with plain HTTP off.
-  - Clients verify the server certificates (`POSTGRES_SSLMODE=verify-full`, `NEO4J_ENCRYPTED=true`, `TLS_CA_FILE`). The exceptions are `neo4j-init` (cypher-shell, `bolt+ssc`) and pgAdmin (`sslmode=require`), which encrypt but cannot be given the CA.
+  - The one-shot `certs` service (`backend/scripts/dev_certs.py`) puts a development CA and the API's server certificate in the `certs` volume. It discards the CA's key after signing.
+  - Supabase: `sslmode=require` by default, or `verify-full` with Supabase's CA in `POSTGRES_URI`.
+  - Neo4j Aura: `neo4j+s://`, the certificate checked against the system's trusted roots.
+  - `test-db` is the one plain connection: test rows only, reachable only inside the Compose network.
 - **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`). Evidence files are encrypted with AES-256-GCM using `EVIDENCE_ENCRYPTION_KEY` (64 hex characters); `evidence_file.encryption_key_id` records which key (`EVIDENCE_KEY_ID`, default `k1`).
-- **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` and `neo4j:5.26.32-community`.
+- **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` (`test-db`) and the backend's `python:3.12.15-slim-bookworm`.

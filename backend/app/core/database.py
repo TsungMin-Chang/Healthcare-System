@@ -4,9 +4,10 @@ PostgreSQL is the system of record. The engine is created once in the app lifesp
 (`app.main`) and stored on `app.state`; request handlers get it through these dependencies.
 Services own transactions: repositories never commit.
 
-The API connects as the application role (`POSTGRES_APP_USER`, db/init/30_app_role.sql), which
-cannot read clinical content directly. Services call `set_audit_context` before touching
-clinical records; the context is then written into every transaction of the session (RD-009).
+RD-009 wants the API to connect as the application role (db/init/30_app_role.sql), which cannot
+read clinical content directly; the tests do, and POSTGRES_URI should name that role once the
+online database has it. Services call `set_audit_context` before touching clinical records; the
+context is then written into every transaction of the session (RD-009).
 """
 
 from __future__ import annotations

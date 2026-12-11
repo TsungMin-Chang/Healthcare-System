@@ -5,13 +5,13 @@
     docker compose --profile seed run --rm seed --plan                 # list the steps, change nothing
     docker compose --profile seed run --rm seed --check                # report what the loaded data covers
 
-Runs in the `seed` Compose service as the database owner, because historic records need historic
-timestamps (a diagnosis and its evidence stored 7 years ago) that the API's role may not set.
-Clinical rows are still written on behalf of the doctor or patient concerned (`app.user_id`), so
-the access log and the status history record who did what. Everything is loaded in one
-transaction; if any step fails nothing is kept (encrypted evidence files written so far are
-deleted). Refuses a database that already has patients or accounts: reset with
-`docker compose down -v`, or pass --check to inspect.
+Runs in the `seed` Compose service against POSTGRES_URI, which must be the database owner: historic
+records need historic timestamps (a diagnosis and its evidence stored 7 years ago) that the API's
+role may not set. Clinical rows are still written on behalf of the doctor or patient concerned
+(`app.user_id`), so the access log and the status history record who did what. Everything is
+loaded in one transaction; if any step fails nothing is kept (encrypted evidence files written so
+far are deleted). Loads only an empty database with this branch's schema: it refuses one that
+already has patients or accounts and never changes existing data; pass --check to inspect.
 
 SYNTHETIC DATA ONLY. Never load real patients, real national IDs, real addresses of people, or
 real images or videos of people (course spec section 3). Names and phone numbers come from Faker
@@ -1034,8 +1034,8 @@ def main() -> None:
             if not session.execute(text("SELECT has_column_privilege('evidence_file', 'stored_at', 'INSERT')")).scalar_one():
                 sys.exit("run the seed as the database owner: docker compose --profile seed run --rm seed")
             if session.execute(text("SELECT EXISTS (SELECT 1 FROM patient) OR EXISTS (SELECT 1 FROM app_user)")).scalar_one():
-                sys.exit("the database already has patients or accounts; reset it with `docker compose down -v`"
-                         " (this deletes all data), or use --check")
+                sys.exit("the database (POSTGRES_URI) already has patients or accounts; the seed loads only an"
+                         " empty database and never changes existing data. Use --check to see what it covers.")
             if EvidenceStore.from_settings(settings).key_problem():
                 sys.exit("EVIDENCE_ENCRYPTION_KEY must be 64 hex characters (see .env.example)")
             today = datetime.now(settings.tz).date()

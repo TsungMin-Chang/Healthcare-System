@@ -1,9 +1,9 @@
 -- FR v3 (2026-12-08) on an existing database: three services and the remote video-call link.
--- New volumes get all of this from design/schema_tables.sql. Apply it once to an older one, as the
--- database owner, from the project folder:
+-- New databases get all of this from design/schema_tables.sql. Apply it once to an older one, as the
+-- database owner, from the project folder (on the team's shared Supabase only once the team agrees:
+-- code that still writes 'Offline' stops working):
 --
---   docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
---     < db/migrations/v3_services_video_link.sql
+--   psql "<POSTGRES_URI>" -v ON_ERROR_STOP=1 -f db/migrations/v3_services_video_link.sql
 --
 -- * care_request, appointment and diagnosis: modality Hospital / HomeVisit / Remote. Existing home
 --   visits ('Offline') become 'HomeVisit'; this also accepts a database that already allows 'Hospital'.

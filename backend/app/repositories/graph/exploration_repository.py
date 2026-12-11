@@ -18,7 +18,7 @@ START_NODES: dict[str, tuple[str, str]] = {
 
 
 class ExplorationGraphRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 

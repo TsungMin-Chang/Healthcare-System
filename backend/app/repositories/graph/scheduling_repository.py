@@ -11,7 +11,7 @@ from neo4j import Driver
 
 
 class SchedulingGraphRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 

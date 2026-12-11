@@ -12,7 +12,7 @@ from neo4j import Driver
 
 
 class ProjectionGraphRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 

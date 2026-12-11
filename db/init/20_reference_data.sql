@@ -1,8 +1,9 @@
 -- Reference data the application needs before it can run (not demo data).
 --
--- PostgreSQL runs this once, right after 10_schema_tables.sql, when the data volume is empty.
--- Every statement is idempotent, so it can also be applied to an existing database:
---   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
+-- Load it right after design/schema_tables.sql (the Compose `test-db` service does so on every
+-- start). Every statement is idempotent, so it can also be applied to an existing database, as the
+-- owner, from the project folder:
+--   psql "<POSTGRES_URI>" -v ON_ERROR_STOP=1 -f db/init/20_reference_data.sql
 -- Synthetic demo data (patients, doctors, appointments, ...) belongs in backend/scripts/seed_synthetic.py.
 
 -- ---------------------------------------------------------------- retention rules (DM-001, DM-012)

@@ -3,9 +3,10 @@
 Backend for the 2026 Advanced Database Systems final project: a mobile healthcare system
 with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
 
-* **PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8** is the system of record.
-* **Neo4j 5 (LTS)** is a read-only projection for relationship and scheduling queries.
-  It is kept in sync by an outbox worker.
+* **PostgreSQL + PostGIS + pgRouting** is the system of record, online on **Supabase**. The schema
+  is written for PostgreSQL 16 or newer; the tests use PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8.
+* **Neo4j 5**, online on **Neo4j Aura**, is a read-only projection for relationship and
+  scheduling queries. It is kept in sync by an outbox worker.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
 
 **Status.** The API contract is complete (147 operations, see `docs/openapi.json`).
@@ -30,56 +31,70 @@ change history), [`design/database_design.md`](design/database_design.md).
 
 Prerequisite: Docker Desktop (Compose v2). (You need to download it by yourself)
 
+The databases are online: PostgreSQL on Supabase and Neo4j on Neo4j Aura. Docker runs only the
+backend (and, for the tests, a throwaway PostgreSQL).
+
 ```bash
-cp .env.example .env          # then replace every "change-me" value
+cp .env.example .env          # then fill in POSTGRES_URI, NEO4J_* and every "change-me" value
 docker compose up -d --build
-docker compose ps             # postgres, neo4j, backend healthy; certs and neo4j-init "Exited (0)"
-docker compose --profile seed run --rm seed     # synthetic demo data; prints the accounts' password
+docker compose ps             # backend healthy; certs "Exited (0)"
 docker compose cp backend:/certs/ca/ca.crt dev-ca.crt
 curl --cacert dev-ca.crt https://localhost:8000/health   # Windows curl: add --ssl-no-revoke
 ```
 
-On first start:
+`GET /health` shows which servers the API reached (PostgreSQL 17 on Supabase, `Neo4j Kernel ...
+aura`). `.env` needs:
 
-* The one-shot `certs` service creates the development TLS certificates (SY-003, see
-  "Connections use TLS" below).
-* PostgreSQL runs, in order:
-  1. `design/schema_tables.sql` (44 tables, triggers, logged read functions, extensions);
-  2. `db/init/20_reference_data.sql` (retention rules and processing purposes; without them no
-     diagnosis or consent can be saved);
-  3. `db/init/30_app_role.sql`, which creates the API's login role `POSTGRES_APP_USER`
-     (see "Diagnosis records and the access log" below).
-* The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
+* `POSTGRES_URI`: the Supabase session-pooler connection string (Project Settings -> Database ->
+  Connection string).
+* `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`: from the Aura credentials file. `NEO4J_DATABASE`
+  can stay empty (the instance's default database).
+* `JWT_SECRET` and `EVIDENCE_ENCRYPTION_KEY` (64 hex characters; generate with
+  `python -c "import secrets; print(secrets.token_hex(32))"`). Keep a copy of the key outside the
+  server: without it the stored evidence files cannot be decrypted.
 
-Both happen **only when the data volumes are empty**. After changing the design, reset with
-`docker compose down -v && docker compose up -d`. This **deletes all data**.
-The two `db/init` files are idempotent and can be applied to an existing database without a
-reset (the schema itself cannot):
+### The online databases
 
-```bash
-docker compose up -d postgres   # recreates the container so it sees the files; data is kept
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/30_app_role.sql'
-```
+* **The shared Supabase database has the teammates' schema** (checked 2026-12-11). It does not
+  yet have what this branch's RD and SY code needs: `auth_session`, `consent.proof`,
+  `appointment.video_link`, the logged read functions and triggers, the `healthcare_app` role, and
+  the `HomeVisit` value (it still uses `Offline`). Until the team applies one merged schema to it,
+  login and the diagnosis endpoints fail against it; nothing here changes it.
+* **The API connects as the user in `POSTGRES_URI`** (Supabase's `postgres`), not as the
+  restricted `healthcare_app` role, so RD-009's "no direct SELECT on clinical tables" is checked
+  only by the tests for now. Once the role exists online, give the backend a URI with that role.
+* **TLS (SY-003):** Supabase uses `sslmode=require` (encrypted, certificate not checked). To check
+  it, download the CA from Supabase (Project Settings -> Database -> SSL), save it as
+  `backend/supabase-ca.crt` and append `?sslmode=verify-full&sslrootcert=/app/supabase-ca.crt` to
+  `POSTGRES_URI`. Aura's `neo4j+s://` checks the certificate against the system's trusted roots.
+* **Time zone (SY-004):** Supabase runs in Asia/Taipei; Aura runs in UTC and cannot be
+  configured. Timestamps keep their offset, so only the zone shown by `/health` differs.
+* **Loading the schema into an empty database** (a new Supabase project, or the shared one once
+  the team agrees on a merged schema): as the owner, from the project folder, in this order.
+  Without the reference data no diagnosis or consent can be saved.
 
-Schema changes made after a database was created come as migrations in `db/migrations`, applied
-once without a reset. FR v3 (the three services and the remote video-call link) needs:
+  ```bash
+  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f design/schema_tables.sql       # 44 tables, triggers, logged read functions
+  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/20_reference_data.sql  # retention rules, processing purposes
+  POSTGRES_APP_PASSWORD=<password> psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/30_app_role.sql
+  ```
 
-```bash
-docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   < db/migrations/v3_services_video_link.sql
-```
-
-`.env` needs `POSTGRES_APP_PASSWORD` and `EVIDENCE_ENCRYPTION_KEY` (64 hex characters; generate
-with `python -c "import secrets; print(secrets.token_hex(32))"`). Keep a copy of the key outside
-the server: without it the stored evidence files cannot be decrypted.
+  `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes, all `IF NOT EXISTS`)
+  goes into Aura through the Aura console's Query tab or `cypher-shell -a "$NEO4J_URI" -u "$NEO4J_USER" -f
+  design/graph_schema.cypher` (it asks for the password).
+* **Migrations.** Schema changes for a database that already exists come in `db/migrations`,
+  applied once. FR v3 (the three services and the remote video-call link) needs
+  `psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/migrations/v3_services_video_link.sql`. On the
+  shared Supabase, run it only once the team agrees: code that still writes `Offline` stops working.
+* **The seed loads only an empty database** and never changes existing data (see "Synthetic data").
 
 Optional services (Compose profiles):
 
 | Command | Adds |
 | --- | --- |
-| `docker compose --profile tools up -d` | pgAdmin |
 | `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
 | `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync) and `scheduler` (TDX fetch every 5 min, daily backup, slot generation, integrity check, unsigned-record check). Both are placeholders for now: the outbox worker logs "not implemented" and exits; each scheduled job logs a warning when it fires. |
+| `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 16 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. |
 
 ## URLs
 
@@ -89,11 +104,10 @@ Optional services (Compose profiles):
 | ReDoc | https://localhost:8000/redoc | |
 | OpenAPI spec | https://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
 | Health | https://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
-| Neo4j Browser | https://localhost:7473 | Connect URL `neo4j+s://localhost:7687`, user `neo4j`, password `NEO4J_PASSWORD` |
-| PostgreSQL | `localhost:5433` | TLS only. DB `healthcare`, owner `healthcare`; the API logs in as `healthcare_app`. Host port 5433 avoids a local PostgreSQL on 5432 |
-| pgAdmin | http://localhost:5050 | `--profile tools`; server pre-registered (connects over TLS), asks for `POSTGRES_PASSWORD` |
+| Supabase dashboard | https://supabase.com/dashboard | Table editor and SQL editor of the project in `POSTGRES_URI` |
+| Neo4j Aura console | https://console.neo4j.io | Query tab of the instance in `NEO4J_URI` |
 
-Ports are configurable in `.env` (`*_HOST_PORT`). Plain `http://` to the API and Neo4j is refused.
+The port is configurable in `.env` (`BACKEND_HOST_PORT`). Plain `http://` to the API is refused.
 Your browser warns about the certificate until you trust the development CA (see "Connections use TLS").
 
 ## Everyday commands
@@ -102,13 +116,11 @@ Your browser warns about the certificate until you trust the development CA (see
 # A token for an existing account without its password (development only); paste it into "Authorize".
 docker compose exec backend python scripts/dev_token.py admin              # or doctor01, patient07, ...
 
-docker compose exec backend pytest        # tests; the database ones run as the app role and roll back
+docker compose --profile test run --rm tests  # tests on a throwaway database, as the app role; each rolls back
+docker compose rm -sf test-db                  # stop the test database (it keeps nothing)
 docker compose exec backend python scripts/export_openapi.py              # refresh docs/openapi.json
 python backend/scripts/requirements_map.py --update-readme                # refresh the table below (stdlib only)
 docker compose --profile seed run --rm seed --check                       # what the loaded demo data covers
-
-docker compose exec postgres psql -U healthcare -d healthcare
-docker compose exec neo4j cypher-shell -a neo4j+ssc://localhost:7687 -u neo4j -p "<NEO4J_PASSWORD>"
 docker compose logs -f backend
 ```
 
@@ -116,20 +128,20 @@ The backend reloads on code changes (source is bind-mounted; polling is enabled 
 file events don't cross Windows bind mounts).
 
 **Changing the schema:** edit `design/model.py`, then run `cd design && python model.py .`
-to regenerate `schema_tables.sql` and `graph_schema.cypher`, then reset the volumes.
-Never hand-edit the generated SQL.
+to regenerate `schema_tables.sql` and `graph_schema.cypher`. Never hand-edit the generated SQL.
+Write a migration in `db/migrations` for the online database, and run `docker compose rm -sf
+test-db` so the next test run starts from the new schema.
 
 ## Project layout
 
 ```text
 .
-├── docker-compose.yml          certs, postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers, seed
+├── docker-compose.yml          certs, backend; profiles: workers, seed, test (test-db + tests)
 ├── .env.example                every setting, no real secrets
 ├── db/
 │   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes)
 │   ├── init/30_app_role.sql        the API's database role and its grants (RD-009)
-│   ├── postgres/pg_hba.conf    TLS-only client authentication (SY-003)
-│   └── pgadmin/servers.json    pre-registers the database in pgAdmin
+│   └── migrations/                 one-off changes for databases that already exist
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
 ├── docs/                       course spec, functional requirements, openapi.json (generated)
 └── backend/
@@ -149,7 +161,7 @@ Never hand-edit the generated SQL.
     │   ├── core/               config (env), database, graph, security (JWT + roles), timeutils, errors, storage
     │   └── workers/            outbox_sync.py, scheduler.py, jobs/ (tdx_fetch, backup, slot_generation, ...)
     ├── scripts/                export_openapi, requirements_map, dev_token, dev_certs, seed_synthetic (+ sample_media/)
-    └── tests/                  pytest: health, evidence store, remote diagnosis, system (against PostgreSQL)
+    └── tests/                  pytest: health, evidence store, remote diagnosis, system (against test-db)
 ```
 
 ## Architecture
@@ -184,8 +196,8 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   /api/patients/{id}/diagnoses` lists diagnoses in time order; `?modality=Remote` gives the course
   spec query "all remote diagnoses in time order".
 
-* **The database enforces the access log.** The API logs in as `POSTGRES_APP_USER`, which has
-  no SELECT on clinical content (diagnoses, medications, status history, evidence metadata).
+* **The database enforces the access log.** The API's role `healthcare_app`
+  (`db/init/30_app_role.sql`; the tests connect as it) has no SELECT on clinical content (diagnoses, medications, status history, evidence metadata).
   It reads them only through `SECURITY DEFINER` functions (`read_diagnoses`,
   `read_evidence_files`, `open_evidence_file`, `read_status_changes`) that write an
   `access_log` row for every record they return. Triggers log every insert, edit and delete,
@@ -218,17 +230,17 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   the trigger, the old and new plan (JSON) and the approver (none = automatic) in the caller's
   transaction. The real-time services call it when they change a plan. The API role cannot
   update or delete the log. Admins read it at `GET /api/plan-changes`.
-* **Connections use TLS (SY-003).** The one-shot `certs` service runs `scripts/dev_certs.py`.
-  It makes a development CA and one certificate each for `postgres`, `neo4j` and `backend`
-  (valid for the service name and localhost). It stores them in the `certs` volume, with each
-  private key readable only by its server. The CA's key is discarded after signing, so no
-  further certificates can be made with it. The certificates are renewed 30 days before they
-  expire. What uses TLS:
-  * PostgreSQL has `ssl=on`, and `db/postgres/pg_hba.conf` rejects TCP connections without TLS.
-  * Neo4j requires TLS on Bolt and serves its browser over HTTPS only.
-  * The API runs uvicorn with TLS.
-  * The backend and the workers verify both database certificates against the CA
-    (`POSTGRES_SSLMODE=verify-full`, `NEO4J_ENCRYPTED=true`, `TLS_CA_FILE`).
+* **Connections use TLS (SY-003).**
+  * The API runs uvicorn with TLS only. Its certificate comes from the one-shot `certs`
+    service, which runs `scripts/dev_certs.py`: a development CA and one certificate for
+    `backend` (valid for the service name and localhost), stored in the `certs` volume with the
+    private key readable only by the backend. The CA's key is discarded after signing, so no
+    further certificates can be made with it. The certificate is renewed 30 days before it expires.
+  * Supabase: `sslmode=require` unless `POSTGRES_URI` asks for more (`verify-full` with
+    Supabase's CA; see "The online databases").
+  * Neo4j Aura: `neo4j+s://`, the certificate checked against the system's trusted roots.
+  * The throwaway test database is the one plain connection: it holds only test rows and is
+    reachable only inside the Compose network.
 
   To stop the browser warnings, trust the CA once:
   1. Copy it out: `docker compose cp backend:/certs/ca/ca.crt dev-ca.crt`.
@@ -236,11 +248,13 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
      * Windows: `certutil -user -addstore Root dev-ca.crt`
      * macOS: `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db dev-ca.crt`
 
-  After `docker compose down -v` there is a new CA, so trust it again.
+  If the `certs` volume is deleted (`docker compose down -v`, which also deletes the evidence
+  files), there is a new CA, so trust it again.
 * **Time (SY-004).** Every timestamp column is `TIMESTAMPTZ` (a test checks the live schema).
-  Both databases run in `APP_TIMEZONE`. Naive timestamps in requests are rejected (422).
-  `GET /health` reports each database's clock skew against the API server. The containers use
-  the host's clock, so keep the host's time synchronization (NTP) on.
+  Supabase runs in Asia/Taipei and the test database in `APP_TIMEZONE`; Neo4j Aura runs in UTC
+  and cannot be changed. Naive timestamps in requests are rejected (422). `GET /health` reports
+  each database's clock skew against the API server. The backend container uses the host's
+  clock, so keep the host's time synchronization (NTP) on.
 * **Synthetic data (SY-005).** `docker compose --profile seed run --rm seed` loads a
   reproducible demo dataset (`--seed`, default 42). It covers:
   * one hospital, where all 10 doctors work;
@@ -256,8 +270,8 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   * a telemedicine consent before every remote diagnosis, recording consents, one of them withdrawn;
   * encrypted image and video evidence, including patient uploads.
 
-  It runs as the database owner, in one transaction, and refuses a database that already has
-  data. Afterwards it prints the shared password of all accounts (`admin`, `custodian`,
+  It needs the database owner in `POSTGRES_URI` and runs in one transaction. It loads only an
+  empty database with this branch's schema, and refuses one that already has data. Afterwards it prints the shared password of all accounts (`admin`, `custodian`,
   `doctor01`..`doctor10`, `driver01`.., `nurse01`.., `patient01`..`patient40`) and a coverage
   report (`--check`). Names come from Faker, e-mail addresses use example.org, addresses are
   invented house numbers on real Hsinchu streets, and the media are generated test patterns.
@@ -387,7 +401,7 @@ Paths are relative to `/api`, except `/health`.
 | GFR-013 | New in FR v3 (emergency doctor assignment); not in the API contract yet. | The GFR/RT owners; `emergency_alert.assigned_doctor_id` is not in the schema yet. |
 | SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (Compose service `seed`). |
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
-| SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, PostgreSQL `ssl=on`, Neo4j TLS settings, uvicorn `--ssl-*`), `db/postgres/pg_hba.conf`, `scripts/dev_certs.py`. Production needs certificates from a real CA. |
+| SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, uvicorn `--ssl-*`), `scripts/dev_certs.py`, `core/config.py` (`sslmode=require` to Supabase), `neo4j+s://` to Neo4j Aura. Production needs a certificate from a real CA. |
 | DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 

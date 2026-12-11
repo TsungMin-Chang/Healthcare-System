@@ -1,24 +1,22 @@
-"""Create the development TLS certificates (SY-003).
+"""Create the development TLS certificate of the API (SY-003).
 
     python scripts/dev_certs.py /certs            # Docker Compose runs this in the one-shot `certs` service
     python scripts/dev_certs.py /certs --force    # make new ones
 
-Writes a small certificate authority and one server certificate per service:
+Writes a small certificate authority and the API's server certificate:
 
-    ca/ca.crt                                  trusted by the backend, the workers and (optionally) your browser
-    postgres/server.crt, server.key            PostgreSQL (ssl=on)
-    neo4j/public.crt, private.key              Neo4j Bolt and HTTPS (file names Neo4j expects)
+    ca/ca.crt                                  trusted by the backend's health check and (optionally) your browser
     backend/server.crt, server.key             the API (uvicorn --ssl-*)
 
-Each certificate names the Compose service and localhost (DNS and 127.0.0.1 / ::1), so clients
-can verify the host name (sslmode=verify-full). The CA's private key is never written: once the
-server certificates are signed it is discarded, so nobody can issue more certificates under
-this CA, which keeps it safe to add to your browser's trusted authorities. Run again to replace
-everything (also done automatically when the certificates expire within 30 days).
+The certificate names the Compose service and localhost (DNS and 127.0.0.1 / ::1), so clients
+can verify the host name. The CA's private key is never written: once the server certificate is
+signed it is discarded, so nobody can issue more certificates under this CA, which keeps it safe
+to add to your browser's trusted authorities. Run again to replace everything (also done
+automatically when the certificate expires within 30 days).
 
-Private keys are readable only by the account each server runs as (when run as root):
-postgres 999, neo4j 7474, backend 1000. Development only: production uses certificates from
-a real certificate authority.
+The private key is readable only by the account the backend runs as (uid 1000, when run as
+root). The online databases (Supabase, Neo4j Aura) have their own certificates. Development only:
+production uses a certificate from a real certificate authority.
 """
 
 import argparse
@@ -126,7 +124,7 @@ def _pem(cert: x509.Certificate) -> bytes:
 
 
 def _key_pem(key: rsa.RSAPrivateKey) -> bytes:
-    # PKCS#8, unencrypted: the format both PostgreSQL and Neo4j read.
+    # PKCS#8, unencrypted: the format uvicorn (Python's ssl module) reads.
     return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
 
@@ -146,18 +144,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="output directory (the Compose `certs` volume)")
     parser.add_argument("--force", action="store_true", help="replace existing certificates")
-    parser.add_argument("--postgres-uid", type=int, default=999)
-    parser.add_argument("--neo4j-uid", type=int, default=7474)
     parser.add_argument("--backend-uid", type=int, default=1000)
     args = parser.parse_args()
 
     as_root = hasattr(os, "geteuid") and os.geteuid() == 0
     # service directory -> (certificate file, key file, owner of the key)
-    layout = {
-        "postgres": ("server.crt", "server.key", args.postgres_uid),
-        "neo4j": ("public.crt", "private.key", args.neo4j_uid),
-        "backend": ("server.crt", "server.key", args.backend_uid),
-    }
+    layout = {"backend": ("server.crt", "server.key", args.backend_uid)}
     now = datetime.now(UTC)
     if not args.force and _still_valid(args.out, layout, now):
         print(f"TLS certificates in {args.out} are valid; nothing to do (--force replaces them).")
@@ -169,11 +161,6 @@ def main() -> None:
         owner = uid if as_root else None
         _write(args.out / service / key_name, _key_pem(key), 0o600, owner)
         _write(args.out / service / cert_name, _pem(cert) + _pem(ca_cert), 0o644, owner)  # leaf + CA chain
-        if service == "neo4j":  # Neo4j expects these directories even when client certificates are off
-            for sub in ("trusted", "revoked"):
-                (args.out / service / sub).mkdir(exist_ok=True)
-                if owner is not None:
-                    os.chown(args.out / service / sub, owner, owner)
     _write(args.out / "ca" / "ca.crt", _pem(ca_cert), 0o644, 0 if as_root else None)
     del ca_key  # never stored: no further certificates can be signed with this CA
     expires = ca_cert.not_valid_after_utc.date().isoformat()

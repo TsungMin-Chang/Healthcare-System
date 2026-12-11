@@ -1,8 +1,8 @@
 -- The application database role: what the API may do in PostgreSQL (RD-001, RD-009).
 --
--- PostgreSQL runs this once, after the schema and the reference data, when the data volume is empty.
--- The API connects as this role (POSTGRES_APP_USER). The owner account (POSTGRES_USER) is kept for
--- schema changes, the outbox worker and the scheduled jobs (backups, integrity checks).
+-- Load it after the schema and the reference data (the Compose `test-db` service does so on every
+-- start, and the tests connect as this role). The API should connect as this role; the owner
+-- account is kept for schema changes, the seed, the outbox worker and the scheduled jobs.
 --
 --   * No SELECT on clinical content. Diagnoses, medications, status history and evidence metadata
 --     are read only through the logged SECURITY DEFINER functions in schema_tables.sql, so a
@@ -13,8 +13,9 @@
 --     functions and triggers; diagnosis_update rows only from the status trigger.
 --   * Consents are never deleted; withdrawal sets withdrawn_at (RD-006).
 --
--- Idempotent, so it can be applied to an existing database:
---   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/30_app_role.sql'
+-- Idempotent, so it can be applied to an existing database, as the owner, from the project folder
+-- (POSTGRES_APP_USER defaults to healthcare_app; POSTGRES_APP_PASSWORD is required):
+--   POSTGRES_APP_PASSWORD=<password> psql "<POSTGRES_URI>" -v ON_ERROR_STOP=1 -f db/init/30_app_role.sql
 
 \set ON_ERROR_STOP on
 \getenv app_user POSTGRES_APP_USER
@@ -25,7 +26,7 @@
 \endif
 \if :{?app_password}
 \else
-  DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_APP_PASSWORD is not set (see .env.example)'; END $$;
+  DO $$ BEGIN RAISE EXCEPTION 'POSTGRES_APP_PASSWORD is not set'; END $$;
 \endif
 
 SELECT format('CREATE ROLE %I LOGIN', :'app_user')
