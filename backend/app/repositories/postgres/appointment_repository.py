@@ -19,7 +19,7 @@ from app.repositories.postgres.sql import fetch_page, update_row
 APPOINTMENT_SELECT = """
 SELECT a.appointment_id, a.patient_id, a.doctor_id, a.patrol_car_id, a.location_id, a.slot_id, a.care_request_id,
        a.modality, a.scheduled_start, a.scheduled_end, a.triage_level, a.status, a.updated_at,
-       to_jsonb(a) ->> 'video_link' AS video_link,  -- v3 column; NULL on v2
+       to_jsonb(a) ->> 'video_link' AS video_link,  -- NULL until the column exists (v2 before the video-link migration)
        d.full_name AS doctor_name, d.specialty_code,
        c.plate_number, c.status AS car_status,
        l.address, l.location_type, ST_AsGeoJSON(l.geom)::json AS geometry, l.updated_at AS location_updated_at

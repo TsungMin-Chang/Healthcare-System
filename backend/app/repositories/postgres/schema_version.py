@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 _is_v3: bool | None = None
+_has_video_link: bool | None = None
 
 
 def is_v3(session: Session) -> bool:
@@ -33,3 +34,18 @@ def is_v3(session: Session) -> bool:
 def home_visit_modality(session: Session) -> str:
     """The `modality` value of a home visit by a patrol car."""
     return "HomeVisit" if is_v3(session) else "Offline"
+
+
+def has_video_link(session: Session) -> bool:
+    """Does `appointment.video_link` exist? (v3 schema, or v2 after `v2_video_link_evidence_retention.sql`)"""
+    global _has_video_link
+    if _has_video_link is None:
+        _has_video_link = bool(
+            session.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_name = 'appointment' AND column_name = 'video_link')"
+                )
+            ).scalar_one()
+        )
+    return _has_video_link

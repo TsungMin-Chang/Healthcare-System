@@ -516,6 +516,47 @@ def test_pat_002_hospital_appointment_at_the_hospital_without_a_car(stack):
     assert response.status_code == 200, response.text
 
 
+def test_pat_002_remote_appointment_gets_a_video_link(stack):
+    """PAT-002 / GFR-011: a booked remote diagnosis stores the hospital system's call link; other services get none."""
+    settings, engine, _, api, worker = stack
+    local_day = datetime.now(settings.tz).date() + timedelta(days=4)
+    start = datetime.combine(local_day, datetime.min.time(), tzinfo=settings.tz).replace(hour=5)
+    with engine.begin() as conn:
+        specialty, clinic = conn.execute(text(
+            "SELECT specialty_code, clinic_id FROM doctor ORDER BY doctor_id LIMIT 1"
+        )).one()
+        doctor = conn.execute(text("""
+            INSERT INTO doctor (full_name, license_no, specialty_code, clinic_id, practice_area_id)
+            VALUES ('PAT-002 remote doctor', 'pat-002-remote', :specialty, :clinic, NULL) RETURNING doctor_id
+        """), {"specialty": specialty, "clinic": clinic}).scalar_one()
+        slot = conn.execute(text("""
+            INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting)
+            VALUES (:doctor, :start, :end, 'regular', 'hospital') RETURNING slot_id
+        """), {"doctor": doctor, "start": start, "end": start + timedelta(minutes=30)}).scalar_one()
+    drain(worker)
+
+    patient = headers(settings, Role.patient, patient_id=1)
+    response = api.post("/api/care-requests", headers=patient, json={
+        "patient_id": 1, "modality": "Remote", "specialty_code": specialty, "preferred_doctor_id": doctor,
+        "window_start": start.isoformat(), "window_end": (start + timedelta(hours=1)).isoformat()})
+    assert response.status_code == 201, response.text
+    request_id = response.json()["request_id"]
+    response = api.post("/api/appointments", headers=patient,
+                        json={"care_request_id": request_id, "doctor_id": doctor, "slot_id": slot})
+    assert response.status_code == 201, response.text
+    booked = response.json()
+    assert booked["modality"] == "Remote" and booked["patrol_car"] is None
+    assert booked["video_link"] and booked["video_link"].startswith("https://")
+    with engine.connect() as conn, conn.begin() as transaction:   # the database refuses a link on another service
+        with pytest.raises(Exception, match="video_link"):
+            conn.execute(text("UPDATE appointment SET video_link = 'https://x.example/1' "
+                              "WHERE modality <> 'Remote' AND appointment_id = (SELECT min(appointment_id) "
+                              "FROM appointment WHERE modality <> 'Remote')"))
+        transaction.rollback()
+    response = api.patch(f"/api/appointments/{booked['appointment_id']}", json={"status": "cancelled"}, headers=patient)
+    assert response.status_code == 200, response.text
+
+
 def test_fr_v3_care_request_window_within_14_days(stack):
     settings, _, _, api, _ = stack
     now = datetime.now(UTC)

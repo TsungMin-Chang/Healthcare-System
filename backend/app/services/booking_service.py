@@ -32,7 +32,11 @@ from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.patient_repository import PatientRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.repositories.postgres.plan_change_repository import PlanChangeRepository
-from app.repositories.postgres.schema_version import home_visit_modality, is_v3
+from app.repositories.postgres.schema_version import (
+    has_video_link,
+    home_visit_modality,
+    is_v3,
+)
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
 from app.schemas.common import Page
@@ -231,7 +235,7 @@ class BookingService:
                 location_id=request.location_id, slot_id=body.slot_id, care_request_id=request.request_id,
                 modality=request.modality, scheduled_start=start, scheduled_end=end, status=AppointmentStatus.requested.value,
             )
-            if v3 and request.modality == "Remote":
+            if request.modality == "Remote" and has_video_link(self._session):   # PAT-002, GFR-011
                 values["video_link"] = VIDEO_BASE + secrets.token_hex(5)
             appointment_id = self._appointments.insert(values)
             self._requests.update(request.request_id, {"status": CareRequestStatus.booked.value})
@@ -410,6 +414,8 @@ class BookingService:
             "location_id": row.location_id, "slot_id": body.slot_id, "care_request_id": row.care_request_id,
             "modality": row.modality, "scheduled_start": start, "scheduled_end": end, "triage_level": triage,
             "status": AppointmentStatus.requested.value,
+            **({"video_link": row.video_link or VIDEO_BASE + secrets.token_hex(5)}
+               if row.modality == "Remote" and has_video_link(self._session) else {}),   # the call link moves along
         })
         self._log_plan_change(row, self._appointments.get(replacement_id), principal)
         return replacement_id

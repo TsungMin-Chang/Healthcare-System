@@ -233,10 +233,13 @@ CREATE TABLE appointment (  -- -> Neo4j node :Appointment
   modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital')),
   scheduled_start TIMESTAMPTZ NOT NULL,
   scheduled_end TIMESTAMPTZ NOT NULL,
+  video_link TEXT,
   triage_level SMALLINT CHECK (triage_level BETWEEN 1 AND 3),
   status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (scheduled_end > scheduled_start),
+  CHECK (modality = 'Remote' OR video_link IS NULL),
+  CHECK (video_link IS NULL OR video_link ~ '^https://'),
   EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed')),
   EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))
 );
@@ -468,7 +471,7 @@ CREATE TABLE diagnosis_update (
 
 CREATE TABLE evidence_file (
   evidence_id SERIAL PRIMARY KEY,
-  diagnosis_id INT REFERENCES diagnosis,
+  diagnosis_id INT REFERENCES diagnosis ON DELETE CASCADE,
   appointment_id INT REFERENCES appointment,
   uploaded_by INT NOT NULL REFERENCES app_user,
   file_type TEXT NOT NULL CHECK (file_type IN ('video','image')),
@@ -618,6 +621,25 @@ BEGIN
 END $$;
 CREATE TRIGGER diagnosis_retention BEFORE INSERT OR UPDATE OF diagnosed_at, is_human_trial ON diagnosis
   FOR EACH ROW EXECUTE FUNCTION set_diagnosis_retention();
+
+-- DM-001 / DM-012: evidence files get their own retention date (image or video rule), from the
+-- capture date and the patient's birth date; files of human-trial diagnoses are kept with no end date.
+CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pid INT; trial BOOLEAN := false;
+BEGIN
+  IF NEW.diagnosis_id IS NOT NULL THEN
+    SELECT patient_id, is_human_trial INTO pid, trial FROM diagnosis WHERE diagnosis_id = NEW.diagnosis_id;
+  ELSE
+    SELECT patient_id INTO pid FROM appointment WHERE appointment_id = NEW.appointment_id;
+  END IF;
+  IF trial THEN NEW.retention_until := NULL;
+  ELSE NEW.retention_until := retention_date(NEW.file_type, NEW.captured_at::date,
+         (SELECT birth_date FROM patient WHERE patient_id = pid));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF captured_at, file_type, diagnosis_id, appointment_id ON evidence_file
+  FOR EACH ROW EXECUTE FUNCTION set_evidence_retention();
 
 -- ---------------------------------------------------------------- deletion guard (DM-003)
 CREATE OR REPLACE FUNCTION block_early_delete() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -147,9 +147,12 @@ ent('appointment','sched',[('appointment_id','SERIAL','PK'),('patient_id','INT N
   ('care_request_id','INT REFERENCES care_request','FK'),
   ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),
   ('scheduled_start','TIMESTAMPTZ NOT NULL',''),('scheduled_end','TIMESTAMPTZ NOT NULL',''),
+  ('video_link','TEXT',''),   # PAT-002 / GFR-011: video-call link from the hospital system, remote only
   ('triage_level','SMALLINT CHECK (triage_level BETWEEN 1 AND 3)',''),
   ('status',"TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled'))",'')],
   extra=['CHECK (scheduled_end > scheduled_start)',
+         "CHECK (modality = 'Remote' OR video_link IS NULL)",
+         "CHECK (video_link IS NULL OR video_link ~ '^https://')",
          "EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))",
          "EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))"],
   graph=N('Appointment'))
@@ -233,7 +236,7 @@ ent('diagnosis_medication','clinical',[('medication_id','SERIAL','PK'),('diagnos
 ent('diagnosis_update','clinical',[('update_id','SERIAL','PK'),('diagnosis_id','INT NOT NULL REFERENCES diagnosis ON DELETE CASCADE','FK'),
   ('updated_by','INT NOT NULL REFERENCES app_user','FK'),('changed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
   ('previous_status','TEXT',''),('new_status','TEXT',''),('notes','TEXT','')], audit=True)
-ent('evidence_file','clinical',[('evidence_id','SERIAL','PK'),('diagnosis_id','INT REFERENCES diagnosis','FK'),
+ent('evidence_file','clinical',[('evidence_id','SERIAL','PK'),('diagnosis_id','INT REFERENCES diagnosis ON DELETE CASCADE','FK'),
   ('appointment_id','INT REFERENCES appointment','FK'),('uploaded_by','INT NOT NULL REFERENCES app_user','FK'),
   ('file_type',"TEXT NOT NULL CHECK (file_type IN ('video','image'))",''),('storage_uri','TEXT NOT NULL',''),
   ('sha256','CHAR(64) NOT NULL',''),('size_bytes','BIGINT NOT NULL',''),('mime_type','TEXT',''),
@@ -456,6 +459,25 @@ BEGIN
 END $$;
 CREATE TRIGGER diagnosis_retention BEFORE INSERT OR UPDATE OF diagnosed_at, is_human_trial ON diagnosis
   FOR EACH ROW EXECUTE FUNCTION set_diagnosis_retention();
+
+-- DM-001 / DM-012: evidence files get their own retention date (image or video rule), from the
+-- capture date and the patient's birth date; files of human-trial diagnoses are kept with no end date.
+CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pid INT; trial BOOLEAN := false;
+BEGIN
+  IF NEW.diagnosis_id IS NOT NULL THEN
+    SELECT patient_id, is_human_trial INTO pid, trial FROM diagnosis WHERE diagnosis_id = NEW.diagnosis_id;
+  ELSE
+    SELECT patient_id INTO pid FROM appointment WHERE appointment_id = NEW.appointment_id;
+  END IF;
+  IF trial THEN NEW.retention_until := NULL;
+  ELSE NEW.retention_until := retention_date(NEW.file_type, NEW.captured_at::date,
+         (SELECT birth_date FROM patient WHERE patient_id = pid));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF captured_at, file_type, diagnosis_id, appointment_id ON evidence_file
+  FOR EACH ROW EXECUTE FUNCTION set_evidence_retention();
 
 -- ---------------------------------------------------------------- deletion guard (DM-003)
 CREATE OR REPLACE FUNCTION block_early_delete() RETURNS trigger LANGUAGE plpgsql AS $$

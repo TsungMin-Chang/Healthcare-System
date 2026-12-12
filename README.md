@@ -138,14 +138,17 @@ Agreed 2026-12-08 ([`docs/functional_requirements_v3.md`](docs/functional_requir
 confirmed rules and proposed wording are in [`docs/functional_requirement_diff.md`](docs/functional_requirement_diff.md)).
 For an existing v2 database, apply [the migration](db/migrations/v2_fr_v3_rules.sql) once; new volumes
 get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10).
+A third one, [`v2_video_link_evidence_retention.sql`](db/migrations/v2_video_link_evidence_retention.sql),
+adds `appointment.video_link` (PAT-002, GFR-011), the `evidence_retention` trigger (DM-001, DM-002) and
+`ON DELETE CASCADE` on `evidence_file.diagnosis_id` (DM-004). Restart the backend after applying it.
+The final requirements are in [`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md).
 
 Where this branch differs from the v3 document's "v3 schema changes", on purpose or not yet done:
 
 - Home visits keep the v2 value `Offline` (the document renames it `HomeVisit`), so existing data and
   code keep working; `Hospital` is added alongside it.
-- Not yet: `appointment.video_link` for remote diagnoses, a single hospital row in `clinic` (the seed
-  has three), the `evidence_retention` trigger (DM-001, DM-002) and `ON DELETE CASCADE` on
-  `evidence_file.diagnosis_id` (DM-004).
+- A booked remote diagnosis gets a video-call link (`video_link`, stored and shown only; the system
+  does not run video calls). Not yet: a single hospital row in `clinic` (the seed has three).
 
 - **Three services (PAT-002).** `Offline` (home visit, the doctor rides in the patrol car), `Remote`
   (video call) and `Hospital` (the patient comes to the hospital; no car, hospital slots, no area
