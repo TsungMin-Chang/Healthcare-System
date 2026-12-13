@@ -21,6 +21,7 @@ roads are reported in the app (RT-002).
 import json
 import logging
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -39,7 +40,8 @@ API_URL = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic"
 # (feed path, motorway segments only?)  Hsinchu City itself has no city VD feed on TDX.
 FEEDS = (("Freeway", True), ("Highway", False), ("City/HsinchuCounty", False))
 MATCH_METERS = 40
-PAUSE_SECONDS = 1.5   # between TDX requests (rate limit); a refresh makes 3 requests, 6 the first time
+PAUSE_SECONDS = 3     # before each TDX request (rate limit); a refresh makes 3 requests, 6 the first time
+RETRIES = 3           # after "429 Too Many Requests": wait 20, 40, 60 s
 _token: dict = {"value": None, "expires": 0.0}
 _tried: set[str] = set()   # detectors already matched (or found too far from any road) in this process
 
@@ -65,12 +67,20 @@ def _access_token(settings: Settings) -> str:
 
 def _get(path: str, token: str) -> list[dict]:
     """GET a TDX list. The answer is a list, or an object holding the list (e.g. {"VDLives": [...]}).
-    Waits PAUSE_SECONDS first: TDX limits requests per second per key ("API rate limit exceeded")."""
-    time.sleep(PAUSE_SECONDS)
+    TDX limits requests per key: wait PAUSE_SECONDS before each request, and after "429 Too Many
+    Requests" wait longer and try again (RETRIES times)."""
     request = urllib.request.Request(f"{API_URL}/{path}?%24format=JSON",
                                      headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        body = json.load(response)
+    for attempt in range(RETRIES + 1):
+        time.sleep(PAUSE_SECONDS if attempt == 0 else 20 * attempt)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                body = json.load(response)
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 429 or attempt == RETRIES:
+                raise
+            log.info("tdx_fetch: rate limit on %s, waiting before try %d", path, attempt + 2)
     if isinstance(body, list):
         return body
     return next((value for value in body.values() if isinstance(value, list)), [])
@@ -96,15 +106,18 @@ def fetch(settings: Settings, session: Session) -> dict:
     mapping = traffic.section_map()
     for feed, motorway in FEEDS:
         feed_lives = _get(f"Live/VD/{feed}", token)
+        log.info("tdx_fetch: %s: %d detector readings", feed, len(feed_lives))
         lives += feed_lives
         unmapped = {live.get("VDID") for live in feed_lives} - set(mapping) - _tried - {None}
         if not unmapped:
             continue
-        pairs = []   # new detectors: match them to the nearest road segments once per process
-        for vd in _get(f"VD/{feed}", token):
-            lon, lat = vd.get("PositionLon"), vd.get("PositionLat")
-            if vd.get("VDID") in unmapped and isinstance(lon, int | float) and isinstance(lat, int | float):
-                pairs += [(vd["VDID"], gid) for gid in routing.segments_near(lon, lat, MATCH_METERS, motorway)]
+        # new detectors: match them to the nearest road segments, once per process, in one query
+        detectors = [(vd["VDID"], vd["PositionLon"], vd["PositionLat"]) for vd in _get(f"VD/{feed}", token)
+                     if vd.get("VDID") in unmapped and isinstance(vd.get("PositionLon"), int | float)
+                     and isinstance(vd.get("PositionLat"), int | float)]
+        pairs = routing.match_detectors(detectors, MATCH_METERS, motorway)
+        log.info("tdx_fetch: %s: %d new detectors, %d matched to the road map", feed, len(detectors),
+                 len({d for d, _ in pairs}))
         traffic.save_section_map(pairs)
         session.commit()
         _tried.update(unmapped)

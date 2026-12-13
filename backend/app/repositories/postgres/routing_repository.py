@@ -16,6 +16,8 @@ An event covers an edge when the middle of the edge lies within ~20 m of the eve
 Without live speeds or events the costs are the static ones from the map.
 """
 
+import json
+
 from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
@@ -148,14 +150,22 @@ class RoutingRepository(PostgresRepository):
               FROM ways ORDER BY the_geom <-> ST_SetSRID(ST_MakePoint(:lon, :lat), 4326) LIMIT 1
         """), {"lon": lon, "lat": lat}).one_or_none()
 
-    def segments_near(self, lon: float, lat: float, max_meters: float, motorway: bool) -> list[int]:
-        """Road segments within `max_meters` of a point, nearest first (TDX detectors -> edges, RT-001).
-        Freeway detectors match motorway segments only; other detectors never match a motorway."""
+    def match_detectors(self, detectors: list[tuple[str, float, float]], max_meters: float,
+                        motorway: bool) -> list[tuple[str, int]]:
+        """TDX detectors (id, lon, lat) -> the up to 2 nearest road segments within `max_meters` (RT-001),
+        in one query. Freeway detectors match motorway segments only; others never match a motorway.
+        Detectors outside the road map match nothing."""
+        if not detectors:
+            return []
         kind = "IN" if motorway else "NOT IN"
-        return list(self.session.execute(text(f"""
-            SELECT gid FROM ways
-             WHERE highway {kind} ('motorway', 'motorway_link')
-               AND ST_DWithin(the_geom, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), 0.001)
-               AND ST_DWithin(the_geom::geography, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography, :m)
-             ORDER BY the_geom <-> ST_SetSRID(ST_MakePoint(:lon, :lat), 4326) LIMIT 2
-        """), {"lon": lon, "lat": lat, "m": max_meters}).scalars())
+        rows = self.session.execute(text(f"""
+            SELECT d.id, s.gid
+              FROM jsonb_to_recordset(CAST(:detectors AS jsonb)) AS d(id text, lon float8, lat float8)
+              CROSS JOIN LATERAL (
+                    SELECT w.gid FROM ways AS w
+                     WHERE w.highway {kind} ('motorway', 'motorway_link')
+                       AND ST_DWithin(w.the_geom, ST_SetSRID(ST_MakePoint(d.lon, d.lat), 4326), 0.001)
+                       AND ST_DWithin(w.the_geom::geography, ST_SetSRID(ST_MakePoint(d.lon, d.lat), 4326)::geography, :m)
+                     ORDER BY w.the_geom <-> ST_SetSRID(ST_MakePoint(d.lon, d.lat), 4326) LIMIT 2) AS s
+        """), {"detectors": json.dumps([{"id": i, "lon": x, "lat": y} for i, x, y in detectors]), "m": max_meters})
+        return [(r.id, r.gid) for r in rows]

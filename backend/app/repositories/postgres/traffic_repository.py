@@ -115,10 +115,13 @@ class TrafficRepository(PostgresRepository):
         return mapping
 
     def save_section_map(self, pairs: list[tuple[str, int]]) -> None:
-        for section_id, gid in pairs:
-            self.session.execute(text(
-                "INSERT INTO tdx_section_map (tdx_section_id, way_gid) VALUES (:s, :g) ON CONFLICT DO NOTHING"),
-                {"s": section_id, "g": gid})
+        if not pairs:
+            return
+        self.session.execute(text("""
+            INSERT INTO tdx_section_map (tdx_section_id, way_gid)
+            SELECT x ->> 's', (x ->> 'g')::bigint FROM jsonb_array_elements(CAST(:rows AS jsonb)) AS x
+            ON CONFLICT DO NOTHING
+        """), {"rows": json.dumps([{"s": s, "g": g} for s, g in pairs])})
 
     def save_speeds(self, speeds: Mapping[int, float], observed_at: datetime) -> int:
         if not speeds:
