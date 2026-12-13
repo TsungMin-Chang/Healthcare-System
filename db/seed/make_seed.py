@@ -14,9 +14,11 @@ follow real roads (pgr_dijkstra). Without it, routes are straight-line placehold
 """
 import hashlib, json, os, random
 
-R = random.Random(20261205)
+R = random.Random(20261213)
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seed_synthetic.sql')
 PASSWORD = 'demo1234'          # every demo login
+HOSPITAL = 'Ignis & Terra Health'   # the one hospital (FR v3): every doctor works here
+VIDEO_BASE = 'https://video.ignis-terra.example/room/'   # same as the backend's booking_service.VIDEO_BASE
 # Argon2id hash of PASSWORD, made once with argon2-cffi (PasswordHasher defaults), as SY-002 requires.
 # PostgreSQL can't make Argon2 hashes, so it is stored here. All demo accounts share it.
 PASSWORD_HASH = '$argon2id$v=19$m=65536,t=3,p=4$SI4tJ0bCw4hnAN4/d6lY4w$t8YlQ4Lpgvvg0EfpDzishunldb1KsyBSb2w99DqINlY'
@@ -179,15 +181,22 @@ def synthetic_address(zone_key):
 
 
 depot = {z: add_location('depot', *rand_point(ZONES[z]['box']), f"Home-care depot, {ZONES[z]['district']} District, Hsinchu City (synthetic)") for z in ZONES}
-clinic_rows = []
-for cid, (z, cname) in enumerate([('N', 'North District Home Care Clinic (synthetic)'), ('E', 'East District Home Care Clinic (synthetic)'),
-                                  ('X', 'Xiangshan Home Care Clinic (synthetic)'), ('N', 'Hsinchu Home Care Center (synthetic)')], 1):
-    lid = add_location('clinic', *rand_point(ZONES[z]['box']), f"Clinic, {ZONES[z]['district']} District, Hsinchu City (synthetic)")
-    clinic_rows.append(dict(clinic_id=cid, name=cname, phone=f'03-5{R.randint(100000, 999999)}', location_id=lid))
+# One hospital (FR v3, ADM-002): hospital appointments happen here and every doctor works here.
+hospital_location = add_location('clinic', 120.9640, 24.8160, f"{HOSPITAL}, Synthetic address, North District, Hsinchu City")
+clinic_rows = [dict(clinic_id=1, name=HOSPITAL, phone='03-5123456', location_id=hospital_location)]
 
 # doctors: per zone FM + 3 others; schedule type A or B; FM doctors also have evening emergency slots
 DOC_SPECS = {'N': ['FM', 'GER', 'CARD', 'RESP'], 'E': ['FM', 'CARD', 'WOUND', 'PALL'], 'X': ['FM', 'GER', 'RESP', 'WOUND']}
-DOC_CLINIC = {'N': [1, 4, 4, 1], 'E': [2, 2, 2, 2], 'X': [3, 3, 3, 3]}
+# Doctor-car pairing (FR v4, ADM-002): each doctor has a morning and an afternoon block every day.
+# In a home-visit block the doctor rides in the named car; the other block is at the hospital
+# (hospital appointments and remote calls). A car carries at most one doctor at a time.
+# Per zone: car A has a doctor in the morning and the afternoon, car B only in the morning, so car B
+# is a standby car in the afternoon (RT-010 can move car A's visits to it; GFR-013 needs a doctor
+# assigned when it is dispatched). The fourth doctor of a zone works at the hospital only.
+# doctor_id -> (block, car): block 0 = morning, 1 = afternoon
+HOME_BLOCK = {1: (0, 1), 2: (0, 2), 4: (1, 1),       # North: car 1 = FM am + RESP pm, car 2 = GER am; CARD hospital only
+              5: (0, 3), 7: (0, 4), 8: (1, 3),       # East: car 3 = FM am + PALL pm, car 4 = WOUND am; CARD hospital only
+              9: (0, 5), 11: (0, 6), 12: (1, 5)}     # Xiangshan: car 5 = FM am + WOUND pm, car 6 = RESP am; GER hospital only
 TIMES_A = [(540, 720), (840, 1020)]   # 09:00-12:00, 14:00-17:00
 TIMES_B = [(510, 690), (810, 990)]   # 08:30-11:30, 13:30-16:30
 doctors = []
@@ -196,9 +205,21 @@ for z in 'NEX':
         did = len(doctors) + 1
         times = TIMES_A if did % 2 else TIMES_B
         doctors.append(dict(doctor_id=did, full_name=name(), license_no=f'SYN-DOC-{did:04d}', specialty_code=sp,
-                            phone=phone(), email=f'dr{did:02d}@example.com', clinic_id=DOC_CLINIC[z][k],
+                            phone=phone(), email=f'dr{did:02d}@example.com', clinic_id=1,
                             practice_area_id=ZONES[z]['practice'], zone=z, times=times, evening=(sp == 'FM')))
-doc_grid = {d['doctor_id']: [m for a, b in d['times'] for m in range(a, b, 30)] for d in doctors}
+def block_grid(d, block):
+    a, b = d['times'][block]
+    return list(range(a, b, 30))
+
+
+home_grid, hosp_grid, car_of = {}, {}, {}
+for d in doctors:
+    did = d['doctor_id']
+    hb = HOME_BLOCK.get(did)
+    home_grid[did] = block_grid(d, hb[0]) if hb else []
+    car_of[did] = hb[1] if hb else None
+    hosp_grid[did] = [m for k in (0, 1) if not hb or k != hb[0] for m in block_grid(d, k)]
+DOC = {d['doctor_id']: d for d in doctors}
 
 # patients
 patients = []
@@ -322,63 +343,102 @@ def car_ok(car, day, t, spec):
     return all((car, day, t + k) not in car_busy for k in (-30, 0, 30))
 
 
-def book(pid, day, modality, status, prefer_car=None, triage=None, avoid_cars=()):
+def new_appointment(pid, doc, car, day, t, modality, status, triage=None, location=None):
+    doc_busy.add((doc, day, t)); pat_busy.add((pid, day))
+    if car: car_busy.add((car, day, t))
+    prev_doctor.setdefault(pid, doc)
+    if location is None:
+        location = hospital_location if modality == 'Hospital' else home[pid]
+    a = dict(appointment_id=len(appointments) + 1, patient_id=pid, doctor_id=doc, patrol_car_id=car,
+             location_id=location, day=day, t=t, modality=modality, status=status,
+             triage_level=triage or R.choice([2, 3, 3]), spec=P[pid]['need'], care_request_id=None,
+             video_link=VIDEO_BASE + sha('room', len(appointments) + 1)[:10] if modality == 'Remote' else None,
+             slot=True)
+    appointments.append(a)
+    return a
+
+
+def book(pid, day, modality, status, car=None, triage=None, avoid_cars=()):
+    """Home visits (Offline) use the doctor's home-visit block and its car (the patient never picks the car);
+    hospital appointments and remote calls use the doctor's hospital block and no car (FR v3/v4)."""
     p = P[pid]
     if (pid, day) in pat_busy: return None
     z = p['zone']
-    docs = [d for d in doctors if d['zone'] == z and d['specialty_code'] == p['need']] or \
-           [d for d in doctors if d['zone'] == z and d['specialty_code'] == 'FM']
+    zone_docs = [d for d in doctors if d['zone'] == z]
+    if modality == 'Offline':
+        riders = [d for d in zone_docs if car_of[d['doctor_id']] and (car is None or car_of[d['doctor_id']] == car)
+                  and car_of[d['doctor_id']] not in avoid_cars]
+        docs = [d for d in riders if d['specialty_code'] == p['need']] or [d for d in riders if d['specialty_code'] == 'FM'] or \
+               (riders if car else [])
+    else:
+        docs = [d for d in zone_docs if d['specialty_code'] == p['need']] or [d for d in zone_docs if d['specialty_code'] == 'FM']
     docs = sorted(docs, key=lambda d: (d['doctor_id'] != prev_doctor.get(pid), R.random()))
     for d in docs:
-        times = doc_grid[d['doctor_id']][:]
+        did = d['doctor_id']
+        times = (home_grid if modality == 'Offline' else hosp_grid)[did][:]
         R.shuffle(times)
         for t in times:
-            if (d['doctor_id'], day, t) in doc_busy: continue
-            car = None
-            if modality == 'Offline':
-                cands = [prefer_car] if prefer_car else [c for c in ZONES[z]['cars'] if c not in avoid_cars]
-                cands = [c for c in cands if car_ok(c, day, t, p['need'])]
-                if not cands: continue
-                car = R.choice(cands)
-                car_busy.add((car, day, t))
-            doc_busy.add((d['doctor_id'], day, t)); pat_busy.add((pid, day))
-            prev_doctor.setdefault(pid, d['doctor_id'])
-            a = dict(appointment_id=len(appointments) + 1, patient_id=pid, doctor_id=d['doctor_id'], patrol_car_id=car,
-                     location_id=home[pid], day=day, t=t, modality=modality, status=status,
-                     triage_level=triage or R.choice([2, 3, 3]), spec=p['need'], care_request_id=None)
-            appointments.append(a)
-            return a
+            if (did, day, t) in doc_busy: continue
+            c = car_of[did] if modality == 'Offline' else None
+            if c and not car_ok(c, day, t, p['need']): continue
+            return new_appointment(pid, did, c, day, t, modality, status, triage)
     return None
 
 
+# Route-planning demo (SD-003): four morning home visits on car 1 (doctor 1) three days after loading,
+# booked in the order of the shortest road route (pgr_TSP). Reserved first, added last.
+ROUTE_DEMO_DAY = 3
+ROUTE_DEMO = [(10, 540), (3, 570), (2, 600), (6, 630)]
+for pid, t in ROUTE_DEMO:
+    doc_busy.add((1, ROUTE_DEMO_DAY, t)); car_busy.add((1, ROUTE_DEMO_DAY, t)); pat_busy.add((pid, ROUTE_DEMO_DAY))
+
+# Stored emergency example (RT-005/006/007, GFR-013), yesterday: car 1 with doctor 1 on its morning round.
+# A phoned-in emergency at 10:40 puts car 1 on the way; doctor 1 attends; the 11:00 visit is moved, the 11:30
+# visit is late. Fixed times, so it reads correctly whenever the seed is loaded.
+EMERGENCY_DAY = -1
+EMERGENCY_VISITS = [(4, 570, 'done'), (9, 600, 'done'), (13, 660, 'rescheduled'), (11, 690, 'done')]
+for pid, t, _ in EMERGENCY_VISITS:
+    doc_busy.add((1, EMERGENCY_DAY, t)); car_busy.add((1, EMERGENCY_DAY, t)); pat_busy.add((pid, EMERGENCY_DAY))
 pids = [p['patient_id'] for p in patients]
+
+
+def any_modality():
+    r = R.random()
+    return 'Offline' if r < 0.6 else 'Remote' if r < 0.8 else 'Hospital'
+
+
 for day in range(-30, 0):
     for _ in range(R.choice([1, 2, 2, 3])):
-        book(R.choice(pids), day, 'Offline' if R.random() < 0.7 else 'Remote',
-             'cancelled' if R.random() < 0.1 else 'done', avoid_cars=(6,) if day == -1 else ())
-urgent_visit = None
-for pid in [p for p in pids if P[p]['zone'] == 'X']:      # yesterday's urgent visit that resolved alert C
-    urgent_visit = book(pid, -1, 'Offline', 'done', prefer_car=5, triage=1)
-    if urgent_visit: break
+        book(R.choice(pids), day, any_modality(), 'cancelled' if R.random() < 0.1 else 'done')
 
 
-def book_for_car(day, car, n):
+def book_for_car(day, car, n, block=None):
+    """n home visits on one car that day (block 0 = morning, 1 = afternoon, None = either)."""
     z = CAR_ZONE[car]
     cand = [p for p in pids if P[p]['zone'] == z]
     R.shuffle(cand)
     got = 0
     for pid in cand:
         if got == n: break
-        if book(pid, day, 'Offline', 'confirmed', prefer_car=car): got += 1
-    assert got == n, (day, car, n)
+        if (pid, day) in pat_busy: continue
+        riders = [d for d in doctors if car_of[d['doctor_id']] == car and (block is None or HOME_BLOCK[d['doctor_id']][0] == block)]
+        for d in sorted(riders, key=lambda d: (d['specialty_code'] not in (P[pid]['need'], 'FM'), d['doctor_id'])):
+            times = [t for t in home_grid[d['doctor_id']] if (d['doctor_id'], day, t) not in doc_busy and car_ok(car, day, t, P[pid]['need'])]
+            if times:
+                new_appointment(pid, d['doctor_id'], car, day, R.choice(times), 'Offline', 'confirmed'); got += 1
+                break
+    assert got == n, (day, car, n, got)
 
 
-for day, plan in [(0, {1: 3, 2: 2, 3: 3, 4: 2, 5: 2, 6: 2}), (1, {1: 2, 2: 2, 3: 2, 4: 1, 5: 2, 6: 2})]:
-    for car, n in plan.items(): book_for_car(day, car, n)
-    for _ in range(2): book(R.choice(pids), day, 'Remote', 'confirmed')
+# today: car 1 also has afternoon visits (a live emergency after 12:00 changes its route, RT-007);
+# tomorrow: car 1 has afternoon visits that car 2 (standby, no doctor) can take over if car 1 breaks down (RT-010)
+for day, plan in [(0, [(1, 0, 2), (1, 1, 3), (2, 0, 2), (3, None, 3), (4, 0, 2), (5, None, 2), (6, 0, 2)]),
+                  (1, [(1, 0, 2), (1, 1, 3), (2, 0, 2), (3, None, 2), (4, 0, 1), (5, None, 2), (6, 0, 2)])]:
+    for car, block, n in plan: book_for_car(day, car, n, block)
+    for modality in ('Remote', 'Remote', 'Hospital', 'Hospital'): book(R.choice(pids), day, modality, 'confirmed')
 for day in range(2, 15):
-    for _ in range(R.choice([1, 2, 2])):
-        book(R.choice(pids), day, 'Offline' if R.random() < 0.7 else 'Remote', R.choice(['confirmed', 'requested']))
+    for _ in range(R.choice([1, 2, 2, 3])):
+        book(R.choice(pids), day, any_modality(), R.choice(['confirmed', 'requested']))
 # one rescheduled visit: the old booking stays as history
 resched_old = next(a for a in appointments if a['day'] in (2, 3, 4) and a['status'] in ('confirmed', 'requested') and a['modality'] == 'Offline')
 resched_old['status'] = 'rescheduled'
@@ -386,18 +446,30 @@ resched_new = None
 for day in (6, 7, 8, 9):
     resched_new = book(resched_old['patient_id'], day, 'Offline', 'confirmed')
     if resched_new: break
+
+# the stored emergency (yesterday): car 1's morning round, the urgent visit without a slot, and the moved booking
+emergency_visits = [new_appointment(pid, 1, 1, EMERGENCY_DAY, t, 'Offline', st, triage=3) for pid, t, st in EMERGENCY_VISITS]
+moved_visit = next(a for a in emergency_visits if a['status'] == 'rescheduled')
+moved_to = None
+for t in home_grid[1]:     # its best alternative: doctor 1 on car 1, two days after loading
+    if (1, 2, t) not in doc_busy and car_ok(1, 2, t, P[moved_visit['patient_id']]['need']) and (moved_visit['patient_id'], 2) not in pat_busy:
+        moved_to = new_appointment(moved_visit['patient_id'], 1, 1, 2, t, 'Offline', 'confirmed', triage=3)
+        break
+assert moved_to, 'no free time for the moved emergency booking'
 A = {a['appointment_id']: a for a in appointments}
 active = ('confirmed', 'requested')
 
-# doctor unavailable tomorrow: the one with the most bookings tomorrow (RT-008/RT-012)
+# doctor unavailable tomorrow (RT-008/RT-012): the East or Xiangshan doctor with the most bookings tomorrow,
+# so car 1's afternoon visits tomorrow stay free for the car-breakdown demo
 tomorrow = [a for a in appointments if a['day'] == 1 and a['status'] in active]
-sick_doc = max({a['doctor_id'] for a in tomorrow}, key=lambda d: sum(a['doctor_id'] == d for a in tomorrow))
+sick_doc = max({a['doctor_id'] for a in tomorrow if DOC[a['doctor_id']]['zone'] != 'N'},
+               key=lambda d: (sum(a['doctor_id'] == d for a in tomorrow), -d))
 
 # ============================================================ care requests
 care_requests = []
 def add_request(pid, day, t0, t1, modality, status, spec, sub_day, pref=None):
     rid = len(care_requests) + 1
-    care_requests.append(dict(request_id=rid, patient_id=pid, location_id=home[pid], modality=modality,
+    care_requests.append(dict(request_id=rid, patient_id=pid, location_id=hospital_location if modality == 'Hospital' else home[pid], modality=modality,
                               window_start=T(day, t0), window_end=T(day, t1), specialty_code=spec,
                               preferred_doctor_id=pref, notes=R.choice([None, 'Please call before arriving.', 'Elevator is out of order, 3rd floor.', 'Daughter will be present.']),
                               status=status, submitted_by=submitter(pid), submitted_at=T(sub_day, R.choice([540, 600, 780, 900]))))
@@ -411,11 +483,18 @@ for a in appointments:
         a['care_request_id'] = add_request(a['patient_id'], a['day'], max(a['t'] - 90, 480), min(a['t'] + 120, 1080), a['modality'],
                                            'cancelled' if a['status'] == 'cancelled' else 'booked', a['spec'],
                                            a['day'] - R.randint(2, 6), prev_doctor.get(a['patient_id']) if R.random() < 0.3 else None)
-open_requests = []
-for k, pid in enumerate(R.sample([p for p in pids if p not in MINORS], 5)):
-    day = 3 + k
-    open_requests.append(add_request(pid, day, 540, 1020, 'Offline' if k != 2 else 'Remote', 'open', P[pid]['need'], -1,
-                                     prev_doctor.get(pid) if k == 0 else None))
+# Open requests for the booking demo (GFR-007..011), one per day from day +3. The first one is the
+# integration tests' home-visit request: a North patient needing family medicine (doctor 1, car 1).
+def pick(zone, need, taken):
+    return next(p for p in pids if P[p]['zone'] == zone and P[p]['need'] == need and p in pat_user and p not in taken
+                and p not in [x for x, _ in ROUTE_DEMO])
+
+
+open_requests, _taken = [], set()
+for k, (zone, need, modality) in enumerate([('N', 'FM', 'Offline'), ('E', 'WOUND', 'Offline'), ('N', 'CARD', 'Remote'),
+                                             ('E', 'CARD', 'Hospital'), ('X', 'RESP', 'Offline')]):
+    pid = pick(zone, need, _taken); _taken.add(pid)
+    open_requests.append(add_request(pid, 3 + k, 540, 1020, modality, 'open', need, -1))
 for pid in R.sample(pids, 2):
     add_request(pid, 5, 540, 720, 'Offline', 'cancelled', P[pid]['need'], -4)
 
@@ -424,40 +503,42 @@ def first(pred):
     return next(p for p in pids if pred(P[p]))
 
 
-alert_a_pid = first(lambda p: p['zone'] == 'E' and p['patient_id'] in pat_user and p['need'] in ('RESP', 'CARD', 'FM'))
-alert_b_pid = first(lambda p: p['zone'] == 'N' and p['patient_id'] in pat_user and (p['patient_id'], 0) not in pat_busy)
+# Stored example, yesterday (see EMERGENCY_VISITS): a family member phones at 10:40; the admin enters the
+# alert; car 1 (doctor 1 on board) is proposed first and confirmed; doctor 1 attends (GFR-013); the 11:00
+# visit is moved to day +2; the 11:30 visit is 18 minutes late (RT-007, RT-011).
+em_pid = first(lambda p: p['zone'] == 'N' and p['patient_id'] in pat_user
+               and all((p['patient_id'], d) not in pat_busy for d in (-1, 0)))
+urgent_visit = new_appointment(em_pid, 1, 1, EMERGENCY_DAY, 650, 'Offline', 'done', triage=1, location=market_N)
+urgent_visit.update(slot=False, minutes=40)      # 10:50-11:30, created outside the doctor's slots
+A = {a['appointment_id']: a for a in appointments}
+_q = lambda pred, taken: first(lambda p: pred(p) and p['patient_id'] in pat_user and p['patient_id'] not in taken)
 alerts = [
-    dict(alert_id=1, patient_id=alert_a_pid, location_id=market_E, urgency_level=1,
-         description='Sudden shortness of breath at the market; pulse oximeter shows SpO2 88%.', raised_by=pat_user[alert_a_pid],
-         reported_at=NOW("- interval '8 minutes'"), status='open', appointment_id=None),
-    dict(alert_id=2, patient_id=alert_b_pid, location_id=home[alert_b_pid], urgency_level=1,
-         description='Fall at home, cannot stand up, possible hip fracture.', raised_by=pat_user[alert_b_pid],
-         reported_at=NOW("- interval '45 minutes'"), status='dispatched', appointment_id=None),
-    dict(alert_id=3, patient_id=urgent_visit['patient_id'], location_id=home[urgent_visit['patient_id']], urgency_level=1,
-         description='High fever and confusion since the morning.', raised_by=doc_user[urgent_visit['doctor_id']],
-         reported_at=T(-1, urgent_visit['t'], '-2 hours'), status='resolved', appointment_id=urgent_visit['appointment_id']),
-    dict(alert_id=4, patient_id=first(lambda p: p['zone'] == 'E' and p['patient_id'] in pat_user and p['patient_id'] != alert_a_pid),
-         location_id=park, urgency_level=3, description='Alarm button pressed by mistake during a walk.',
-         raised_by=ADMIN, reported_at=T(-3, 1000), status='cancelled', appointment_id=None),
+    dict(alert_id=1, patient_id=em_pid, location_id=market_N, urgency_level=1,
+         description='Collapsed at the morning market, chest pain and sweating.', raised_by=ADMIN,
+         reported_at=T(-1, 640), status='resolved', source='phone', caller_name=name(), caller_relationship='family',
+         appointment_id=urgent_visit['appointment_id'], assigned_doctor_id=1, doctor_assigned_at=T(-1, 643)),
 ]
-_taken = {a['patient_id'] for a in alerts}
-_p5 = first(lambda p: p['zone'] == 'E' and p['patient_id'] in pat_user and p['patient_id'] not in _taken)
-_p6 = first(lambda p: p['zone'] == 'X' and p['patient_id'] in pat_user and p['patient_id'] not in _taken)
+_p2 = _q(lambda p: p['zone'] == 'E', {em_pid})
+_p3 = _q(lambda p: p['zone'] == 'E', {em_pid, _p2})
+_p4 = _q(lambda p: p['zone'] == 'X', {em_pid, _p2, _p3})
 alerts += [
-    dict(alert_id=5, patient_id=_p5, location_id=station_E, urgency_level=2,
-         description='Fainted at the railway station; woke up quickly and family took them home.', raised_by=pat_user[_p5],
-         reported_at=T(-6, 1010), status='cancelled', appointment_id=None),
-    dict(alert_id=6, patient_id=_p6, location_id=bikepath_X, urgency_level=3,
-         description='Dizzy after a long bike ride; felt better after resting and drinking water.', raised_by=pat_user[_p6],
-         reported_at=T(-10, 960), status='cancelled', appointment_id=None),
+    dict(alert_id=2, patient_id=_p2, location_id=park, urgency_level=3, description='Alarm call by mistake during a walk.',
+         raised_by=ADMIN, reported_at=T(-3, 1000), status='cancelled', source='phone', caller_name=P[_p2]['full_name'],
+         caller_relationship='self', appointment_id=None, assigned_doctor_id=None, doctor_assigned_at=None),
+    dict(alert_id=3, patient_id=_p3, location_id=station_E, urgency_level=2,
+         description='Fainted at the railway station; woke up quickly and family took them home.', raised_by=ADMIN,
+         reported_at=T(-6, 1010), status='cancelled', source='phone', caller_name=name(), caller_relationship='family',
+         appointment_id=None, assigned_doctor_id=None, doctor_assigned_at=None),
+    dict(alert_id=4, patient_id=_p4, location_id=bikepath_X, urgency_level=3,
+         description='Dizzy after a long bike ride; felt better after resting and drinking water.', raised_by=doc_user[9],
+         reported_at=T(-10, 960), status='cancelled', source='doctor', caller_name=None, caller_relationship=None,
+         appointment_id=None, assigned_doctor_id=None, doctor_assigned_at=None),
 ]
 dispatches = [
-    dict(dispatch_id=1, alert_id=1, patrol_car_id=4, proposal_rank=1, est_minutes=7.5, status='proposed', proposed_at=NOW("- interval '7 minutes'"), confirmed_by=None, confirmed_at=None, acknowledged_at=None),
-    dict(dispatch_id=2, alert_id=1, patrol_car_id=3, proposal_rank=2, est_minutes=11.0, status='proposed', proposed_at=NOW("- interval '7 minutes'"), confirmed_by=None, confirmed_at=None, acknowledged_at=None),
-    dict(dispatch_id=3, alert_id=1, patrol_car_id=1, proposal_rank=3, est_minutes=18.5, status='proposed', proposed_at=NOW("- interval '7 minutes'"), confirmed_by=None, confirmed_at=None, acknowledged_at=None),
-    dict(dispatch_id=4, alert_id=2, patrol_car_id=2, proposal_rank=1, est_minutes=9.0, status='acknowledged', proposed_at=NOW("- interval '44 minutes'"), confirmed_by=ADMIN, confirmed_at=NOW("- interval '42 minutes'"), acknowledged_at=NOW("- interval '41 minutes'")),
-    dict(dispatch_id=5, alert_id=2, patrol_car_id=1, proposal_rank=2, est_minutes=13.5, status='rejected', proposed_at=NOW("- interval '44 minutes'"), confirmed_by=None, confirmed_at=None, acknowledged_at=None),
-    dict(dispatch_id=6, alert_id=3, patrol_car_id=5, proposal_rank=1, est_minutes=12.0, status='completed', proposed_at=T(-1, urgent_visit['t'], '-115 minutes'), confirmed_by=ADMIN, confirmed_at=T(-1, urgent_visit['t'], '-110 minutes'), acknowledged_at=T(-1, urgent_visit['t'], '-108 minutes')),
+    dict(dispatch_id=1, alert_id=1, patrol_car_id=1, proposal_rank=1, est_minutes=6.5, status='completed', proposed_at=T(-1, 641),
+         confirmed_by=ADMIN, confirmed_at=T(-1, 642), acknowledged_at=T(-1, 643)),
+    dict(dispatch_id=2, alert_id=1, patrol_car_id=2, proposal_rank=2, est_minutes=9.0, status='rejected', proposed_at=T(-1, 641),
+         confirmed_by=None, confirmed_at=None, acknowledged_at=None),
 ]
 
 # ============================================================ routes (today, tomorrow, yesterday)
@@ -466,21 +547,18 @@ route_ids = {}
 
 
 def visits(car, day):
-    return sorted([a for a in appointments if a['patrol_car_id'] == car and a['day'] == day and a['status'] in ('confirmed', 'requested', 'done')], key=lambda a: a['t'])
+    return sorted([a for a in appointments if a['patrol_car_id'] == car and a['day'] == day and a['slot']
+                   and a['status'] in ('confirmed', 'requested', 'done')], key=lambda a: a['t'])
 
 
-def add_route(car, day, version, active_, reason, supersedes=None, alert=None, delay=None, unreachable_seq=None, arrived=False):
+def add_route(car, day, version, active_, reason, supersedes=None, delay=None, unreachable_seq=None, arrived=False, vs=None):
     rid = len(routes) + 1
     routes.append(dict(route_id=rid, patrol_car_id=car, route_date=D(day), version=version, is_active=active_, reason=reason,
                        supersedes_route_id=supersedes, computed_at=T(day, 420) if day > 0 else NOW(f"- interval '{(3 - version) * 30} minutes'") if day == 0 else T(day, 420)))
-    vs = visits(car, day)
+    vs = vs or visits(car, day)
     seq = 0
     stops.append(dict(route_id=rid, stop_seq=0, location_id=depot[CAR_ZONE[car]], appointment_id=None, alert_id=None,
                       eta=T(day, vs[0]['t'] - 30), delay_minutes=None, arrived_at=T(day, vs[0]['t'] - 30) if arrived else None, reachable=True))
-    if alert:
-        seq += 1
-        stops.append(dict(route_id=rid, stop_seq=seq, location_id=alert['location_id'], appointment_id=None, alert_id=alert['alert_id'],
-                          eta=NOW("- interval '33 minutes'"), delay_minutes=None, arrived_at=NOW("- interval '31 minutes'"), reachable=True))
     for a in vs:
         seq += 1
         stops.append(dict(route_id=rid, stop_seq=seq, location_id=a['location_id'], appointment_id=a['appointment_id'], alert_id=None,
@@ -492,13 +570,26 @@ def add_route(car, day, version, active_, reason, supersedes=None, alert=None, d
 
 route_ids['car1_v1'] = add_route(1, 0, 1, False, 'planned', unreachable_seq=2)
 route_ids['car1_v2'] = add_route(1, 0, 2, True, 'traffic', supersedes=route_ids['car1_v1'], delay=6)
-route_ids['car2_v1'] = add_route(2, 0, 1, False, 'planned')
-route_ids['car2_v2'] = add_route(2, 0, 2, True, 'emergency', supersedes=route_ids['car2_v1'], alert=alerts[1], delay=25)
 route_ids['car3_v1'] = add_route(3, 0, 1, True, 'planned', delay=12)       # congestion not yet handled (RT-003 demo)
-for car in (4, 5): add_route(car, 0, 1, True, 'planned')
-for car in (1, 2, 3, 4, 5): add_route(car, 1, 1, True, 'planned')          # car 6 unavailable tomorrow
-for car in range(1, 7):
+for car in (2, 4, 5): add_route(car, 0, 1, True, 'planned')               # car 6 is at the garage (RT-009)
+for car in (1, 2, 3, 4, 5): add_route(car, 1, 1, True, 'planned')
+for car in range(2, 7):
     if visits(car, -1): add_route(car, -1, 1, True, 'planned', arrived=True)
+# yesterday's emergency on car 1: the planned round, then version 2 with the emergency first and the 11:00 visit moved
+route_ids['em_v1'] = add_route(1, EMERGENCY_DAY, 1, False, 'planned', arrived=True, vs=emergency_visits)
+rid = len(routes) + 1
+routes.append(dict(route_id=rid, patrol_car_id=1, route_date=D(EMERGENCY_DAY), version=2, is_active=True, reason='emergency',
+                   supersedes_route_id=route_ids['em_v1'], computed_at=T(EMERGENCY_DAY, 642)))
+route_ids['em_v2'] = rid
+v_done = [a for a in emergency_visits if a['t'] < 640]
+v_late = [a for a in emergency_visits if a['t'] > 680]
+em_stops = [(depot['N'], None, None, T(-1, 540), None)]
+em_stops += [(a['location_id'], a['appointment_id'], None, T(-1, a['t'] - 5), None) for a in v_done]
+em_stops += [(market_N, None, 1, T(-1, 650), None)]
+em_stops += [(a['location_id'], a['appointment_id'], None, T(-1, a['t'], '18 minutes'), 18.0) for a in v_late]
+for seq, (loc, appt, alert_id, eta, delay) in enumerate(em_stops):
+    stops.append(dict(route_id=rid, stop_seq=seq, location_id=loc, appointment_id=appt, alert_id=alert_id, eta=eta,
+                      delay_minutes=delay, arrived_at=eta, reachable=True))
 for i, s in enumerate(stops, 1): s['route_stop_id'] = i
 
 # ============================================================ clinical records
@@ -625,7 +716,7 @@ for e in evidence:
 e0 = evidence[0]
 access += [
     dict(user_id=doc_user[doctors[0]['doctor_id']], diagnosis_id=e0['diagnosis_id'], evidence_id=e0['evidence_id'], action='download', outcome='allowed', purpose_code='clinical_care', accessed_at=NOW("- interval '2 days'"), ip_address='10.20.1.15'),
-    dict(user_id=pat_user[alert_a_pid], diagnosis_id=next(d['diagnosis_id'] for d in diagnoses if d['patient_id'] != alert_a_pid), evidence_id=None, action='view', outcome='denied', purpose_code=None, accessed_at=NOW("- interval '1 day'"), ip_address='192.168.3.77'),
+    dict(user_id=pat_user[_p2], diagnosis_id=next(d['diagnosis_id'] for d in diagnoses if d['patient_id'] != _p2), evidence_id=None, action='view', outcome='denied', purpose_code=None, accessed_at=NOW("- interval '1 day'"), ip_address='192.168.3.77'),
     dict(user_id=CUSTODIAN, diagnosis_id=expired['diagnosis_id'], evidence_id=None, action='view', outcome='allowed', purpose_code='clinical_care', accessed_at=NOW("- interval '3 days'"), ip_address='10.10.0.5'),
     dict(user_id=CUSTODIAN, diagnosis_id=None, evidence_id=patient_uploads[0], action='delete', outcome='denied', purpose_code=None, accessed_at=NOW("- interval '2 days'"), ip_address='10.10.0.5'),
 ]
@@ -654,16 +745,27 @@ def notify(uid, appt, kind, payload, read=False, response=None, created=None):
 
 for a in visits(3, 0)[1:]:
     notify(pat_user.get(a['patient_id']), a['appointment_id'], 'eta_change', {'delay_minutes': 12, 'reason': 'congestion', 'route_id': route_ids['car3_v1']})
-for a in visits(2, 0):
-    notify(pat_user.get(a['patient_id']), a['appointment_id'], 'eta_change', {'delay_minutes': 25, 'reason': 'emergency dispatch', 'route_id': route_ids['car2_v2']}, read=True)
+# yesterday's emergency (GFR-013, RT-007, RT-011): the doctor and crew of car 1, the moved booking, the late visit
+_em = {'alert_id': 1, 'appointment_id': urgent_visit['appointment_id'], 'patrol_car_id': 1, 'urgency_level': 1}
+notify(doc_user[1], urgent_visit['appointment_id'], 'dispatch', {**_em, 'message': 'Emergency: join the patrol car for an urgent home visit.'},
+       read=True, created=T(-1, 643))
+for c in (1, 2):
+    notify(crew_user[c], urgent_visit['appointment_id'], 'dispatch', {**_em, 'doctor_id': 1, 'message': 'Emergency dispatch.'},
+           read=True, created=T(-1, 643))
+notify(pat_user.get(moved_visit['patient_id']), moved_to['appointment_id'], 'doctor_unavailable',
+       {'reason': 'urgent_case', 'moved_from': moved_visit['appointment_id'], 'appointment_id': moved_to['appointment_id'],
+        'needs_choice': True, 'already_moved': True,
+        'message': 'Your doctor was called to an emergency. Your visit was moved to the new time; accept it, choose another option, or cancel.'},
+       read=True, response='accepted', created=T(-1, 643))
+for a in v_late:
+    notify(pat_user.get(a['patient_id']), a['appointment_id'], 'eta_change',
+           {'delay_minutes': 18, 'reason': 'emergency', 'route_id': route_ids['em_v2']}, read=True, created=T(-1, 643))
 for k, a in enumerate([a for a in tomorrow if a['doctor_id'] == sick_doc]):
     notify(pat_user.get(a['patient_id']), a['appointment_id'], 'doctor_unavailable',
            {'doctor_id': sick_doc, 'options': 'GET /api/appointments/%d/alternatives' % a['appointment_id']},
            read=k == 0, response='accepted' if k == 0 else None)
 for a in [a for a in appointments if a['patrol_car_id'] == 6 and a['day'] in (0, 1) and a['status'] in active]:
     notify(pat_user.get(a['patient_id']), a['appointment_id'], 'reassignment', {'patrol_car_id': 6, 'reason': 'car unavailable', 'proposal': 'pending admin approval'})
-for c in (3, 4):
-    notify(crew_user[c], None, 'dispatch', {'alert_id': 2, 'patrol_car_id': 2, 'urgency_level': 1}, read=True, created=NOW("- interval '42 minutes'"))
 for p in patients:
     if p['patient_id'] % 8 == 3:
         notify(pat_user.get(p['patient_id']), None, 'other', {'message': 'A new privacy notice (version 2) needs your acknowledgement.'})
@@ -671,10 +773,14 @@ for p in patients:
 plan_changes = [
     dict(trigger_type='traffic', trigger_ref='traffic_event:1', old_plan={'route_id': route_ids['car1_v1'], 'version': 1},
          new_plan={'route_id': route_ids['car1_v2'], 'version': 2, 'note': 'detour around road block'}, approved_by=ADMIN, changed_at=NOW("- interval '45 minutes'")),
-    dict(trigger_type='alert', trigger_ref='emergency_alert:2', old_plan={'route_id': route_ids['car2_v1']},
-         new_plan={'route_id': route_ids['car2_v2'], 'inserted_stop': 'alert 2 first'}, approved_by=ADMIN, changed_at=NOW("- interval '42 minutes'")),
-    dict(trigger_type='alert', trigger_ref='emergency_alert:3', old_plan=None, new_plan={'dispatch_id': 6, 'appointment_id': urgent_visit['appointment_id']},
-         approved_by=ADMIN, changed_at=T(-1, urgent_visit['t'], '-110 minutes')),
+    dict(trigger_type='alert', trigger_ref='emergency_alert:1',
+         old_plan={'doctor_id': 1, 'patrol_car_id': 1, 'bookings': [moved_visit['appointment_id']]},
+         new_plan={'urgent_appointment_id': urgent_visit['appointment_id'], 'doctor_id': 1, 'patrol_car_id': 1, 'doctor_was_in_car': True,
+                   'moved': [{'appointment_id': moved_visit['appointment_id'], 'replacement_appointment_id': moved_to['appointment_id']}]},
+         approved_by=ADMIN, changed_at=T(-1, 643)),
+    dict(trigger_type='alert', trigger_ref='emergency_alert:1', old_plan={'route_id': route_ids['em_v1'], 'version': 1},
+         new_plan={'route_id': route_ids['em_v2'], 'version': 2, 'inserted_stop': 'alert 1 first', 'delayed': [a['appointment_id'] for a in v_late]},
+         approved_by=ADMIN, changed_at=T(-1, 642)),
     dict(trigger_type='car_unavailable', trigger_ref='resource_unavailability:2', old_plan={'patrol_car_id': 6},
          new_plan={'status': 'proposal pending', 'affected_appointments': [a['appointment_id'] for a in appointments if a['patrol_car_id'] == 6 and a['day'] in (0, 1)]},
          approved_by=None, changed_at=NOW("- interval '2 hours'")),
@@ -751,16 +857,21 @@ insert('patient_location', ['patient_location_id', 'patient_id', 'location_id', 
 emit('-- schedules')
 avail = []
 for d in doctors:
+    hb = HOME_BLOCK.get(d['doctor_id'])
     for dow in range(7):
-        for a, b in d['times']:
-            avail.append(dict(doctor_id=d['doctor_id'], day_of_week=dow, start_time=hm(a), end_time=hm(b), slot_type='regular'))
+        for k, (a, b) in enumerate(d['times']):
+            home_ = hb is not None and hb[0] == k
+            avail.append(dict(doctor_id=d['doctor_id'], day_of_week=dow, start_time=hm(a), end_time=hm(b), slot_type='regular',
+                              setting='home_visit' if home_ else 'hospital', patrol_car_id=hb[1] if home_ else None))
         if d['evening']:
-            avail.append(dict(doctor_id=d['doctor_id'], day_of_week=dow, start_time='18:00', end_time='20:00', slot_type='emergency'))
-insert('doctor_availability', ['doctor_id', 'day_of_week', 'start_time', 'end_time', 'slot_type'], avail)
-emit("""-- 30-minute slots from 30 days ago to 14 days ahead, generated from the weekly pattern
-INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type)
+            avail.append(dict(doctor_id=d['doctor_id'], day_of_week=dow, start_time='18:00', end_time='20:00', slot_type='emergency',
+                              setting='hospital', patrol_car_id=None))
+emit('-- weekly hours (ADM-002): hospital hours, or home-visit hours that name the car the doctor rides in')
+insert('doctor_availability', ['doctor_id', 'day_of_week', 'start_time', 'end_time', 'slot_type', 'setting', 'patrol_car_id'], avail)
+emit("""-- 30-minute slots from 30 days ago to 14 days ahead, generated from the weekly hours (setting and car copied)
+INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id)
 SELECT a.doctor_id, pg_temp.ts(d, a.start_time + make_interval(mins => 30 * m)),
-       pg_temp.ts(d, a.start_time + make_interval(mins => 30 * m + 30)), a.slot_type
+       pg_temp.ts(d, a.start_time + make_interval(mins => 30 * m + 30)), a.slot_type, a.setting, a.patrol_car_id
   FROM doctor_availability a
  CROSS JOIN generate_series(-30, 14) d
  CROSS JOIN LATERAL generate_series(0, (extract(epoch FROM a.end_time - a.start_time) / 1800)::int - 1) m
@@ -797,24 +908,27 @@ insert('resource_unavailability', ['unavailability_id', 'doctor_id', 'patrol_car
 emit('-- requests and bookings')
 insert('care_request', ['request_id', 'patient_id', 'location_id', 'modality', 'window_start', 'window_end', 'specialty_code',
                         'preferred_doctor_id', 'notes', 'status', 'submitted_by', 'submitted_at'], care_requests)
-# Demo for route planning (SD-003): four morning home visits for car 1 in the North area, 3 days after the
-# load day, booked in the order of the shortest road route (pgr_TSP). Fixed values, so the rest of the data is unchanged.
-ROUTE_DEMO_DAY = 3
-for pid, doc, t in [(10, 2, 540), (3, 2, 570), (2, 1, 600), (6, 1, 630)]:
-    clash = [b['appointment_id'] for b in appointments if b['day'] == ROUTE_DEMO_DAY and b['status'] in ('requested', 'confirmed')
-             and (b['patient_id'] == pid or ((b['doctor_id'] == doc or b['patrol_car_id'] == 1) and abs(b['t'] - t) < 30))]
-    assert not clash, f'route demo visit for patient {pid} clashes with appointment(s) {clash}'
-    a = dict(appointment_id=len(appointments) + 1, patient_id=pid, doctor_id=doc, patrol_car_id=1, location_id=home[pid],
-             day=ROUTE_DEMO_DAY, t=t, modality='Offline', status='confirmed', triage_level=3,
-             spec=next(d['specialty_code'] for d in doctors if d['doctor_id'] == doc), care_request_id=None)
-    appointments.append(a); A[a['appointment_id']] = a
+for pid, t in ROUTE_DEMO:     # the route-planning demo visits (reserved above), so they get the last ids
+    new_appointment(pid, 1, 1, ROUTE_DEMO_DAY, t, 'Offline', 'confirmed', triage=3)
 for a in appointments:
-    a['slot_id'] = S(f"(SELECT slot_id FROM doctor_slot WHERE doctor_id = {a['doctor_id']} AND starts_at = pg_temp.ts({a['day']}, '{hm(a['t'])}'))")
+    a['slot_id'] = S(f"(SELECT slot_id FROM doctor_slot WHERE doctor_id = {a['doctor_id']} AND starts_at = pg_temp.ts({a['day']}, '{hm(a['t'])}'))") \
+        if a['slot'] else None      # an emergency appointment has no slot (GFR-013)
     a['scheduled_start'] = T(a['day'], a['t'])
-    a['scheduled_end'] = T(a['day'], a['t'] + 30)
+    a['scheduled_end'] = T(a['day'], a['t'] + a.get('minutes', 30))
 insert('appointment', ['appointment_id', 'patient_id', 'doctor_id', 'patrol_car_id', 'location_id', 'slot_id', 'care_request_id',
-                       'modality', 'scheduled_start', 'scheduled_end', 'triage_level', 'status'], appointments)
-insert('emergency_alert', ['alert_id', 'patient_id', 'location_id', 'urgency_level', 'description', 'raised_by', 'reported_at', 'status', 'appointment_id'], alerts)
+                       'modality', 'scheduled_start', 'scheduled_end', 'video_link', 'triage_level', 'status'], appointments)
+emit(f"""DO $$
+BEGIN   -- every slot-based appointment found its slot, and the slot's setting and car match the booking (FR v4)
+  IF EXISTS (SELECT 1 FROM appointment a LEFT JOIN doctor_slot s USING (slot_id)
+              WHERE a.appointment_id <> {urgent_visit['appointment_id']} AND (s.slot_id IS NULL
+                 OR s.setting <> CASE a.modality WHEN 'Offline' THEN 'home_visit' ELSE 'hospital' END
+                 OR s.patrol_car_id IS DISTINCT FROM a.patrol_car_id)) THEN
+    RAISE EXCEPTION 'seed: an appointment does not match its doctor slot';
+  END IF;
+END $$;
+""")
+insert('emergency_alert', ['alert_id', 'patient_id', 'location_id', 'urgency_level', 'description', 'raised_by', 'reported_at', 'status',
+                           'source', 'caller_name', 'caller_relationship', 'appointment_id', 'assigned_doctor_id', 'doctor_assigned_at'], alerts)
 insert('dispatch', ['dispatch_id', 'alert_id', 'patrol_car_id', 'proposal_rank', 'est_minutes', 'status', 'proposed_at', 'confirmed_by', 'confirmed_at', 'acknowledged_at'], dispatches)
 
 emit('-- routes: straight lines between stops first; replaced by real road routes below when the road network exists')
@@ -942,7 +1056,7 @@ for u in users:
         d, m = -R.randint(0, 14), R.randint(420, 1260)
         auth.append(dict(username=u['username'], user_id=u['user_id'], event='login', ip_address=f'10.{R.randint(0, 50)}.{R.randint(0, 255)}.{R.randint(2, 250)}', at=T(d, m)))
         if R.random() < 0.6:
-            auth.append(dict(username=u['username'], user_id=u['user_id'], event='logout', ip_address=auth[-1]['ip_address'], at=T(d, m + R.randint(10, 240))))
+            auth.append(dict(username=u['username'], user_id=u['user_id'], event='logout', ip_address=auth[-1]['ip_address'], at=T(d, min(m + R.randint(10, 240), 1439))))
 for k in range(3):
     auth.append(dict(username='admin', user_id=ADMIN, event='login_failed', ip_address=f'203.0.113.{40 + k}', at=NOW(f"- interval '{5 - k} hours'")))
 auth.append(dict(username='root', user_id=None, event='login_failed', ip_address='198.51.100.23', at=NOW("- interval '2 days'")))

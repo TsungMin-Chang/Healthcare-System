@@ -59,7 +59,7 @@ from app.schemas.spatial import LocationRead
 from app.services.paging import to_page
 
 # The hospital system's video-call address for remote appointments (v3). Synthetic for the demo.
-VIDEO_BASE = "https://video.hsinchu-hospital.example/room/"
+VIDEO_BASE = "https://video.ignis-terra.example/room/"   # same as db/seed/make_seed.py
 
 BOOKING_HORIZON_DAYS = 14                 # PAT-002: book at most two weeks ahead (slots exist that far)
 WINDOW_START_GRACE = timedelta(minutes=5)  # tolerate client clocks a little behind the server

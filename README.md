@@ -59,15 +59,23 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
 ```
 
 * The seed empties the data tables and refills them; dates move to the day you load it. Run it again for a clean demo.
-* The demo data is the **v2 model**: home visits (`Offline`) and remote appointments, no hospital pickups or ER trips.
+* The demo data follows the final requirements (`docs/functional_requirements_v4.md`): three services at one hospital,
+  **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Every doctor
+  has the same hours every day: one block at the hospital and, for nine of the twelve doctors, one block of home visits in a
+  named car (one doctor per car). Car 2, 4 and 6 have no doctor in the afternoon (standby cars). The `Overview` tab of
+  `docs/demo_data_v2.xlsx` lists every demo scenario with its ids.
 * Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
-* People and clinic names are in English or Hanyu Pinyin (e.g. `Chen Yijun`). Street names come from OpenStreetMap:
+* People names are in English or Hanyu Pinyin (e.g. `Chen Yijun`). Street names come from OpenStreetMap:
   the English name (`name:en`) when the road has one, otherwise the Chinese name.
 * Besides their home, some patients have a work place, a day care centre or a relative's home
   (`patient_location`, not primary), and several alerts happen away from home (market, railway station, bike path).
 * Route planning demo (SD-003): patrol car 1 has four home visits in the North area 3 days after the load day
-  (09:00-11:00), booked in the order of the shortest road route. Plan them with `POST /api/routes` for that date, area 1, car 1.
+  (09:00-10:30, doctor 1), booked in the order of the shortest road route. Plan them with `POST /api/routes` for that date, area 1, car 1.
+* Emergencies: yesterday at 10:40 a phoned-in emergency took car 1 and doctor 1 off their round (stored example,
+  alert 1). For a live demo, enter a new alert as the admin; today car 1 also has afternoon visits to re-plan.
+* Car breakdown: mark car 1 unavailable tomorrow afternoon and car 2 (standby, same area) can take its visits;
+  car 6 is already at the garage today and tomorrow and its visits cannot move, so the patients get alternatives.
 * To change the data, edit `db/seed/make_seed.py` and run
   `docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/seed/make_seed.py`.
 * Add `db/roads/hsinchu.osm` and `db/roads/hsinchu_roads.sql` to `.gitignore` (large, re-creatable).
@@ -148,7 +156,7 @@ Where this branch differs from the v3 document's "v3 schema changes", on purpose
 - Home visits keep the v2 value `Offline` (the document renames it `HomeVisit`), so existing data and
   code keep working; `Hospital` is added alongside it.
 - A booked remote diagnosis gets a video-call link (`video_link`, stored and shown only; the system
-  does not run video calls). Not yet: a single hospital row in `clinic` (the seed has three).
+  does not run video calls). The seed has one hospital row in `clinic`.
 
 - **Three services (PAT-002).** `Offline` (home visit, the doctor rides in the patrol car), `Remote`
   (video call) and `Hospital` (the patient comes to the hospital; no car, hospital slots, no area

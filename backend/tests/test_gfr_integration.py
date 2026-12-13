@@ -67,6 +67,18 @@ def stack():
         engine.dispose()
 
 
+# Seed rows these tests use, looked up instead of hard-coding ids (the seed generator decides the ids):
+# the first open home-visit request (a North patient who needs family medicine: doctor 1, car 1), and the
+# last route-planning demo visit (patient 6, doctor 1, car 1, three days after loading).
+OPEN_HOME_REQUEST = ("SELECT min(request_id) FROM care_request WHERE status = 'open' AND modality = 'Offline'")
+
+
+def route_demo_visit(engine):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT max(appointment_id) FROM appointment WHERE patient_id = 6 "
+                                 "AND doctor_id = 1 AND patrol_car_id = 1")).scalar_one()
+
+
 def selection(option):
     car = option["patrol_car"]
     return {
@@ -85,7 +97,7 @@ def home_request(stack):
                                      window_end, specialty_code, preferred_doctor_id, submitted_by)
             SELECT patient_id, location_id, modality, window_start, window_end,
                    specialty_code, preferred_doctor_id, submitted_by
-            FROM care_request WHERE request_id = 67
+            FROM care_request WHERE request_id = (""" + OPEN_HOME_REQUEST + """)
             RETURNING request_id
         """)).scalar_one()
     response = api.get(f"/api/care-requests/{request_id}/options")
@@ -210,12 +222,13 @@ def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monke
 
 def test_gfr_012_scoped_graph_and_ordered_http_paths(stack):
     settings, engine, _, api, worker = stack
+    visit = route_demo_visit(engine)
     with engine.begin() as conn:
         conn.execute(text("""
             INSERT INTO graph_sync_outbox (entity, entity_id, op)
-            VALUES ('appointment', '112', 'upsert')
-        """))
-    query = {"entity_type": "appointment", "entity_id": 112, "depth": 1}
+            VALUES ('appointment', :id, 'upsert')
+        """), {"id": str(visit)})
+    query = {"entity_type": "appointment", "entity_id": visit, "depth": 1}
     patient = headers(settings, Role.patient, patient_id=6)
     other_patient = headers(settings, Role.patient, patient_id=1)
     for requester, expected in [(patient, 200), (other_patient, 404)]:
@@ -241,9 +254,10 @@ def test_gfr_012_scoped_graph_and_ordered_http_paths(stack):
 
 def test_gfr_011_012_role_specific_appointment_and_graph_fields(stack):
     settings, engine, _, api, _ = stack
+    visit_id = route_demo_visit(engine)
     with engine.connect() as conn:
         assigned, unassigned = conn.execute(text("""
-            WITH visit AS (SELECT * FROM appointment WHERE appointment_id = 112),
+            WITH visit AS (SELECT * FROM appointment WHERE appointment_id = :visit),
             eligible AS (
                 SELECT DISTINCT shift.crew_member_id FROM car_crew_assignment shift, visit
                 WHERE shift.patrol_car_id = visit.patrol_car_id
@@ -252,13 +266,13 @@ def test_gfr_011_012_role_specific_appointment_and_graph_fields(stack):
             SELECT (SELECT min(crew_member_id) FROM eligible),
                    (SELECT min(crew_member_id) FROM crew_member
                     WHERE crew_member_id NOT IN (SELECT crew_member_id FROM eligible))
-        """)).one()
+        """), {"visit": visit_id}).one()
     assert assigned is not None and unassigned is not None
     crew = headers(settings, Role.crew, crew_member_id=assigned)
     other_crew = headers(settings, Role.crew, crew_member_id=unassigned)
     doctor = headers(settings, Role.doctor, doctor_id=1)
     patient = headers(settings, Role.patient, patient_id=6)
-    detail = "/api/appointments/112"
+    detail = f"/api/appointments/{visit_id}"
     assert api.get(detail, headers=other_crew).status_code == 404
     for requester in (headers(settings), doctor, patient):
         response = api.get(detail, headers=requester)
@@ -274,7 +288,7 @@ def test_gfr_011_012_role_specific_appointment_and_graph_fields(stack):
     for key in ("patient_id", "doctor_id"):
         assert api.get("/api/appointments", headers=crew, params={key: 1}).status_code == 403
 
-    selector = {"entity_type": "appointment", "entity_id": 112, "depth": 1}
+    selector = {"entity_type": "appointment", "entity_id": visit_id, "depth": 1}
     for requester, expect_names in [(headers(settings), True), (doctor, True), (patient, True), (crew, False)]:
         for response in (api.get("/api/graph/neighborhoods", params=selector, headers=requester),
                          api.post("/api/graph/queries", json=selector, headers=requester)):
@@ -782,7 +796,9 @@ def test_rt_008_012_doctor_unavailable_patient_accepts_alternative(stack, home_r
         changes = api.get("/api/plan-changes", params={"trigger_type": "doctor_unavailable", "limit": 50})
         assert changes.status_code == 200, changes.text
         [logged] = [c for c in changes.json()["items"] if c["trigger_ref"] == f"resource_unavailability:{window_id}"]
-        assert api.get(f"/api/plan-changes/{logged['change_id']}").json()["new_plan"]["patients_notified"] == 1
+        # one notification per affected booking (the window can also catch an adjacent seed booking)
+        assert api.get(f"/api/plan-changes/{logged['change_id']}").json()["new_plan"]["patients_notified"] \
+            == len(created["affected_appointments"])
         mine = api.get("/api/resource-unavailabilities", headers=doctor).json()["items"]
         assert {w["resource_id"] for w in mine} == {doctor_id}
     finally:
@@ -932,3 +948,4 @@ def test_gfr_013_emergency_doctor_rides_in_the_dispatched_car(stack):
             conn.execute(text("DELETE FROM doctor_slot WHERE slot_id = :s"), {"s": slot})
             conn.execute(text("DELETE FROM doctor_availability WHERE availability_id = :h"), {"h": hours})
         drain(worker)
+

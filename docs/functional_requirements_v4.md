@@ -240,7 +240,7 @@ Not functional requirements, so not in the table: the 4-minute video, poster and
 - `appointment.video_link` (remote appointments only). **Built: `db/migrations/v2_video_link_evidence_retention.sql`.**
 - `doctor_availability.setting` and `doctor_slot.setting` (`hospital` / `home_visit`).
 - `emergency_alert.assigned_doctor_id` and `doctor_assigned_at` (GFR-013).
-- One `clinic` row: the hospital. **Not built yet: the seed still has three clinics.**
+- One `clinic` row: the hospital. **Built: the seed has one hospital, Ignis & Terra Health.**
 - `evidence_retention` trigger (DM-001, DM-002) and `ON DELETE CASCADE` on `evidence_file.diagnosis_id` (DM-004), closing two v2 gaps. **Built: same migration.**
 
 ## Design status (checked 2026-11-27)
