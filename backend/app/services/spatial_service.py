@@ -3,6 +3,9 @@
 SD-001 (done): areas, locations and patrol schedules (car -> area assignments), with validation.
 SD-002 (done): which areas and cars cover a point at a time. SD-004: every answer carries GeoJSON for the map.
 SD-003, SD-005, SD-006 (done): route planning, travel time, coverage gaps.
+RT-003 / RT-007: `replan_remaining` saves a new version of a car's route for the rest of the day
+(after a traffic change, or with an emergency stop first). Road costs include live traffic (RT-001,
+RT-002, see RoutingRepository).
 """
 
 import json
@@ -290,7 +293,7 @@ class SpatialService:
     def estimate_travel(self, query: TravelEstimateQuery, principal: Principal) -> TravelEstimate:
         """SD-005: pgr_dijkstra with travel-time cost from the car (last GPS, else depot) to the patient.
 
-        Live traffic (RT-001/RT-002) is not used yet, so `uses_live_traffic` is false.
+        The costs include live speeds and active traffic events (RT-001, RT-002) when there are any.
         """
         from app.services.patient_service import PatientService  # here: patient_service imports this module
 
@@ -322,7 +325,7 @@ class SpatialService:
             destination_location_id=location_id,
             travel_minutes=round(float(path.seconds) / 60, 1),
             distance_km=round(float(path.meters) / 1000, 2),
-            uses_live_traffic=False,
+            uses_live_traffic=self._routing.has_live_traffic(),
             computed_at=now_in(self._settings.tz),
             geometry=line,
         )
@@ -393,7 +396,7 @@ class SpatialService:
             first_booked = min((v.scheduled_start for v in block), default=None)
             for i, v in enumerate(order):
                 items.append(dict(kind="home_visit", vid=visit_vid[v.appointment_id], location_id=v.location_id,
-                                  appointment_id=v.appointment_id, trip_id=None, planned=None,
+                                  appointment_id=v.appointment_id, alert_id=None, trip_id=None, planned=None,
                                   not_before=first_booked if i == 0 else None,
                                   duration=v.scheduled_end - v.scheduled_start))
             if order:
@@ -409,10 +412,10 @@ class SpatialService:
             fixed = []
             for t in trips:
                 fixed.append(dict(kind="pickup", vid=self._snap(t.p_lon, t.p_lat), location_id=t.pickup_location_id,
-                                  appointment_id=None, trip_id=t.trip_id, planned=t.planned_pickup_at,
+                                  appointment_id=None, alert_id=None, trip_id=t.trip_id, planned=t.planned_pickup_at,
                                   not_before=None, duration=timedelta(0)))
                 fixed.append(dict(kind="dropoff", vid=self._snap(t.d_lon, t.d_lat), location_id=t.destination_location_id,
-                                  appointment_id=None, trip_id=t.trip_id, planned=t.planned_arrival_at,
+                                  appointment_id=None, alert_id=None, trip_id=t.trip_id, planned=t.planned_arrival_at,
                                   not_before=None, duration=timedelta(0)))
             tentative, *_ = self._drive(items, start_vid, clock0, legs)
             for item, eta in zip(items, tentative):
@@ -421,38 +424,186 @@ class SpatialService:
                 item["sort_at"] = item["planned"]
             items = sorted(items + fixed, key=lambda x: x["sort_at"])   # stable: visits keep their TSP order
 
-        timeline, coordinates, meters, seconds = self._drive(items, start_vid, clock0, legs)
-
-        stops: list[dict] = []
-        if start_location_id is not None:
-            stops.append(dict(stop_seq=0, location_id=start_location_id, appointment_id=None, trip_id=None, eta=clock0,
-                              delay_minutes=None, reachable=True, stop_type="depot" if v3 else None))
-        for item, result in zip(items, timeline):
-            stops.append(dict(stop_seq=len(stops), location_id=item["location_id"], appointment_id=item["appointment_id"],
-                              trip_id=item["trip_id"], eta=result["eta"], delay_minutes=result["delay"], reachable=True,
-                              stop_type=item["kind"] if v3 else None))
-        for visit in unreachable:
-            stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
-                              trip_id=None, eta=None, delay_minutes=None, reachable=False,
-                              stop_type="home_visit" if v3 else None))
-
-        geojson = json.dumps({"type": "LineString", "coordinates": coordinates}) if len(coordinates) >= 2 else None
+        stops, coordinates, meters, seconds = self._timeline(items, start_vid, start_location_id, clock0, unreachable, legs, v3)
         with database_errors(self._session):
-            previous = self._routes.active_for(body.patrol_car_id, body.route_date)
-            old_etas = {}
-            if previous is not None:
-                old_etas = {s.appointment_id: s.eta for s in self._routes.stops(previous.route_id) if s.appointment_id}
-                self._routes.deactivate(previous.route_id)
-            route_id = self._routes.insert_version(
-                dict(patrol_car_id=body.patrol_car_id, route_date=body.route_date,
-                     version=self._routes.next_version(body.patrol_car_id, body.route_date), reason="planned",
-                     supersedes_route_id=previous.route_id if previous else None, geojson=geojson,
-                     distance_km=round(meters / 1000, 2), est_minutes=round(seconds / 60, 1)),
-                stops,
-            )
-            self._notify_eta_changes(old_etas, stops, route_id)
+            route_id = self._store(body.patrol_car_id, body.route_date, "planned", stops, coordinates, meters, seconds)
             self._session.commit()
         return self.get_route(route_id, None)
+
+    # ------------------------------------------------------------ shared by SD-003, RT-003, RT-007
+    def _timeline(self, items: list[dict], start_vid: int, start_location_id: int | None, clock, unreachable: list,
+                  legs: dict, v3: bool = False):
+        """Drive the items in order and build the route_stop rows (depot first, unreachable visits last)."""
+        timeline, coordinates, meters, seconds = self._drive(items, start_vid, clock, legs)
+        stops: list[dict] = []
+        if start_location_id is not None:
+            stops.append(dict(stop_seq=0, location_id=start_location_id, appointment_id=None, alert_id=None, trip_id=None,
+                              eta=clock, delay_minutes=None, reachable=True, stop_type="depot" if v3 else None))
+        for item, result in zip(items, timeline):
+            stops.append(dict(stop_seq=len(stops), location_id=item["location_id"], appointment_id=item["appointment_id"],
+                              alert_id=item["alert_id"], trip_id=item["trip_id"], eta=result["eta"],
+                              delay_minutes=result["delay"], reachable=True, stop_type=item["kind"] if v3 else None))
+        for visit in unreachable:
+            stops.append(dict(stop_seq=len(stops), location_id=visit.location_id, appointment_id=visit.appointment_id,
+                              alert_id=None, trip_id=None, eta=None, delay_minutes=None, reachable=False,
+                              stop_type="home_visit" if v3 else None))
+        return stops, coordinates, meters, seconds
+
+    def _store(self, patrol_car_id: int, route_date, reason: str, stops: list[dict], coordinates: list,
+               meters: float, seconds: float) -> int:
+        """Save the stops as the car's new active route version (the old one stays as history) and
+        tell patients whose arrival moved by >= ETA_CHANGE_NOTIFY_MINUTES (RT-011). Does not commit."""
+        geojson = json.dumps({"type": "LineString", "coordinates": coordinates}) if len(coordinates) >= 2 else None
+        previous = self._routes.active_for(patrol_car_id, route_date)
+        old_etas = {}
+        if previous is not None:
+            old_etas = {s.appointment_id: s.eta for s in self._routes.stops(previous.route_id) if s.appointment_id}
+            self._routes.deactivate(previous.route_id)
+        route_id = self._routes.insert_version(
+            dict(patrol_car_id=patrol_car_id, route_date=route_date,
+                 version=self._routes.next_version(patrol_car_id, route_date), reason=reason,
+                 supersedes_route_id=previous.route_id if previous else None, geojson=geojson,
+                 distance_km=round(meters / 1000, 2), est_minutes=round(seconds / 60, 1)),
+            stops,
+        )
+        self._notify_eta_changes(old_etas, stops, route_id)
+        return route_id
+
+    def _connected(self, start_vid: int, vids: set[int]) -> set[int]:
+        """Junctions the road network (with today's blocked roads) connects to the start."""
+        vertices = sorted({start_vid, *vids})
+        matrix = self._routing.cost_matrix(vertices, "length") if len(vertices) > 1 else []
+        return {start_vid} | {r.end_vid for r in matrix if r.start_vid == start_vid}
+
+    def replan_remaining(self, patrol_car_id: int, route_date, reason: str, *, alert=None,
+                         min_slower_minutes: float | None = None, force: bool = False) -> dict | None:
+        """New version of the car's route for the rest of the day (RT-003, RT-007). Does not commit.
+
+        * Start: today, the car's last GPS position (else its depot) at the current time; another
+          day, the depot at the start of the car's shift.
+        * Stops: the car's active home visits that day that it has not reached yet, plus open
+          emergency stops of the previous version.
+        * `alert` (RT-007): the alert's place comes first; the visits after it are re-ordered:
+          most urgent triage level first, then shortest road distance (pgr_TSP), per morning and
+          afternoon block. Without it (RT-003) the order is kept and only the roads and ETAs change.
+        * `min_slower_minutes` (RT-003): save only when the last remaining arrival is at least this many
+          minutes (or 20 %) later than in the previous version, or when `force` (a blocked road on it).
+
+        Returns None when nothing was saved, else {"route_id", "delays": [(appointment_id, previous eta,
+        new eta, minutes later)]}. The previous eta is the old route's, else the booked start.
+        """
+        self._need_roads()
+        tz = self._settings.tz
+        now = self._session.execute(text("SELECT now()")).scalar_one()
+        today = now.astimezone(tz).date() == route_date
+        day_start, day_end = local_day_bounds(route_date, tz)
+        previous = self._routes.active_for(patrol_car_id, route_date)
+        old_stops = self._routes.stops(previous.route_id) if previous else []
+        old = {s.appointment_id: s for s in old_stops if s.appointment_id}
+
+        ids = self._appointments.car_visit_ids(patrol_car_id, day_start, day_end)
+        visits = self._appointments.visits_for_route(patrol_car_id, day_start, day_end, 0, ids) if ids else []
+
+        def done(v) -> bool:
+            stop = old.get(v.appointment_id)
+            if stop is not None and stop.arrived_at is not None:
+                return True
+            started = stop.eta if stop is not None and stop.eta else v.scheduled_start
+            return today and started + (v.scheduled_end - v.scheduled_start) <= now
+
+        visits = [v for v in visits if not done(v)]
+        alert_stops = [s for s in old_stops if s.alert_id and s.arrived_at is None and s.reachable
+                       and (alert is None or s.alert_id != alert.alert_id)
+                       and self._session.execute(text("SELECT status IN ('open', 'dispatched') FROM emergency_alert "
+                                                      "WHERE alert_id = :a"), {"a": s.alert_id}).scalar_one()]
+        if not visits and not alert_stops and alert is None:
+            return None
+
+        origin = self._cars.origin(patrol_car_id) if today else None
+        if origin is not None and origin.lon is not None and origin.from_gps:
+            start_lon, start_lat, start_location_id = origin.lon, origin.lat, None
+        else:
+            depot = self._cars.depot(patrol_car_id)
+            if depot is None:
+                raise ApiError(422, "no_departure", "The car has no GPS position and no depot.")
+            start_lon, start_lat, start_location_id = depot.lon, depot.lat, depot.location_id
+        if today:
+            clock0 = now.astimezone(tz)
+        else:
+            clock0 = datetime.combine(route_date, self._cars.first_shift_start(
+                patrol_car_id, postgres_day_of_week(day_start)) or time(8, 0), tzinfo=tz)
+
+        start_vid = self._snap(start_lon, start_lat)
+        visit_vid = {v.appointment_id: self._snap(v.lon, v.lat) for v in visits}
+        first: list[dict] = []
+        if alert is not None:
+            lon, lat = alert.geometry["coordinates"][0], alert.geometry["coordinates"][1]
+            minutes = 40
+            if alert.appointment_id:
+                urgent = self._appointments.get(alert.appointment_id)
+                minutes = (urgent.scheduled_end - urgent.scheduled_start).total_seconds() / 60
+            first.append(dict(kind="alert", vid=self._snap(lon, lat), location_id=alert.location_id, appointment_id=None,
+                              alert_id=alert.alert_id, trip_id=None, planned=None, not_before=None,
+                              duration=timedelta(minutes=minutes)))
+        others = [dict(kind="alert", vid=self._snap(s.point["coordinates"][0], s.point["coordinates"][1]),
+                       location_id=s.location_id, appointment_id=None, alert_id=s.alert_id, trip_id=None, planned=None,
+                       not_before=None, duration=timedelta(minutes=40), seq=s.stop_seq) for s in alert_stops]
+
+        connected = self._connected(start_vid, set(visit_vid.values()) | {i["vid"] for i in first + others})
+        reachable = [v for v in visits if visit_vid[v.appointment_id] in connected]
+        unreachable = [v for v in visits if visit_vid[v.appointment_id] not in connected]
+        first = [i for i in first if i["vid"] in connected]
+        others = [i for i in others if i["vid"] in connected]
+
+        def item(v, not_before):
+            return dict(kind="home_visit", vid=visit_vid[v.appointment_id], location_id=v.location_id,
+                        appointment_id=v.appointment_id, alert_id=None, trip_id=None, planned=None,
+                        not_before=not_before, duration=v.scheduled_end - v.scheduled_start)
+
+        items = list(first)
+        here = first[-1]["vid"] if first else start_vid
+        for block in ([v for v in reachable if v.scheduled_start.astimezone(tz).time() < NOON],
+                      [v for v in reachable if v.scheduled_start.astimezone(tz).time() >= NOON]):
+            first_booked = min((v.scheduled_start for v in block), default=None)
+            if alert is not None:   # RT-007: urgency first, then road distance
+                order = []
+                for level in sorted({v.triage_level or 3 for v in block}):
+                    group = self._tsp_block(here, [v for v in block if (v.triage_level or 3) == level], visit_vid)
+                    order += group
+                    if group:
+                        here = visit_vid[group[-1].appointment_id]
+            else:                   # RT-003: same order as before, new roads and times
+                seq = {a: s.stop_seq for a, s in old.items()}
+                order = sorted(block, key=lambda v: (seq.get(v.appointment_id, 10_000), v.scheduled_start))
+            items += [item(v, first_booked if i == 0 else None) for i, v in enumerate(order)]
+        if others:   # earlier emergencies still open keep their place before the visits
+            items = first + sorted(others, key=lambda i: i["seq"]) + items[len(first):]
+
+        stops, coordinates, meters, seconds = self._timeline(items, start_vid, start_location_id, clock0, unreachable, {})
+        delays = []
+        for stop in stops:
+            visit = next((v for v in visits if v.appointment_id == stop["appointment_id"]), None)
+            if visit is None or stop["eta"] is None:
+                continue
+            # late against what the patient expects: the booked time, or the old ETA if that was later
+            before = visit.scheduled_start
+            if visit.appointment_id in old and old[visit.appointment_id].eta:
+                before = max(before, old[visit.appointment_id].eta)
+            late = (stop["eta"] - before).total_seconds() / 60
+            if late >= 1:
+                stop["delay_minutes"] = round(late, 1)
+                delays.append((visit.appointment_id, before, stop["eta"], round(late, 1)))
+
+        old_last = max((s.eta for s in old_stops if s.eta and s.arrived_at is None
+                        and (s.appointment_id in visit_vid or s.alert_id)), default=None)
+        new_last = max((s["eta"] for s in stops if s["eta"]), default=None)
+        slower = round((new_last - old_last).total_seconds() / 60, 1) if old_last and new_last else 0.0
+        if min_slower_minutes is not None and not force:
+            remaining = max((old_last - clock0).total_seconds() / 60, 1) if old_last else 1
+            if old_last is None or (slower < min_slower_minutes and slower < 0.2 * remaining):
+                return None
+        route_id = self._store(patrol_car_id, route_date, reason, stops, coordinates, meters, seconds)
+        return {"route_id": route_id, "delays": delays, "slower_minutes": slower}
 
     def _notify_eta_changes(self, old_etas: dict, stops: list[dict], route_id: int) -> int:
         """RT-011: tell each patient whose planned arrival moved by >= ETA_CHANGE_NOTIFY_MINUTES."""
@@ -499,7 +650,7 @@ class SpatialService:
             seconds += leg_s
             arrival = clock + timedelta(seconds=leg_s)
             delay = None
-            if item["kind"] == "home_visit":
+            if item["kind"] in ("home_visit", "alert"):
                 eta = max(arrival, item["not_before"]) if item["not_before"] else arrival
                 clock = eta + item["duration"]
             else:

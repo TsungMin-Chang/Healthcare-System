@@ -186,6 +186,8 @@ class DispatchRead(ApiModel):
     patrol_car: PatrolCarBrief
     proposal_rank: int
     est_minutes: float = Field(description="Road travel time from SD-005, not straight-line distance.")
+    doctor_id: int | None = Field(default=None, description="The doctor riding in the car now (GFR-013); "
+                                                            "cars with a doctor are proposed first.")
     status: DispatchStatus
     proposed_at: AwareDatetime
     confirmed_by: int | None = None
@@ -265,6 +267,8 @@ class ReassignmentCandidate(ApiModel):
     patrol_car: PatrolCarBrief
     added_distance_km: float
     added_minutes: float
+    doctor_id: int | None = Field(default=None, description="RT-007: the doctor riding in that car who would take "
+                                                            "the delayed visit (same specialty).")
 
 
 class ReassignmentProposal(ApiModel):

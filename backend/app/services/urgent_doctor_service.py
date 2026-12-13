@@ -18,6 +18,7 @@ FR v3: an emergency (RT-005) brings a patrol car and a doctor to the patient.
   notified. Everything is logged in `plan_change_log` (SY-001) in one transaction.
 """
 
+import logging
 from datetime import datetime, timedelta
 
 from neo4j import Driver
@@ -51,6 +52,7 @@ from app.schemas.trips import (
 from app.services.booking_service import BookingService
 
 OPEN = ("open", "dispatched")
+log = logging.getLogger(__name__)
 
 
 class UrgentDoctorService:
@@ -132,6 +134,22 @@ class UrgentDoctorService:
             self._appointments.update(appointment_id, {"status": "cancelled"})
         return replacement
 
+    def _refresh_route(self, alert_id: int, patrol_car_id: int, principal: Principal) -> None:
+        """RT-007: after the moves, the car's route drops the moved bookings; the emergency stays first."""
+        from app.repositories.postgres.routing_repository import RoutingRepository
+        from app.services.dispatch_service import DispatchService
+
+        dispatch = self._alerts.confirmed_dispatch(alert_id)
+        if dispatch is None or dispatch.patrol_car_id != patrol_car_id or not RoutingRepository(self._session).has_road_network():
+            return
+        try:
+            DispatchService(self._session, self._settings, self._graph).insert_alert_stop(
+                patrol_car_id, self._alerts.get(alert_id), principal)
+            self._session.commit()
+        except ApiError as error:
+            self._session.rollback()
+            log.warning("GFR-013: route of car %s not refreshed: %s", patrol_car_id, error.detail)
+
     def assign(self, alert_id: int, body: DoctorAssignmentCreate, principal: Principal) -> DoctorAssignmentRead:
         with database_errors(self._session, overlap_code="booking_conflict"):
             alert = self._alert(alert_id, for_update=True)   # locked until commit
@@ -198,6 +216,7 @@ class UrgentDoctorService:
                 principal.user_id,
             )
             self._session.commit()
+        self._refresh_route(alert_id, body.patrol_car_id, principal)
         appointment = BookingService(self._session, self._settings).get_appointment(urgent_id, principal)
         return DoctorAssignmentRead(
             alert_id=alert_id,

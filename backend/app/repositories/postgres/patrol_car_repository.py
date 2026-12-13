@@ -84,10 +84,22 @@ class PatrolCarRepository(PostgresRepository):
         ).scalar_one()
 
     def update_position(self, patrol_car_id: int, lon: float, lat: float, status: str | None) -> bool:
-        raise NotImplementedError  # RT-013
+        """RT-013: last GPS position (database clock, SY-004) and optionally the status."""
+        return self.session.execute(text("""
+            UPDATE patrol_car SET current_geom = ST_SetSRID(ST_MakePoint(:lon, :lat), 4326), last_seen_at = now(),
+                   status = coalesce(CAST(:status AS text), status), updated_at = now()
+             WHERE patrol_car_id = :id
+        """), {"id": patrol_car_id, "lon": lon, "lat": lat, "status": status}).rowcount > 0
 
-    def nearest_available(self, lon: float, lat: float, at: datetime, limit: int) -> list[Row]:
-        raise NotImplementedError  # RT-005
+    def positions(self, route_date) -> list[Row]:
+        """RT-013 map layer: cars with a known position, and their active route that day."""
+        return list(self.session.execute(text("""
+            SELECT p.patrol_car_id, p.plate_number, p.status, p.last_seen_at,
+                   ST_AsGeoJSON(p.current_geom)::json AS geometry,
+                   (SELECT r.route_id FROM route r WHERE r.patrol_car_id = p.patrol_car_id AND r.route_date = :d
+                       AND r.is_active) AS active_route_id
+              FROM patrol_car AS p WHERE p.current_geom IS NOT NULL ORDER BY p.patrol_car_id
+        """), {"d": route_date}).all())
 
     def available_for_visit(
         self, schedule_ids: list[int] | None, location_id: int, local_start: datetime, local_end: datetime,

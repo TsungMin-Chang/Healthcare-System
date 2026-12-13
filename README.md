@@ -214,6 +214,41 @@ Where this branch differs from the v3 document's "v3 schema changes", on purpose
   `ETA_CHANGE_NOTIFY_MINUTES` (default 15) or more.
 - **Plan change log** (SY-001): `GET /api/plan-changes` and `/api/plan-changes/{id}`.
 
+### Traffic, dispatch and the live map (RT-001 ... RT-007, RT-013)
+
+- **Live road costs** (RT-001 ... RT-003). Every route (SD-003, SD-005) reads the roads through live costs:
+  TDX speeds of the last 15 minutes replace the speed limits, blocked roads are left out, slow roads take
+  `cost_factor` times longer. Without any live data the static costs are used.
+- **TDX** (RT-001). Put your TDX key in `.env` (`TDX_CLIENT_ID`, `TDX_CLIENT_SECRET`, from
+  https://tdx.transportdata.tw, never in git) and start the scheduler:
+  `docker compose --profile workers up -d scheduler`. Every 5 minutes it reads the vehicle detectors (VD)
+  of the freeways, the provincial highways and Hsinchu County (TDX has no detector feed for Hsinchu City),
+  puts each detector's speed on the road segments within 40 m of it (detectors outside the road map are
+  ignored), and re-plans routes that became slower. `POST /api/traffic-feed/refreshes` fetches now; `GET /api/traffic-feed/status`
+  shows how fresh the data is. TDX incident news has no position, so incidents are not imported.
+- **Report a blocked road** (RT-002): `POST /api/traffic-events` with `event_type`, `is_blocked`, an
+  optional `cost_factor` and `ends_at`, and a GeoJSON point (saved as the nearest road segment), line or
+  polygon. `PATCH /api/traffic-events/{id}` with `ends_at` = now clears it.
+- **Re-routing** (RT-003): after each report, change and TDX refresh, today's active routes that use a
+  blocked road, or that became >= 5 minutes (or 20 %) slower, get a new version (`reason: traffic`) from the
+  car's GPS position, same visit order. Patients whose arrival moved by >= 15 minutes are notified.
+  The crew or the administrator can also run `POST /api/routes/{id}/recalculations`.
+- **Map of disruptions** (RT-004): `GET /api/traffic-impacts`: active events with the routes, cars and
+  visits they affect today.
+- **Dispatch** (RT-006): `POST /api/emergency-alerts/{id}/dispatches` proposes up to 3 cars by road travel
+  time; cars that carry a doctor now come first (`doctor_id`). The administrator confirms one with
+  `PATCH /api/dispatches/{id}` `{"status":"confirmed"}`; the crew sees `GET /api/dispatches/{id}` (place,
+  urgency, a phone number, route; no clinical record) and sets `acknowledged`, then `completed`.
+- **Emergency stop in the route** (RT-007): confirming saves a new route version (`reason: emergency`)
+  with the alert first and the remaining visits ordered by triage level, then distance, and lists the
+  delayed visits. After the doctor assignment (GFR-013) the route is refreshed. Visits delayed by 15
+  minutes or more: `GET /api/reassignment-proposals?route_id=<emergency route>` lists the cars with a
+  free doctor of the same specialty; `POST /api/reassignments` rebooks the visit with that doctor at the
+  same time. If no car can take it, the patient was offered alternatives (RT-012).
+- **Live map** (RT-013): `GET /api/patrol-car-positions`. Real GPS: `PUT /api/patrol-cars/{id}/position`.
+  For the demo start the simulator, which moves every car along its active route by the clock:
+  `docker compose --profile workers up -d gps-simulator`.
+
 ### v2 scheduling and graph handoff
 
 - **Book and reschedule.** Start at `GET /api/care-requests/{id}/options` and book the chosen IDs with
@@ -446,6 +481,7 @@ Paths are relative to `/api`, except `/health`.
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
 | SY-003 | TLS is infrastructure. The dev stack uses plain HTTP, `sslmode=prefer` and unencrypted Bolt. | Add a TLS reverse proxy, `ssl=on` in PostgreSQL, and Bolt TLS in Neo4j; set `POSTGRES_SSLMODE=verify-full`. |
 | DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
+| RT-001 (incidents) | TDX incident news has no position, so only road speeds are imported; blocked roads come from RT-002 reports. | FR RT-001 allows a simpler feed for the demo. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 
 ## Known schema gaps

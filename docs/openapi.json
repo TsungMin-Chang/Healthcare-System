@@ -9090,7 +9090,7 @@
           "Real-time"
         ],
         "summary": "Mark a road segment blocked or slow, with a reason and expected end",
-        "description": "Saves a `traffic_event` (source `manual`) and triggers re-routing of affected active\nroutes (RT-003).\n\n**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
+        "description": "Saves a `traffic_event` (source `manual`; a point becomes its nearest road segment) and\nre-plans today's active routes that use the road: always when it is blocked, otherwise when\nthey become >= 5 minutes or 20 % slower (RT-003).\n\n**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
         "operationId": "report_traffic_event",
         "security": [
           {
@@ -9375,8 +9375,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Map layer of active disruptions and the routes, cars and visits they affect",
-        "description": "`ST_Intersects(traffic_event.geom, route.geom)` over active events and active routes.\n\n**Requirements:** SD-004, RT-004\n\n**Roles:** admin, crew",
+        "summary": "Map layer of active disruptions and today's routes, cars and visits they affect",
+        "description": "A route is affected when it drives along a road segment the event covers.\n\n**Requirements:** SD-004, RT-004\n\n**Roles:** admin, crew",
         "operationId": "get_traffic_impacts",
         "responses": {
           "200": {
@@ -9450,7 +9450,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Freshness of the live traffic feed (TDX or simulated) that updates edge costs",
+        "summary": "Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials",
         "description": "**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "get_traffic_feed_status",
         "responses": {
@@ -9523,7 +9523,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Fetch live traffic now instead of waiting for the 5-minute job",
+        "summary": "Fetch live traffic now instead of waiting for the 5-minute job; runs in the background",
         "description": "**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "refresh_traffic_feed",
         "responses": {
@@ -9597,7 +9597,7 @@
           "Real-time"
         ],
         "summary": "Recalculate the remaining route with current costs; saves a new route version",
-        "description": "Runs automatically when the ETA grows by >= 5 minutes or 20 % after a traffic update.\n\n**Requirements:** RT-003, SY-001\n\n**Roles:** admin, crew",
+        "description": "Starts from the car's GPS position (today), keeps the visit order, avoids blocked roads.\nRuns automatically when the ETA grows by >= 5 minutes or 20 % after a traffic update.\n\n**Requirements:** RT-003, SY-001\n\n**Roles:** admin, crew",
         "operationId": "recalculate_route",
         "security": [
           {
@@ -10223,7 +10223,7 @@
           "Real-time"
         ],
         "summary": "Propose the available cars with the shortest road travel time to the patient",
-        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with\n`ST_DWithin` / `<->`, then ranked by SD-005 travel time.\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
+        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then\nranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
         "operationId": "propose_dispatches",
         "security": [
           {
@@ -10989,7 +10989,7 @@
           "Real-time"
         ],
         "summary": "Visits of unavailable cars, with the other cars that could take them",
-        "description": "Candidates cover the visit's area at that time with crew and equipment, are free and carry no\nother doctor then (GFR-008, GFR-009); ranked by added distance. Visits no car can take are flagged.\n\n**Requirements:** RT-010\n\n**Roles:** admin",
+        "description": "With the `route_id` of an emergency route: its visits delayed beyond the RT-011 threshold, with\nthe cars that carry a free doctor of the same specialty then (RT-007, reason `delay_threshold`).\n\nCandidates cover the visit's area at that time with crew and equipment, are free and carry no\nother doctor then (GFR-008, GFR-009); ranked by added distance. Visits no car can take are flagged.\n\n**Requirements:** RT-010\n\n**Roles:** admin",
         "operationId": "list_reassignment_proposals",
         "security": [
           {
@@ -11129,7 +11129,7 @@
           "Real-time"
         ],
         "summary": "Move a visit to the car the administrator selected; the doctor moves with it",
-        "description": "Patient, doctor and receiving crew are notified; a new route version is planned for the\nreceiving car when the road network is loaded (SD-003).\n\n**Requirements:** RT-010, SY-001\n\n**Roles:** admin",
+        "description": "A visit delayed by an emergency (its car is not unavailable) is rebooked at the same time with\nthe doctor riding in the chosen car (RT-007).\n\nPatient, doctor and receiving crew are notified; a new route version is planned for the\nreceiving car when the road network is loaded (SD-003).\n\n**Requirements:** RT-010, SY-001\n\n**Roles:** admin",
         "operationId": "reassign_visit",
         "requestBody": {
           "content": {
@@ -19880,6 +19880,18 @@
             "title": "Est Minutes",
             "description": "Road travel time from SD-005, not straight-line distance."
           },
+          "doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Id",
+            "description": "The doctor riding in the car now (GFR-013); cars with a doctor are proposed first."
+          },
           "status": {
             "$ref": "#/components/schemas/DispatchStatus"
           },
@@ -24982,6 +24994,18 @@
           "added_minutes": {
             "type": "number",
             "title": "Added Minutes"
+          },
+          "doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Id",
+            "description": "RT-007: the doctor riding in that car who would take the delayed visit (same specialty)."
           }
         },
         "type": "object",

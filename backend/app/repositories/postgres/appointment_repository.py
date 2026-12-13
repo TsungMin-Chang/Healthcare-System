@@ -156,7 +156,8 @@ class AppointmentRepository(PostgresRepository):
         self, patrol_car_id: int, day_start: datetime, day_end: datetime, area_id: int, ids: list[int] | None
     ) -> list[Row]:
         """Home visits to plan (SD-003): the car's active appointments that day inside the area,
-        or exactly `ids` if given. Columns: appointment_id, location_id, lon, lat, scheduled_start, scheduled_end."""
+        or exactly `ids` if given. Columns: appointment_id, location_id, lon, lat, scheduled_start, scheduled_end,
+        triage_level (RT-007 orders by urgency), doctor_id, patient_id, slot_id."""
         if ids:
             where, params = "a.appointment_id = ANY(CAST(:ids AS int[]))", {"ids": ids}
         else:
@@ -170,13 +171,22 @@ class AppointmentRepository(PostgresRepository):
             self.session.execute(
                 text(
                     "SELECT a.appointment_id, a.location_id, ST_X(l.geom) AS lon, ST_Y(l.geom) AS lat, "
-                    "       a.scheduled_start, a.scheduled_end "
+                    "       a.scheduled_start, a.scheduled_end, a.triage_level, a.doctor_id, a.patient_id, a.slot_id "
                     "  FROM appointment a JOIN location l ON l.location_id = a.location_id "
                     f" WHERE {where} ORDER BY a.scheduled_start"
                 ),
                 params,
             ).all()
         )
+
+    def car_visit_ids(self, patrol_car_id: int, day_start: datetime, day_end: datetime) -> list[int]:
+        """The car's active booked home visits that day, in any area (RT-003, RT-007). Urgent visits
+        (GFR-013, no slot) are left out: the route shows them as the alert's stop."""
+        return list(self.session.execute(
+            text(f"SELECT appointment_id FROM appointment WHERE patrol_car_id = :car AND status IN {ACTIVE} "
+                 "AND slot_id IS NOT NULL AND scheduled_start >= :s AND scheduled_start < :e ORDER BY scheduled_start"),
+            {"car": patrol_car_id, "s": day_start, "e": day_end},
+        ).scalars())
 
     def home_visits_in_area(self, area_id: int, start: datetime, end: datetime, modality: str) -> list[Row]:
         """Active home visits whose place lies in the area and whose time overlaps [start, end) (SD-006)."""

@@ -949,3 +949,130 @@ def test_gfr_013_emergency_doctor_rides_in_the_dispatched_car(stack):
             conn.execute(text("DELETE FROM doctor_availability WHERE availability_id = :h"), {"h": hours})
         drain(worker)
 
+
+# ---------------------------------------------------------------- RT-002 ... RT-007, RT-013 (no road map in the test stack)
+def test_rt_002_004_report_list_and_clear_a_traffic_event(stack):
+    _, _, _, api, worker = stack
+    response = api.post("/api/traffic-events", json={
+        "event_type": "accident", "is_blocked": True, "geometry": {"type": "Point", "coordinates": [120.968, 24.806]},
+        "ends_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat()})
+    assert response.status_code == 201, response.text
+    event = response.json()
+    assert (event["source"], event["is_active"], event["is_blocked"]) == ("manual", True, True)
+    event_id = event["traffic_event_id"]
+    assert api.get(f"/api/traffic-events/{event_id}").json()["event_type"] == "accident"
+    active = api.get("/api/traffic-events", params={"limit": 100}).json()["items"]
+    assert event_id in {e["traffic_event_id"] for e in active}
+    layer = api.get("/api/traffic-impacts").json()
+    [feature] = [f for f in layer["features"] if f["properties"]["traffic_event_id"] == event_id]
+    assert feature["geometry"]["type"] == "Point" and "affected_route_ids" in feature["properties"]
+    status = api.get("/api/traffic-feed/status").json()
+    assert status["source"] in ("none", "tdx") and status["interval_minutes"] >= 1
+
+    response = api.patch(f"/api/traffic-events/{event_id}", json={"ends_at": datetime.now(UTC).isoformat()})
+    assert response.status_code == 200 and response.json()["is_active"] is False
+    active = api.get("/api/traffic-events", params={"limit": 100}).json()["items"]
+    assert event_id not in {e["traffic_event_id"] for e in active}
+    assert api.post("/api/traffic-events", json={
+        "event_type": "roadblock", "geometry": {"type": "Point", "coordinates": [120.968, 24.806]},
+        "ends_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat()}).status_code == 422
+    drain(worker)
+
+
+@pytest.fixture
+def car_with_doctor_now(stack):
+    """A test car at patient 2's home, with crew on shift and a test doctor riding in it now (no practice
+    area, so booking searches never offer it)."""
+    _, engine, _, _, worker = stack
+    with engine.begin() as conn:
+        now = conn.execute(text("SELECT now()")).scalar_one()
+        location = conn.execute(text(
+            "SELECT location_id FROM patient_location WHERE patient_id = 2 AND valid_to IS NULL LIMIT 1")).scalar_one()
+        car = conn.execute(text("""
+            INSERT INTO patrol_car (plate_number, vehicle_model, status, current_geom, last_seen_at)
+            SELECT 'RT06-' || to_char(clock_timestamp(), 'HH24MISSUS'), 'test van', 'idle', geom, now()
+              FROM location WHERE location_id = :l RETURNING patrol_car_id"""), {"l": location}).scalar_one()
+        crew = conn.execute(text(
+            "INSERT INTO crew_member (full_name, role) VALUES ('Test Driver', 'driver') RETURNING crew_member_id")).scalar_one()
+        conn.execute(text("""
+            INSERT INTO car_crew_assignment (patrol_car_id, crew_member_id, shift_start, shift_end)
+            VALUES (:c, :m, :s, :e)"""), {"c": car, "m": crew, "s": now - timedelta(hours=1), "e": now + timedelta(hours=3)})
+        doctor = conn.execute(text("""
+            INSERT INTO doctor (full_name, license_no, specialty_code, clinic_id)
+            VALUES ('Test Doctor', 'RT06-' || to_char(clock_timestamp(), 'HH24MISSUS'), 'FM',
+                    (SELECT min(clinic_id) FROM clinic)) RETURNING doctor_id""")).scalar_one()
+        slot = conn.execute(text("""
+            INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id)
+            VALUES (:d, :s, :e, 'regular', 'home_visit', :c) RETURNING slot_id"""),
+            {"d": doctor, "c": car, "s": now - timedelta(minutes=10), "e": now + timedelta(hours=1)}).scalar_one()
+    drain(worker)
+    yield {"car": car, "crew": crew, "doctor": doctor, "location": location}
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE patrol_car SET status = 'unavailable' WHERE patrol_car_id = :c"), {"c": car})
+        conn.execute(text("DELETE FROM doctor_slot WHERE slot_id = :s"), {"s": slot})
+    drain(worker)
+
+
+def test_rt_006_007_dispatch_proposes_cars_with_a_doctor_and_crew_follows_it(stack, car_with_doctor_now):
+    settings, _, _, api, worker = stack
+    car, crew = car_with_doctor_now["car"], car_with_doctor_now["crew"]
+    response = api.post("/api/emergency-alerts", json={
+        "patient_id": 2, "urgency_level": 1, "description": "Chest pain at home",
+        "location_id": car_with_doctor_now["location"], "caller_name": "Wang Li", "caller_relationship": "family"})
+    assert response.status_code == 201, response.text
+    alert_id = response.json()["alert_id"]
+    try:
+        response = api.post(f"/api/emergency-alerts/{alert_id}/dispatches", json={"max_candidates": 3})
+        assert response.status_code == 201, response.text
+        proposals = response.json()
+        assert 1 <= len(proposals) <= 3 and [p["proposal_rank"] for p in proposals] == list(range(1, len(proposals) + 1))
+        first = proposals[0]
+        assert first["patrol_car"]["patrol_car_id"] == car and first["doctor_id"] == car_with_doctor_now["doctor"]
+        assert all(p["doctor_id"] is not None for p in proposals[:1]) and first["est_minutes"] <= 1
+
+        crew_auth = user_headers(settings, 1, Role.crew, crew_member_id=crew)
+        assert api.patch(f"/api/dispatches/{first['dispatch_id']}", json={"status": "confirmed"},
+                         headers=crew_auth).status_code == 403
+        response = api.patch(f"/api/dispatches/{first['dispatch_id']}", json={"status": "confirmed"})
+        assert response.status_code == 200, response.text
+        confirmed = response.json()
+        assert confirmed["dispatch"]["status"] == "confirmed" and confirmed["plan_change_id"]
+        assert confirmed["route"] is None   # the test stack has no road map
+        assert api.get(f"/api/emergency-alerts/{alert_id}").json()["status"] == "dispatched"
+        assert api.get(f"/api/patrol-cars/{car}").json()["status"] == "en_route"
+        statuses = {d["dispatch_id"]: d["status"] for d in api.get(f"/api/emergency-alerts/{alert_id}/dispatches").json()}
+        assert statuses[first["dispatch_id"]] == "confirmed"
+        assert all(s == "rejected" for d, s in statuses.items() if d != first["dispatch_id"])
+        again = api.post(f"/api/emergency-alerts/{alert_id}/dispatches", json={})
+        assert again.status_code == 409
+
+        view = api.get(f"/api/dispatches/{first['dispatch_id']}", headers=crew_auth)
+        assert view.status_code == 200, view.text
+        assert view.json()["urgency_level"] == 1 and view.json()["contact_phone"]
+        assert "description" not in view.json()   # minimum data only
+        assert api.get(f"/api/dispatches/{first['dispatch_id']}",
+                       headers=user_headers(settings, 1, Role.crew, crew_member_id=1)).status_code == 404
+        for step in ("acknowledged", "completed"):
+            response = api.patch(f"/api/dispatches/{first['dispatch_id']}", json={"status": step}, headers=crew_auth)
+            assert response.status_code == 200, response.text
+        assert api.patch(f"/api/dispatches/{first['dispatch_id']}", json={"status": "confirmed"}).status_code == 409
+    finally:
+        api.patch(f"/api/emergency-alerts/{alert_id}", json={"status": "resolved"})
+        drain(worker)
+
+
+def test_rt_013_car_positions_for_the_live_map(stack, car_with_doctor_now):
+    settings, _, _, api, worker = stack
+    car, crew = car_with_doctor_now["car"], car_with_doctor_now["crew"]
+    point = {"type": "Point", "coordinates": [120.9701, 24.8012]}
+    crew_auth = user_headers(settings, 1, Role.crew, crew_member_id=crew)
+    response = api.put(f"/api/patrol-cars/{car}/position", json={"geometry": point, "status": "en_route"},
+                       headers=crew_auth)
+    assert response.status_code == 204, response.text
+    other_crew = user_headers(settings, 1, Role.crew, crew_member_id=1)
+    assert api.put(f"/api/patrol-cars/{car}/position", json={"geometry": point}, headers=other_crew).status_code == 403
+    layer = api.get("/api/patrol-car-positions").json()
+    [feature] = [f for f in layer["features"] if f["properties"]["patrol_car_id"] == car]
+    assert feature["geometry"]["coordinates"] == point["coordinates"]
+    assert feature["properties"]["status"] == "en_route" and feature["properties"]["last_seen_at"]
+    drain(worker)

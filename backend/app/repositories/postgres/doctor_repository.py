@@ -261,3 +261,23 @@ class DoctorRepository(PostgresRepository):
              ORDER BY d.doctor_id
         """), {"dow": day_of_week, "t": local_time, "s": start, "e": end, "spec": specialty_code,
                "include": include_doctor_id}).all())
+
+    def free_car_slot_at(self, patrol_car_id: int, specialty_code: str, location_id: int,
+                         start: datetime, end: datetime) -> Row | None:
+        """RT-007: a free regular home-visit slot covering [start, end) of a doctor with this specialty who
+        rides in the car then, practises in the area of the visit (GFR-007), is not unavailable and has no
+        booking then. Columns: slot_id, doctor_id."""
+        return self.session.execute(text("""
+            SELECT s.slot_id, s.doctor_id FROM doctor_slot AS s
+              JOIN doctor AS d ON d.doctor_id = s.doctor_id AND d.specialty_code = :spec
+              JOIN area AS a ON a.area_id = d.practice_area_id
+              JOIN location AS l ON l.location_id = :loc AND ST_Covers(a.geom, l.geom)
+             WHERE s.patrol_car_id = :car AND s.setting = 'home_visit' AND s.slot_type = 'regular'
+               AND s.starts_at <= :s AND s.ends_at >= :e
+               AND NOT EXISTS (SELECT 1 FROM appointment AS a
+                                WHERE a.doctor_id = s.doctor_id AND a.status IN ('requested', 'confirmed')
+                                  AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(:s, :e))
+               AND NOT EXISTS (SELECT 1 FROM resource_unavailability AS u
+                                WHERE u.doctor_id = s.doctor_id AND tstzrange(u.starts_at, u.ends_at) && tstzrange(:s, :e))
+             ORDER BY s.starts_at LIMIT 1
+        """), {"car": patrol_car_id, "spec": specialty_code, "loc": location_id, "s": start, "e": end}).one_or_none()

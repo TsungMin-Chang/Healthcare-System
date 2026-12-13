@@ -80,6 +80,13 @@ class NotificationRepository(PostgresRepository):
             {"n": notification_id, "u": user_id, "subject": subject, "body": body},
         ).rowcount > 0
 
+    def open_choice_exists(self, appointment_id: int, kind: str) -> bool:
+        """Is the patient already asked to choose about this appointment (unanswered)?"""
+        return self.session.execute(text("""
+            SELECT EXISTS (SELECT 1 FROM notification WHERE appointment_id = :a AND kind = :k AND response IS NULL
+                              AND (payload ->> 'needs_choice')::boolean)
+        """), {"a": appointment_id, "k": kind}).scalar_one()
+
     def answer(self, notification_id: int, response: str | None, mark_read: bool, result: dict[str, Any] | None) -> None:
         """Mark read and/or store the RT-012 answer; `result` is merged into the payload (`||` on jsonb)."""
         self.session.execute(

@@ -91,7 +91,7 @@ class RouteRepository(PostgresRepository):
     def insert_version(self, values: Mapping[str, Any], stops: list[Mapping[str, Any]]) -> int:
         """Insert a route (geometry as GeoJSON in `values['geojson']`, may be None) and its stops.
 
-        Each stop: stop_seq, location_id, appointment_id, eta, delay_minutes, reachable, and on v3
+        Each stop: stop_seq, location_id, appointment_id or alert_id (RT-007), eta, delay_minutes, reachable, and on v3
         stop_type ('depot', 'home_visit', 'pickup', 'dropoff') and trip_id.
         """
         route_id = self.session.execute(
@@ -115,10 +115,11 @@ class RouteRepository(PostgresRepository):
                 )
             else:
                 sql = (
-                    "INSERT INTO route_stop (route_id, stop_seq, location_id, appointment_id, eta, delay_minutes, reachable) "
-                    "VALUES (:route_id, :stop_seq, :location_id, :appointment_id, :eta, :delay_minutes, :reachable)"
+                    "INSERT INTO route_stop (route_id, stop_seq, location_id, appointment_id, alert_id, eta, delay_minutes, "
+                    "                        reachable) "
+                    "VALUES (:route_id, :stop_seq, :location_id, :appointment_id, :alert_id, :eta, :delay_minutes, :reachable)"
                 )
-            self.session.execute(text(sql), {"stop_type": None, "trip_id": None, **stop, "route_id": route_id})
+            self.session.execute(text(sql), {"stop_type": None, "trip_id": None, "alert_id": None, **stop, "route_id": route_id})
         return route_id
 
     def fixed_trip_stops(self, patrol_car_id: int, day_start, day_end) -> list[Row]:
@@ -138,3 +139,16 @@ class RouteRepository(PostgresRepository):
                 {"car": patrol_car_id, "s": day_start, "e": day_end},
             ).all()
         )
+
+    def active_on(self, route_date: date) -> list[Row]:
+        """Active routes of every car on a day (RT-003 checks them after each traffic change)."""
+        return list(self.session.execute(
+            text("SELECT route_id, patrol_car_id, route_date FROM route WHERE route_date = :d AND is_active "
+                 "ORDER BY patrol_car_id"), {"d": route_date},
+        ).all())
+
+    def mark_arrived(self, route_id: int, stop_seq: int) -> None:
+        """RT-013 simulator: the car reached the stop."""
+        self.session.execute(text(
+            "UPDATE route_stop SET arrived_at = coalesce(arrived_at, now()), updated_at = now() "
+            "WHERE route_id = :r AND stop_seq = :s"), {"r": route_id, "s": stop_seq})

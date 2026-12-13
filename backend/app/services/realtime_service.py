@@ -11,6 +11,11 @@
     `reassignment` notification with an alternative for the patient (RT-012).
 * RT-010: the administrator moves a visit to one of the proposed cars. The doctor moves with the
   visit: the doctor's home-visit slot gets the receiving car (ADM-002 one doctor per car).
+* RT-007: a visit an emergency delays by >= ETA_CHANGE_NOTIFY_MINUTES can move to another car that
+  carries a doctor with the same specialty who is free at that time: the visit is rebooked on that
+  doctor's slot (GFR-011) at the same time. `GET /reassignment-proposals?route_id=` of the emergency
+  route lists these visits (reason `delay_threshold`); `POST /reassignments` moves one. Visits no car
+  can take get alternatives (RT-012) when the dispatch is confirmed (see DispatchService).
 * RT-011: route planning (SD-003) notifies patients whose arrival time moved by at least
   `ETA_CHANGE_NOTIFY_MINUTES` (see `eta_changes` and `SpatialService.plan_route`).
 * RT-012: the patient answers a notification: accept the proposed time, choose another option
@@ -56,7 +61,6 @@ from app.schemas.realtime import (
     ResourceUnavailabilityRead,
 )
 from app.schemas.scheduling import AlternativesQuery, AppointmentUpdate, BookingOption
-from app.schemas.spatial import RoutePlanCreate
 from app.services.booking_service import BookingService, is_home_visit
 from app.services.paging import to_page
 
@@ -233,7 +237,71 @@ class RealtimeService:
             ))
         return candidates
 
+    # ------------------------------------------------------------ RT-007 delayed visits
+    def delay_candidates(self, visit) -> list[ReassignmentCandidate]:
+        """Other cars free at the visit's time that carry a doctor with the same specialty, who is free
+        then (GFR-008, GFR-009); nearest first."""
+        tz = self._settings.tz
+        doctor = self._doctors.get(visit.doctor_id)
+        rows = self._cars.available_for_visit(
+            None, visit.location_id, visit.scheduled_start.astimezone(tz), visit.scheduled_end.astimezone(tz),
+            self._doctors.required_equipment(visit.doctor_id), excluded_appointment_id=visit.appointment_id,
+        )
+        seen, candidates = set(), []
+        for row in rows:
+            if row.patrol_car_id == visit.patrol_car_id or row.patrol_car_id in seen:
+                continue
+            seen.add(row.patrol_car_id)
+            slot = self._doctors.free_car_slot_at(row.patrol_car_id, doctor.specialty_code, visit.location_id,
+                                                  visit.scheduled_start, visit.scheduled_end)
+            if slot is None:
+                continue
+            km = round(2 * float(row.distance_m or 0) / 1000, 2)
+            candidates.append(ReassignmentCandidate(
+                rank=len(candidates) + 1,
+                patrol_car=PatrolCarBrief(patrol_car_id=row.patrol_car_id, plate_number=row.plate_number, status=row.status),
+                added_distance_km=km, added_minutes=round(km / CITY_SPEED_KMH * 60, 1), doctor_id=slot.doctor_id,
+            ))
+        return candidates
+
+    def offer_alternatives(self, visit, principal: Principal, reason: str, message: str) -> int:
+        """RT-012: notify the patient with the best GFR-010 alternative; the visit stays until they answer.
+        Not twice for the same visit while the first question is open."""
+        if self._notes.open_choice_exists(visit.appointment_id, "reassignment"):
+            return 0
+        option = self._best_alternative(visit.appointment_id, principal)
+        return self._notes.notify(
+            self._notes.user_of_patient(visit.patient_id), "reassignment",
+            {"reason": reason, "appointment_id": visit.appointment_id, "scheduled_start": visit.scheduled_start,
+             "needs_choice": True, "proposed_option": _option_payload(option), "message": message},
+            visit.appointment_id,
+        )
+
+    def _delay_proposals(self, route_id: int, filters: ReassignmentProposalFilter) -> list[ReassignmentProposal]:
+        threshold = self._settings.eta_change_notify_minutes
+        proposals = []
+        for stop in RouteRepository(self._session).stops(route_id):
+            if stop.appointment_id is None or (stop.delay_minutes or 0) < threshold:
+                continue
+            visit = self._appointments.get(stop.appointment_id)
+            if visit.status not in (AppointmentStatus.requested, AppointmentStatus.confirmed):
+                continue
+            candidates = self.delay_candidates(visit)
+            proposals.append(ReassignmentProposal(
+                appointment=_brief(visit), from_patrol_car_id=visit.patrol_car_id, reason="delay_threshold",
+                candidates=candidates, reassignable=bool(candidates),
+                not_reassignable_reason=None if candidates else
+                "No other car carries a free doctor with this specialty at that time; the patient was offered alternatives.",
+            ))
+        return proposals[filters.offset:filters.offset + filters.limit]
+
     def reassignment_proposals(self, filters: ReassignmentProposalFilter) -> list[ReassignmentProposal]:
+        if filters.route_id is not None:
+            route = RouteRepository(self._session).get(filters.route_id)
+            if route is None:
+                raise NotFound("Route", filters.route_id)
+            if route.reason == "emergency":
+                return self._delay_proposals(filters.route_id, filters)
         car_id = filters.patrol_car_id
         visits = self._windows.car_unavailable_visits(car_id)
         if filters.route_id is not None:
@@ -259,6 +327,9 @@ class RealtimeService:
                 raise Conflict("not_reassignable", "Only active home visits with a patrol car can be reassigned.")
             if body.to_patrol_car_id == visit.patrol_car_id:
                 raise Conflict("same_car", "The visit is already served by this car.")
+            if not self._windows.active_for("patrol_car_id", visit.patrol_car_id, visit.scheduled_start,
+                                            visit.scheduled_end):
+                return self._move_delayed(visit, body, principal)   # RT-007: the car is fine, the visit is late
             if body.to_patrol_car_id not in {c.patrol_car.patrol_car_id for c in self._candidates(visit)}:
                 raise Conflict("car_not_eligible", f"Patrol car {body.to_patrol_car_id} cannot take this visit at that time.")
 
@@ -290,31 +361,66 @@ class RealtimeService:
             )
             self._session.commit()
 
-        to_route, note = self._replan(body.to_patrol_car_id, visit.location_id, route_date)
+        to_route, note = self._replan(body.to_patrol_car_id, route_date)
         return ReassignmentRead(
             appointment=_brief(self._appointments.get(visit.appointment_id)), from_patrol_car_id=from_car,
             from_route_id=old_route.route_id if old_route else None, to_route=to_route, route_note=note,
             plan_change_id=change_id, notifications_sent=sent,
         )
 
-    def _replan(self, patrol_car_id: int, location_id: int, route_date):
-        """New SD-003 route version for the receiving car (needs the road network)."""
+    def _move_delayed(self, visit, body: ReassignmentCreate, principal: Principal) -> ReassignmentRead:
+        """RT-007: rebook a delayed visit at the same time with the doctor riding in the chosen car."""
+        candidate = next((c for c in self.delay_candidates(visit)
+                          if c.patrol_car.patrol_car_id == body.to_patrol_car_id), None)
+        if candidate is None:
+            raise Conflict("car_not_eligible", f"Patrol car {body.to_patrol_car_id} has no free doctor with this "
+                                               "specialty at that time.")
+        slot = self._doctors.free_car_slot_at(body.to_patrol_car_id, self._doctors.get(visit.doctor_id).specialty_code,
+                                              visit.location_id, visit.scheduled_start, visit.scheduled_end)
+        new_id = BookingService(self._session, self._settings).reschedule_in_transaction(
+            visit.appointment_id, slot.slot_id, slot.doctor_id, principal)
+        message = {"appointment_id": new_id, "moved_from": visit.appointment_id, "from_patrol_car_id": visit.patrol_car_id,
+                   "to_patrol_car_id": body.to_patrol_car_id, "doctor_id": slot.doctor_id,
+                   "scheduled_start": visit.scheduled_start}
+        sent = self._notes.notify(self._notes.user_of_patient(visit.patient_id), "reassignment",
+                                  {**message, "message": "Your doctor was called to an emergency. Another doctor with the "
+                                                         "same specialty comes at the same time."}, new_id)
+        sent += self._notes.notify(self._notes.user_of_doctor(slot.doctor_id), "reassignment",
+                                   {**message, "message": "A delayed visit was added to your home visits."}, new_id)
+        for user_id in self._notes.crew_users_of_car(body.to_patrol_car_id, visit.scheduled_start, visit.scheduled_end):
+            sent += self._notes.notify(user_id, "reassignment", {**message, "message": "A visit was added to your car."},
+                                       new_id)
+        route_date = visit.scheduled_start.astimezone(self._settings.tz).date()
+        old_route = RouteRepository(self._session).active_for(visit.patrol_car_id, route_date)
+        change_id = self._plans.append(
+            "alert", f"appointment:{visit.appointment_id}",
+            {"appointment_id": visit.appointment_id, "patrol_car_id": visit.patrol_car_id, "doctor_id": visit.doctor_id,
+             "route_id": old_route.route_id if old_route else None},
+            {"appointment_id": new_id, "patrol_car_id": body.to_patrol_car_id, "doctor_id": slot.doctor_id},
+            principal.user_id,
+        )
+        self._session.commit()
+        to_route, note = self._replan(body.to_patrol_car_id, route_date)
+        self._replan(visit.patrol_car_id, route_date)   # the old car's route drops the visit, keeps the emergency
+        return ReassignmentRead(
+            appointment=_brief(self._appointments.get(new_id)), from_patrol_car_id=visit.patrol_car_id,
+            from_route_id=old_route.route_id if old_route else None, to_route=to_route, route_note=note,
+            plan_change_id=change_id, notifications_sent=sent,
+        )
+
+    def _replan(self, patrol_car_id: int, route_date):
+        """New route version for the receiving car (reason `reassignment`; needs the road network)."""
         from app.services.spatial_service import SpatialService
-        area_id = self._session.execute(text("""
-            SELECT ps.area_id FROM patrol_schedule AS ps
-              JOIN area AS a ON a.area_id = ps.area_id
-              JOIN location AS l ON l.location_id = :loc AND ST_Covers(a.geom, l.geom)
-             WHERE ps.patrol_car_id = :car ORDER BY ps.area_id LIMIT 1
-        """), {"loc": location_id, "car": patrol_car_id}).scalar_one_or_none()
-        if area_id is None:
-            return None, "The receiving car has no schedule in the visit's area."
+        spatial = SpatialService(self._session, self._settings)
         try:
-            route = SpatialService(self._session, self._settings).plan_route(
-                RoutePlanCreate(route_date=route_date, area_id=area_id, patrol_car_id=patrol_car_id))
+            result = spatial.replan_remaining(patrol_car_id, route_date, "reassignment")
         except ApiError as error:
             self._session.rollback()
             return None, f"No new route was planned: {error.detail}"
-        return route, None
+        if result is None:
+            return None, "The receiving car has no visits left to plan that day."
+        self._session.commit()
+        return spatial.get_route(result["route_id"], None), None
 
     # ------------------------------------------------------------ RT-011 / RT-012 notifications
     def list_notifications(self, filters: NotificationFilter, principal: Principal) -> Page[NotificationRead]:

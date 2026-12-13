@@ -2,12 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from neo4j import Driver
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
 from app.api.session import AppSettings, CurrentUser, DbSession
-from app.core.errors import NotImplementedYet, problem_responses
+from app.core.errors import problem_responses
 from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
 from app.schemas.realtime import (
@@ -46,8 +46,13 @@ from app.schemas.realtime import (
     TrafficFeedStatus,
     TrafficImpactCollection,
 )
+from app.core.timeutils import now_in
+from app.services.dispatch_service import DispatchService
 from app.services.emergency_service import EmergencyService
+from app.services.fleet_service import FleetService
 from app.services.realtime_service import RealtimeService
+from app.services.traffic_service import TrafficService
+from app.workers.jobs import tdx_fetch
 
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
 
@@ -56,52 +61,60 @@ GraphDriver = Annotated[Driver, Depends(get_graph_driver)]
 
 # ---------------------------------------------------------------- traffic
 @router.get("/traffic-events", dependencies=[allow(A, C)])
-def list_traffic_events(filters: Annotated[TrafficEventFilter, Query()]) -> Page[TrafficEventRead]:
+def list_traffic_events(
+    filters: Annotated[TrafficEventFilter, Query()], db: DbSession, settings: AppSettings,
+) -> Page[TrafficEventRead]:
     """List manual, TDX and simulated traffic events, active ones by default. (RT-002, RT-004)"""
-    raise NotImplementedYet()
+    return TrafficService(db, settings).list_events(filters)
 
 
 @router.post("/traffic-events", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, C)])
-def report_traffic_event(body: TrafficEventCreate) -> TrafficEventRead:
+def report_traffic_event(
+    body: TrafficEventCreate, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> TrafficEventRead:
     """Mark a road segment blocked or slow, with a reason and expected end. (RT-002, RT-003)
 
-    Saves a `traffic_event` (source `manual`) and triggers re-routing of affected active
-    routes (RT-003).
+    Saves a `traffic_event` (source `manual`; a point becomes its nearest road segment) and
+    re-plans today's active routes that use the road: always when it is blocked, otherwise when
+    they become >= 5 minutes or 20 % slower (RT-003).
     """
-    raise NotImplementedYet()
+    return TrafficService(db, settings).report_event(body, user)
 
 
 @router.get("/traffic-events/{traffic_event_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def get_traffic_event(traffic_event_id: PathId) -> TrafficEventRead:
+def get_traffic_event(traffic_event_id: PathId, db: DbSession, settings: AppSettings) -> TrafficEventRead:
     """Get one traffic event. (RT-002)"""
-    raise NotImplementedYet()
+    return TrafficService(db, settings).get_event(traffic_event_id)
 
 
 @router.patch("/traffic-events/{traffic_event_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def update_traffic_event(traffic_event_id: PathId, body: TrafficEventUpdate) -> TrafficEventRead:
+def update_traffic_event(
+    traffic_event_id: PathId, body: TrafficEventUpdate, db: DbSession, settings: AppSettings,
+) -> TrafficEventRead:
     """Update or clear a traffic event (set `ends_at`). (RT-002, RT-003)"""
-    raise NotImplementedYet()
+    return TrafficService(db, settings).update_event(traffic_event_id, body)
 
 
 @router.get("/traffic-impacts", dependencies=[allow(A, C)])
-def get_traffic_impacts() -> TrafficImpactCollection:
-    """Map layer of active disruptions and the routes, cars and visits they affect. (RT-004, SD-004)
+def get_traffic_impacts(db: DbSession, settings: AppSettings) -> TrafficImpactCollection:
+    """Map layer of active disruptions and today's routes, cars and visits they affect. (RT-004, SD-004)
 
-    `ST_Intersects(traffic_event.geom, route.geom)` over active events and active routes.
+    A route is affected when it drives along a road segment the event covers.
     """
-    raise NotImplementedYet()
+    return TrafficService(db, settings).impacts()
 
 
 @router.get("/traffic-feed/status", dependencies=[allow(A)])
-def get_traffic_feed_status() -> TrafficFeedStatus:
-    """Freshness of the live traffic feed (TDX or simulated) that updates edge costs. (RT-001)"""
-    raise NotImplementedYet()
+def get_traffic_feed_status(db: DbSession, settings: AppSettings) -> TrafficFeedStatus:
+    """Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials. (RT-001)"""
+    return TrafficService(db, settings).feed_status()
 
 
 @router.post("/traffic-feed/refreshes", status_code=status.HTTP_202_ACCEPTED, dependencies=[allow(A)])
-def refresh_traffic_feed() -> TrafficFeedRefreshRead:
-    """Fetch live traffic now instead of waiting for the 5-minute job. (RT-001)"""
-    raise NotImplementedYet()
+def refresh_traffic_feed(settings: AppSettings, background: BackgroundTasks) -> TrafficFeedRefreshRead:
+    """Fetch live traffic now instead of waiting for the 5-minute job; runs in the background. (RT-001)"""
+    background.add_task(tdx_fetch.run, settings)
+    return TrafficFeedRefreshRead(accepted_at=now_in(settings.tz))
 
 
 @router.post(
@@ -110,12 +123,15 @@ def refresh_traffic_feed() -> TrafficFeedRefreshRead:
     dependencies=[allow(A, C)],
     responses=NOT_FOUND_OR_CONFLICT,
 )
-def recalculate_route(route_id: PathId, body: RouteRecalculationCreate) -> RouteRecalculationRead:
+def recalculate_route(
+    route_id: PathId, body: RouteRecalculationCreate, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> RouteRecalculationRead:
     """Recalculate the remaining route with current costs; saves a new route version. (RT-003, SY-001)
 
+    Starts from the car's GPS position (today), keeps the visit order, avoids blocked roads.
     Runs automatically when the ETA grows by >= 5 minutes or 20 % after a traffic update.
     """
-    raise NotImplementedYet()
+    return TrafficService(db, settings).recalculate(route_id, body, user)
 
 
 # ---------------------------------------------------------------- emergency alerts and dispatch
@@ -165,35 +181,40 @@ def update_emergency_alert(
     dependencies=[allow(A)],
     responses=NOT_FOUND_OR_CONFLICT,
 )
-def propose_dispatches(alert_id: PathId, body: DispatchProposalCreate) -> list[DispatchRead]:
+def propose_dispatches(
+    alert_id: PathId, body: DispatchProposalCreate, db: DbSession, settings: AppSettings,
+) -> list[DispatchRead]:
     """Propose the available cars with the shortest road travel time to the patient. (RT-006, SD-005)
 
-    Candidates are available, on shift and not unavailable (RT-009), prefiltered with
-    `ST_DWithin` / `<->`, then ranked by SD-005 travel time.
+    Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then
+    ranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).
     """
-    raise NotImplementedYet()
+    return DispatchService(db, settings).propose(alert_id, body)
 
 
 @router.get("/emergency-alerts/{alert_id}/dispatches", dependencies=[allow(A)], responses=NOT_FOUND)
-def list_dispatches(alert_id: PathId) -> list[DispatchRead]:
+def list_dispatches(alert_id: PathId, db: DbSession, settings: AppSettings) -> list[DispatchRead]:
     """Dispatch proposals and decisions for an alert. (RT-006)"""
-    raise NotImplementedYet()
+    return DispatchService(db, settings).list_for_alert(alert_id)
 
 
 @router.get("/dispatches/{dispatch_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
-def get_dispatch(dispatch_id: PathId) -> CrewDispatchRead:
+def get_dispatch(dispatch_id: PathId, user: CurrentUser, db: DbSession, settings: AppSettings) -> CrewDispatchRead:
     """Crew view of a dispatch: route and the minimum patient information (location, urgency, contact). (RT-006)"""
-    raise NotImplementedYet()
+    return DispatchService(db, settings).crew_view(dispatch_id, user)
 
 
 @router.patch("/dispatches/{dispatch_id}", dependencies=[allow(A, C)], responses=NOT_FOUND_OR_CONFLICT)
-def update_dispatch(dispatch_id: PathId, body: DispatchUpdate) -> DispatchUpdateRead:
+def update_dispatch(
+    dispatch_id: PathId, body: DispatchUpdate, user: CurrentUser, db: DbSession, settings: AppSettings,
+    graph: GraphDriver,
+) -> DispatchUpdateRead:
     """Admin confirms/rejects a proposal; crew acknowledges/completes it. (RT-006, RT-007, SY-001)
 
     Confirming inserts the alert into the car's route as a new version (reason `emergency`),
     reorders the remaining visits by urgency then distance, and reports delayed visits (RT-007).
     """
-    raise NotImplementedYet()
+    return DispatchService(db, settings, graph).update(dispatch_id, body, user)
 
 
 # ---------------------------------------------------------------- unavailability and reassignment
@@ -240,6 +261,9 @@ def list_reassignment_proposals(
 ) -> list[ReassignmentProposal]:
     """Visits of unavailable cars, with the other cars that could take them. (RT-010)
 
+    With the `route_id` of an emergency route: its visits delayed beyond the RT-011 threshold, with
+    the cars that carry a free doctor of the same specialty then (RT-007, reason `delay_threshold`).
+
     Candidates cover the visit's area at that time with crew and equipment, are free and carry no
     other doctor then (GFR-008, GFR-009); ranked by added distance. Visits no car can take are flagged.
     """
@@ -249,6 +273,9 @@ def list_reassignment_proposals(
 @router.post("/reassignments", status_code=status.HTTP_201_CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
 def reassign_visit(body: ReassignmentCreate, user: CurrentUser, db: DbSession, settings: AppSettings) -> ReassignmentRead:
     """Move a visit to the car the administrator selected; the doctor moves with it. (RT-010, SY-001)
+
+    A visit delayed by an emergency (its car is not unavailable) is rebooked at the same time with
+    the doctor riding in the chosen car (RT-007).
 
     Patient, doctor and receiving crew are notified; a new route version is planned for the
     receiving car when the road network is loaded (SD-003).
@@ -276,9 +303,9 @@ def respond_to_notification(
 
 # ---------------------------------------------------------------- fleet positions
 @router.get("/patrol-car-positions", dependencies=[allow(A)])
-def get_patrol_car_positions() -> PatrolCarPositionCollection:
+def get_patrol_car_positions(db: DbSession, settings: AppSettings) -> PatrolCarPositionCollection:
     """Live map layer: each car's last position and status. (RT-013, SD-004)"""
-    raise NotImplementedYet()
+    return FleetService(db, settings).positions()
 
 
 @router.put(
@@ -287,9 +314,11 @@ def get_patrol_car_positions() -> PatrolCarPositionCollection:
     dependencies=[allow(C, A)],
     responses=NOT_FOUND,
 )
-def update_patrol_car_position(patrol_car_id: PathId, body: PatrolCarPositionUpdate) -> None:
+def update_patrol_car_position(
+    patrol_car_id: PathId, body: PatrolCarPositionUpdate, user: CurrentUser, db: DbSession, settings: AppSettings,
+) -> None:
     """Report a car's GPS position (real or simulated) and optionally its status. (RT-013)"""
-    raise NotImplementedYet()
+    FleetService(db, settings).report_position(patrol_car_id, body, user)
 
 
 # ---------------------------------------------------------------- plan change log
