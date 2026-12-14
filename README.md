@@ -57,12 +57,11 @@ aura`). `.env` needs:
 
 ### The online databases
 
-* **The shared Supabase database has the teammates' schema** (checked 2026-12-11). It does not
-  yet have what this branch's RD and SY code needs: `auth_session`, `consent.proof`,
-  `appointment.video_link` (unless `v2_video_link_evidence_retention.sql` was applied), the logged
-  read functions and triggers, and the `healthcare_app` role. Home visits are `Offline` there, as
-  FR v4 says. Until the team applies these objects to it, login and the diagnosis endpoints fail
-  against it; nothing here changes it.
+* **The shared Supabase database has the full schema, RD and SY included** (checked read-only on
+  2026-12-15): every table, column, function, trigger and index matches `design/schema_tables.sql`.
+  Only some constraint names differ (they came from the migrations), and Supabase adds its own
+  `rls_auto_enable()` function. Home visits are `Offline` there, as FR v4 says. The `healthcare_app`
+  role does not exist there (see the next point).
 * **The API connects as the user in `POSTGRES_URI`** (Supabase's `postgres`), not as the
   restricted `healthcare_app` role, so RD-009's "no direct SELECT on clinical tables" is checked
   only by the tests for now. Once the role exists online, give the backend a URI with that role.
@@ -87,10 +86,15 @@ aura`). `.env` needs:
   design/graph_schema.cypher` (it asks for the password).
 * **Migrations.** Schema changes for a database that already exists come in `db/migrations`,
   applied once, in this order: `v2_fr_v3_rules.sql`, `v2_hospital_modality.sql` (both applied on the
-  shared Supabase on 2026-12-10) and `v2_video_link_evidence_retention.sql` (`appointment.video_link`,
-  the evidence retention trigger, DM-004 cascade). There is no migration yet for the RD and SY
-  objects listed above (`auth_session`, `consent.proof`, the logged functions and triggers, the
-  application role); on an existing database they come from `design/schema_tables.sql`.
+  shared Supabase on 2026-12-10), `v2_video_link_evidence_retention.sql` (`appointment.video_link`,
+  the evidence retention trigger, DM-004 cascade; run it again if it was applied before 2026-12-15,
+  because the trigger changed), then `v2_rd_sy.sql` (the RD and SY objects listed above:
+  `auth_session`, `consent.proof`, the logged functions and triggers, their indexes; existing consents
+  get a placeholder proof) followed by `db/init/20_reference_data.sql` (the DM-006 processing
+  purposes). Each file can be run again safely. The application role, `db/init/30_app_role.sql`, is
+  a separate step. Tested 2026-12-15 on a local copy of `main`'s schema with the demo data: the
+  result matches a fresh `schema_tables.sql`, and the RD and SY tests pass on it. The shared
+  Supabase already has everything these files add, so they are for other, older databases.
 * **The seed loads only an empty database** and never changes existing data (see "Synthetic data").
 
 ### Road map and demo data
@@ -199,7 +203,8 @@ workers consume the same queue.
 Agreed 2026-12-08 in FR v3 and kept in the final [`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (the
 confirmed rules and proposed wording are in [`docs/functional_requirement_diff.md`](docs/functional_requirement_diff.md)).
 For an existing v2 database, apply [the migration](db/migrations/v2_fr_v3_rules.sql) once; new volumes
-get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10).
+get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10),
+and so is everything the later ones add (checked 2026-12-15).
 A third one, [`v2_video_link_evidence_retention.sql`](db/migrations/v2_video_link_evidence_retention.sql),
 adds `appointment.video_link` (PAT-002, GFR-011), the `evidence_retention` trigger (DM-001, DM-002) and
 `ON DELETE CASCADE` on `evidence_file.diagnosis_id` (DM-004). Restart the backend after applying it.
