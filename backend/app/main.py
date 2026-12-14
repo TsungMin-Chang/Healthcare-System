@@ -27,7 +27,7 @@ diagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based sc
 * **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists
   its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).
 * **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.
-* **Status:** contract only. Every endpoint except `/health` returns `501 Not Implemented`.
+* **Status:** the OpenAPI contract covers both active endpoints and modules still under development.
 """
 
 TAGS: list[dict[str, Any]] = [
@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
+
     app.openapi = lambda: _openapi(app)  # type: ignore[method-assign]
     return app
 

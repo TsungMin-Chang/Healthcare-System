@@ -24,20 +24,22 @@ from app.workers.jobs import backup, integrity_check, slot_generation, tdx_fetch
 log = logging.getLogger(__name__)
 
 
-def build_scheduler(settings: Settings) -> BlockingScheduler:
+def build_scheduler(settings: Settings, *, slots_only: bool = False) -> BlockingScheduler:
     scheduler = BlockingScheduler(timezone=settings.tz)
     common = {"args": [settings], "max_instances": 1, "coalesce": True}
+    scheduler.add_job(slot_generation.run, CronTrigger(hour=1, minute=0, timezone=settings.tz), id="slot_generation", **common)
+    if slots_only:
+        return scheduler
     scheduler.add_job(tdx_fetch.run, IntervalTrigger(minutes=settings.tdx_fetch_interval_minutes), id="tdx_fetch", **common)
     scheduler.add_job(backup.run, CronTrigger(hour=settings.backup_hour, minute=0), id="daily_backup", **common)
-    scheduler.add_job(slot_generation.run, CronTrigger(hour=1, minute=0), id="slot_generation", **common)
     scheduler.add_job(integrity_check.run, CronTrigger(hour=3, minute=0), id="integrity_check", **common)
     scheduler.add_job(unsigned_records.run, IntervalTrigger(hours=1), id="unsigned_records", **common)
     return scheduler
 
 
-def main() -> None:
+def main(*, slots_only: bool = False) -> None:
     settings = get_settings()
-    scheduler = build_scheduler(settings)
+    scheduler = build_scheduler(settings, slots_only=slots_only)
     for job in scheduler.get_jobs():
         log.info("scheduled %s: %s", job.id, job.trigger)
     try:

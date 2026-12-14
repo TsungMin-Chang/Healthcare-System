@@ -22,8 +22,11 @@ class AuthEvent(StrEnum):  # auth_log.event
 
 
 class Modality(StrEnum):  # appointment / care_request / diagnosis .modality
-    offline = "Offline"  # home visit by a patrol car
-    remote = "Remote"
+    """The three services of FR v4 (PAT-002); the database CHECK accepts exactly these."""
+
+    hospital = "Hospital"  # at the hospital; no patrol car
+    offline = "Offline"    # home care visit: the doctor rides in the patrol car (an emergency is an urgent one, GFR-013)
+    remote = "Remote"      # video call; the appointment carries the hospital system's video_link
 
 
 class AreaType(StrEnum):
@@ -65,6 +68,37 @@ class CoverageType(StrEnum):  # patrol_schedule.coverage_type
 class SlotType(StrEnum):  # doctor_availability / doctor_slot .slot_type
     regular = "regular"
     emergency = "emergency"
+
+
+class SlotSetting(StrEnum):  # doctor_availability / doctor_slot .setting (ADM-002)
+    """Where the doctor works during these hours. NULL in the database: v2 data, either setting."""
+
+    hospital = "hospital"      # hospital appointments and remote diagnosis
+    home_visit = "home_visit"  # the doctor rides in a patrol car
+
+
+# The one place that decides what a home visit is; every service and repository uses these two.
+def is_home_visit(modality: Modality | str) -> bool:
+    """A home care visit (`Offline`): it needs a patrol car, a `home_visit` slot and a patient in the
+    doctor's area. `Hospital` and `Remote` need none of these."""
+    return modality == Modality.offline
+
+
+def slot_setting(home_visit: bool) -> str:
+    """The doctor slot setting a visit needs (GFR-007, ADM-002); slots without a setting fit both."""
+    return (SlotSetting.home_visit if home_visit else SlotSetting.hospital).value
+
+
+class AlertSource(StrEnum):  # emergency_alert.source (RT-005)
+    phone = "phone"    # the patient or a guardian phoned; the administrator entered it
+    doctor = "doctor"  # raised by a doctor (or by the administrator for a doctor)
+
+
+class CallerRelationship(StrEnum):  # emergency_alert.caller_relationship
+    self_ = "self"
+    guardian = "guardian"
+    family = "family"
+    other = "other"
 
 
 class EquipmentStatus(StrEnum):  # car_equipment.status
@@ -113,6 +147,8 @@ class NotificationKind(StrEnum):
     doctor_unavailable = "doctor_unavailable"
     dispatch = "dispatch"
     reassignment = "reassignment"
+    pickup = "pickup"  # v3
+    urgent_assignment = "urgent_assignment"  # v3
     other = "other"
 
 
@@ -125,6 +161,7 @@ class NotificationResponse(StrEnum):
 class PlanTrigger(StrEnum):  # plan_change_log.trigger_type
     traffic = "traffic"
     alert = "alert"
+    urgent_case = "urgent_case"  # v3
     doctor_unavailable = "doctor_unavailable"
     car_unavailable = "car_unavailable"
     manual = "manual"

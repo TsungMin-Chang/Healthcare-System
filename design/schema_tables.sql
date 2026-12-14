@@ -135,8 +135,11 @@ CREATE TABLE doctor_availability (
   start_time TIME NOT NULL,
   end_time TIME NOT NULL,
   slot_type TEXT NOT NULL CHECK (slot_type IN ('regular','emergency')),
+  setting TEXT CHECK (setting IN ('hospital','home_visit')),
+  patrol_car_id INT REFERENCES patrol_car,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK (end_time > start_time)
+  CHECK (end_time > start_time),
+  CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)
 );
 
 CREATE TABLE doctor_slot (  -- -> Neo4j node :TimeSlot
@@ -145,9 +148,13 @@ CREATE TABLE doctor_slot (  -- -> Neo4j node :TimeSlot
   starts_at TIMESTAMPTZ NOT NULL,
   ends_at TIMESTAMPTZ NOT NULL,
   slot_type TEXT NOT NULL CHECK (slot_type IN ('regular','emergency')),
+  setting TEXT CHECK (setting IN ('hospital','home_visit')),
+  patrol_car_id INT REFERENCES patrol_car,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (doctor_id, starts_at),
-  CHECK (ends_at > starts_at)
+  CHECK (ends_at > starts_at),
+  CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END),
+  EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (patrol_car_id IS NOT NULL)
 );
 
 CREATE TABLE resource_unavailability (  -- -> Neo4j node :Unavailability
@@ -202,7 +209,7 @@ CREATE TABLE care_request (
   request_id SERIAL PRIMARY KEY,
   patient_id INT NOT NULL REFERENCES patient,
   location_id INT NOT NULL REFERENCES location,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital')),
   window_start TIMESTAMPTZ NOT NULL,
   window_end TIMESTAMPTZ NOT NULL,
   specialty_code TEXT REFERENCES specialty,
@@ -223,13 +230,16 @@ CREATE TABLE appointment (  -- -> Neo4j node :Appointment
   location_id INT NOT NULL REFERENCES location,
   slot_id BIGINT REFERENCES doctor_slot,
   care_request_id INT REFERENCES care_request,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital')),
   scheduled_start TIMESTAMPTZ NOT NULL,
   scheduled_end TIMESTAMPTZ NOT NULL,
+  video_link TEXT,
   triage_level SMALLINT CHECK (triage_level BETWEEN 1 AND 3),
   status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (scheduled_end > scheduled_start),
+  CHECK (modality = 'Remote' OR video_link IS NULL),
+  CHECK (video_link IS NULL OR video_link ~ '^https://'),
   EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed')),
   EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))
 );
@@ -243,8 +253,14 @@ CREATE TABLE emergency_alert (  -- -> Neo4j node :EmergencyAlert
   raised_by INT NOT NULL REFERENCES app_user,
   reported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dispatched','resolved','cancelled')),
+  source TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone','doctor')),
+  caller_name TEXT,
+  caller_relationship TEXT CHECK (caller_relationship IN ('self','guardian','family','other')),
   appointment_id INT REFERENCES appointment,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  assigned_doctor_id INT REFERENCES doctor,
+  doctor_assigned_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))
 );
 
 CREATE TABLE dispatch (  -- -> Neo4j rel :DISPATCHED
@@ -270,6 +286,20 @@ CREATE TABLE notification (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   read_at TIMESTAMPTZ,
   response TEXT CHECK (response IN ('accepted','rejected','cancelled')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE email_outbox (
+  email_id BIGSERIAL PRIMARY KEY,
+  notification_id BIGINT NOT NULL UNIQUE REFERENCES notification,
+  to_address TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+  attempts SMALLINT NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -398,7 +428,7 @@ CREATE TABLE diagnosis (  -- -> Neo4j rel :TREATED (aggregated)
   patient_id INT NOT NULL REFERENCES patient,
   doctor_id INT NOT NULL REFERENCES doctor,
   appointment_id INT REFERENCES appointment,
-  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote')),
+  modality TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital')),
   diagnosed_at TIMESTAMPTZ NOT NULL,
   symptoms TEXT,
   icd10_code TEXT CHECK (icd10_code ~ '^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$'),
@@ -441,7 +471,7 @@ CREATE TABLE diagnosis_update (
 
 CREATE TABLE evidence_file (
   evidence_id SERIAL PRIMARY KEY,
-  diagnosis_id INT REFERENCES diagnosis,
+  diagnosis_id INT REFERENCES diagnosis ON DELETE CASCADE,
   appointment_id INT REFERENCES appointment,
   uploaded_by INT NOT NULL REFERENCES app_user,
   file_type TEXT NOT NULL CHECK (file_type IN ('video','image')),
@@ -525,6 +555,7 @@ CREATE INDEX ON route USING gist (geom);
 CREATE INDEX ON traffic_event USING gist (geom);
 CREATE INDEX ON patient_location (patient_id) WHERE valid_to IS NULL;
 CREATE INDEX ON appointment (scheduled_start);
+CREATE INDEX ON email_outbox (status, email_id);
 CREATE INDEX ON appointment (patient_id);
 CREATE INDEX ON doctor_slot (doctor_id, starts_at);
 CREATE INDEX ON diagnosis (patient_id, diagnosed_at);
@@ -590,6 +621,25 @@ BEGIN
 END $$;
 CREATE TRIGGER diagnosis_retention BEFORE INSERT OR UPDATE OF diagnosed_at, is_human_trial ON diagnosis
   FOR EACH ROW EXECUTE FUNCTION set_diagnosis_retention();
+
+-- DM-001 / DM-012: evidence files get their own retention date (image or video rule), from the
+-- capture date and the patient's birth date; files of human-trial diagnoses are kept with no end date.
+CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pid INT; trial BOOLEAN := false;
+BEGIN
+  IF NEW.diagnosis_id IS NOT NULL THEN
+    SELECT patient_id, is_human_trial INTO pid, trial FROM diagnosis WHERE diagnosis_id = NEW.diagnosis_id;
+  ELSE
+    SELECT patient_id INTO pid FROM appointment WHERE appointment_id = NEW.appointment_id;
+  END IF;
+  IF trial THEN NEW.retention_until := NULL;
+  ELSE NEW.retention_until := retention_date(NEW.file_type, NEW.captured_at::date,
+         (SELECT birth_date FROM patient WHERE patient_id = pid));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF captured_at, file_type, diagnosis_id, appointment_id ON evidence_file
+  FOR EACH ROW EXECUTE FUNCTION set_evidence_retention();
 
 -- ---------------------------------------------------------------- deletion guard (DM-003)
 CREATE OR REPLACE FUNCTION block_early_delete() RETURNS trigger LANGUAGE plpgsql AS $$

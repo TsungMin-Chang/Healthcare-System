@@ -7,7 +7,7 @@ from ipaddress import IPv4Address, IPv6Address
 from pydantic import AwareDatetime, EmailStr, Field, SecretStr, model_validator
 
 from app.schemas.common import ApiModel, ApiRequest, DayOfWeek, Id, PageQuery, Point, TimeWindowRequest
-from app.schemas.enums import AuthEvent, CrewRole, CrewStatus, EquipmentStatus, PatrolCarStatus, Role, SlotType
+from app.schemas.enums import AuthEvent, CrewRole, CrewStatus, EquipmentStatus, PatrolCarStatus, Role, SlotSetting, SlotType
 
 
 # ---------------------------------------------------------------- specialties
@@ -88,11 +88,18 @@ class DoctorAvailabilityCreate(ApiRequest):
     start_time: time
     end_time: time
     slot_type: SlotType = SlotType.regular
+    setting: SlotSetting = Field(
+        default=SlotSetting.hospital,
+        description="hospital: hospital appointments and remote diagnosis. home_visit: the doctor rides in patrol_car_id.",
+    )
+    patrol_car_id: Id | None = Field(default=None, description="Required for home_visit hours, not allowed otherwise.")
 
     @model_validator(mode="after")
     def _check_times(self):
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be after start_time")
+        if (self.setting == SlotSetting.home_visit) != (self.patrol_car_id is not None):
+            raise ValueError("patrol_car_id is required for home_visit hours and not allowed for hospital hours")
         return self
 
 
@@ -103,6 +110,8 @@ class DoctorAvailabilityRead(ApiModel):
     start_time: time
     end_time: time
     slot_type: SlotType
+    setting: SlotSetting | None = Field(default=None, description="None: hours entered before settings existed (either setting).")
+    patrol_car_id: int | None = None
     updated_at: AwareDatetime
 
 

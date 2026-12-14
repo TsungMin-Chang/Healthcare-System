@@ -21,6 +21,7 @@ CREATE CONSTRAINT trafficevent_key IF NOT EXISTS FOR (n:TrafficEvent) REQUIRE n.
 
 CREATE INDEX timeslot_start IF NOT EXISTS FOR (s:TimeSlot) ON (s.starts_at);
 CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled_start);
+CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() REQUIRE r.patrol_schedule_id IS UNIQUE;
 
 // ---- node and relationship catalogue (for reference; the sync worker creates them)
 // (:Patient {patient_id, birth_year})   <- patient
@@ -32,7 +33,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:PatrolCar {patrol_car_id, plate_number, status})   <- patrol_car
 // (:CrewMember {crew_member_id, role, status})   <- crew_member
 // (:Equipment {equipment_id, name, equipment_type})   <- equipment
-// (:TimeSlot {slot_id, starts_at, ends_at, slot_type})   <- doctor_slot
+// (:TimeSlot {slot_id, starts_at, ends_at, slot_type, setting})   <- doctor_slot
 // (:Unavailability {unavailability_id, starts_at, ends_at})   <- resource_unavailability
 // (:Appointment {appointment_id, scheduled_start, scheduled_end, modality, status, triage_level})   <- appointment
 // (:EmergencyAlert {alert_id, urgency_level, status, reported_at})   <- emergency_alert
@@ -45,7 +46,8 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:Doctor)-[:HAS_SPECIALTY]->(:Specialty)   <- doctor.specialty_code
 // (:Doctor)-[:PRACTICES_IN]->(:Area)   <- doctor.practice_area_id
 // (:Doctor)-[:HAS_SLOT]->(:TimeSlot)   <- doctor_slot.doctor_id
-// (:Doctor)-[:TREATED {first_at, last_at, count}]->(:Patient)   <- diagnosis (aggregated: ids and dates only)
+// (:TimeSlot)-[:IN_CAR]->(:PatrolCar)   <- doctor_slot.patrol_car_id
+// (:Doctor)-[:TREATED {first_at, last_at, count, diagnosis_ids}]->(:Patient)   <- diagnosis (aggregated: ids and dates only)
 // (:Doctor)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.doctor_id
 // (:PatrolCar)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.patrol_car_id
 // (:CrewMember)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.crew_member_id
@@ -60,6 +62,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:Appointment)-[:AT]->(:Location)   <- appointment.location_id
 // (:EmergencyAlert)-[:FOR]->(:Patient)   <- emergency_alert.patient_id
 // (:EmergencyAlert)-[:AT]->(:Location)   <- emergency_alert.location_id
+// (:EmergencyAlert)-[:ASSIGNED_TO]->(:Doctor)   <- emergency_alert.assigned_doctor_id
 // (:EmergencyAlert)-[:DISPATCHED {dispatch_id, status, est_minutes}]->(:PatrolCar)   <- dispatch
 // (:Route)-[:DRIVEN_BY]->(:PatrolCar)   <- route.patrol_car_id
 // (:Route)-[:STOP {route_stop_id, stop_seq, eta}]->(:Appointment)   <- route_stop

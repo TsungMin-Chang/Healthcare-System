@@ -96,12 +96,23 @@ ent('live_edge_speed','spatial',[('way_gid','BIGINT','PK'),('speed_kmh','NUMERIC
 # ---------------------------------------------------------------- scheduling & real-time
 ent('doctor_availability','sched',[('availability_id','SERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
   ('day_of_week','SMALLINT NOT NULL CHECK (day_of_week BETWEEN 0 AND 6)',''),('start_time','TIME NOT NULL',''),('end_time','TIME NOT NULL',''),
-  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
-  extra=['CHECK (end_time > start_time)'])
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",''),
+  ('setting',"TEXT CHECK (setting IN ('hospital','home_visit'))",''),
+  ('patrol_car_id','INT REFERENCES patrol_car','FK')],
+  # ADM-002: hospital hours (hospital appointments, remote diagnosis) or home-visit hours in a named
+  # patrol car. NULL setting = v2 data that predates the rule: usable for either setting.
+  extra=['CHECK (end_time > start_time)',
+         "CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)"])
 ent('doctor_slot','sched',[('slot_id','BIGSERIAL','PK'),('doctor_id','INT NOT NULL REFERENCES doctor','FK'),
   ('starts_at','TIMESTAMPTZ NOT NULL',''),('ends_at','TIMESTAMPTZ NOT NULL',''),
-  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",'')],
-  extra=['UNIQUE (doctor_id, starts_at)','CHECK (ends_at > starts_at)'], graph=N('TimeSlot'))
+  ('slot_type',"TEXT NOT NULL CHECK (slot_type IN ('regular','emergency'))",''),
+  ('setting',"TEXT CHECK (setting IN ('hospital','home_visit'))",''),
+  ('patrol_car_id','INT REFERENCES patrol_car','FK')],
+  # setting and car are copied from doctor_availability. GFR-009: a car carries one doctor at a time.
+  extra=['UNIQUE (doctor_id, starts_at)','CHECK (ends_at > starts_at)',
+         "CHECK (CASE setting WHEN 'home_visit' THEN patrol_car_id IS NOT NULL ELSE patrol_car_id IS NULL END)",
+         'EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (patrol_car_id IS NOT NULL)'],
+  graph=N('TimeSlot'))
 ent('resource_unavailability','sched',[('unavailability_id','SERIAL','PK'),
   ('doctor_id','INT REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
   ('crew_member_id','INT REFERENCES crew_member','FK'),
@@ -124,7 +135,7 @@ ent('car_equipment','sched',[('car_equipment_id','SERIAL','PK'),('patrol_car_id'
   extra=['UNIQUE (patrol_car_id, equipment_id)'], graph=R('CARRIES'))
 ent('care_request','sched',[('request_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
   ('location_id','INT NOT NULL REFERENCES location','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),
   ('window_start','TIMESTAMPTZ NOT NULL',''),('window_end','TIMESTAMPTZ NOT NULL',''),
   ('specialty_code','TEXT REFERENCES specialty','FK'),('preferred_doctor_id','INT REFERENCES doctor','FK'),
   ('notes','TEXT',''),('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','booked','cancelled'))",''),
@@ -134,11 +145,14 @@ ent('appointment','sched',[('appointment_id','SERIAL','PK'),('patient_id','INT N
   ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('patrol_car_id','INT REFERENCES patrol_car','FK'),
   ('location_id','INT NOT NULL REFERENCES location','FK'),('slot_id','BIGINT REFERENCES doctor_slot','FK'),
   ('care_request_id','INT REFERENCES care_request','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),
   ('scheduled_start','TIMESTAMPTZ NOT NULL',''),('scheduled_end','TIMESTAMPTZ NOT NULL',''),
+  ('video_link','TEXT',''),   # PAT-002 / GFR-011: video-call link from the hospital system, remote only
   ('triage_level','SMALLINT CHECK (triage_level BETWEEN 1 AND 3)',''),
   ('status',"TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','confirmed','done','cancelled','rescheduled'))",'')],
   extra=['CHECK (scheduled_end > scheduled_start)',
+         "CHECK (modality = 'Remote' OR video_link IS NULL)",
+         "CHECK (video_link IS NULL OR video_link ~ '^https://')",
          "EXCLUDE USING gist (doctor_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))",
          "EXCLUDE USING gist (patrol_car_id WITH =, tstzrange(scheduled_start, scheduled_end) WITH &&) WHERE (status IN ('requested','confirmed'))"],
   graph=N('Appointment'))
@@ -147,7 +161,17 @@ ent('emergency_alert','sched',[('alert_id','SERIAL','PK'),('patient_id','INT NOT
   ('urgency_level','SMALLINT NOT NULL CHECK (urgency_level BETWEEN 1 AND 3)',''),('description','TEXT NOT NULL',''),
   ('raised_by','INT NOT NULL REFERENCES app_user','FK'),('reported_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
   ('status',"TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dispatched','resolved','cancelled'))",''),
-  ('appointment_id','INT REFERENCES appointment','FK')], graph=N('EmergencyAlert'))
+  ('source',"TEXT NOT NULL DEFAULT 'doctor' CHECK (source IN ('phone','doctor'))",''),
+  ('caller_name','TEXT',''),
+  ('caller_relationship',"TEXT CHECK (caller_relationship IN ('self','guardian','family','other'))",''),
+  ('appointment_id','INT REFERENCES appointment','FK'),
+  ('assigned_doctor_id','INT REFERENCES doctor','FK'),('doctor_assigned_at','TIMESTAMPTZ','')],
+  # GFR-013: the doctor who attends the emergency (the car's own doctor, or one the administrator
+  # assigns); appointment_id is the urgent home-visit appointment created for it.
+  # RT-005: patients report by phone and the administrator enters the alert with the caller.
+  # The API always sets source; rows inserted without one (v2 seed data) count as raised by staff.
+  extra=["CHECK (source <> 'phone' OR (caller_name IS NOT NULL AND caller_relationship IS NOT NULL))"],
+  graph=N('EmergencyAlert'))
 ent('dispatch','sched',[('dispatch_id','SERIAL','PK'),('alert_id','INT NOT NULL REFERENCES emergency_alert','FK'),
   ('patrol_car_id','INT NOT NULL REFERENCES patrol_car','FK'),('proposal_rank','SMALLINT NOT NULL',''),
   ('est_minutes','NUMERIC(6,1) NOT NULL',''),
@@ -159,6 +183,14 @@ ent('notification','sched',[('notification_id','BIGSERIAL','PK'),('recipient_use
   ('kind',"TEXT NOT NULL CHECK (kind IN ('eta_change','doctor_unavailable','dispatch','reassignment','other'))",''),
   ('payload','JSONB NOT NULL',''),('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('read_at','TIMESTAMPTZ',''),
   ('response',"TEXT CHECK (response IN ('accepted','rejected','cancelled'))",'')])
+# RT-008 email: one row per email to send, written in the same transaction as its notification;
+# the email worker sends pending rows by SMTP and records the result (retried like the graph outbox).
+ent('email_outbox','sched',[('email_id','BIGSERIAL','PK'),
+  ('notification_id','BIGINT NOT NULL UNIQUE REFERENCES notification','FK'),
+  ('to_address','TEXT NOT NULL',''),('subject','TEXT NOT NULL',''),('body','TEXT NOT NULL',''),
+  ('status',"TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed'))",''),
+  ('attempts','SMALLINT NOT NULL DEFAULT 0',''),('last_error','TEXT',''),
+  ('created_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),('sent_at','TIMESTAMPTZ','')])
 ent('plan_change_log','sched',[('change_id','BIGSERIAL','PK'),
   ('trigger_type',"TEXT NOT NULL CHECK (trigger_type IN ('traffic','alert','doctor_unavailable','car_unavailable','manual'))",''),
   ('trigger_ref','TEXT',''),('old_plan','JSONB',''),('new_plan','JSONB NOT NULL',''),
@@ -187,7 +219,7 @@ ent('consent','clinical',[('consent_id','SERIAL','PK'),('patient_id','INT NOT NU
   extra=['CHECK (withdrawn_at IS NULL OR withdrawn_at >= given_at)'])
 ent('diagnosis','clinical',[('diagnosis_id','SERIAL','PK'),('patient_id','INT NOT NULL REFERENCES patient','FK'),
   ('doctor_id','INT NOT NULL REFERENCES doctor','FK'),('appointment_id','INT REFERENCES appointment','FK'),
-  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote'))",''),('diagnosed_at','TIMESTAMPTZ NOT NULL',''),
+  ('modality',"TEXT NOT NULL CHECK (modality IN ('Offline','Remote','Hospital'))",''),('diagnosed_at','TIMESTAMPTZ NOT NULL',''),
   ('symptoms','TEXT',''),('icd10_code',"TEXT CHECK (icd10_code ~ '^[A-Z][0-9]{2}(\\.[0-9A-Z]{1,4})?$')",''),
   ('disease_name','TEXT NOT NULL',''),('summary','TEXT',''),('treatment','TEXT',''),
   ('status',"TEXT NOT NULL DEFAULT 'current' CHECK (status IN ('current','past'))",''),
@@ -204,7 +236,7 @@ ent('diagnosis_medication','clinical',[('medication_id','SERIAL','PK'),('diagnos
 ent('diagnosis_update','clinical',[('update_id','SERIAL','PK'),('diagnosis_id','INT NOT NULL REFERENCES diagnosis ON DELETE CASCADE','FK'),
   ('updated_by','INT NOT NULL REFERENCES app_user','FK'),('changed_at','TIMESTAMPTZ NOT NULL DEFAULT now()',''),
   ('previous_status','TEXT',''),('new_status','TEXT',''),('notes','TEXT','')], audit=True)
-ent('evidence_file','clinical',[('evidence_id','SERIAL','PK'),('diagnosis_id','INT REFERENCES diagnosis','FK'),
+ent('evidence_file','clinical',[('evidence_id','SERIAL','PK'),('diagnosis_id','INT REFERENCES diagnosis ON DELETE CASCADE','FK'),
   ('appointment_id','INT REFERENCES appointment','FK'),('uploaded_by','INT NOT NULL REFERENCES app_user','FK'),
   ('file_type',"TEXT NOT NULL CHECK (file_type IN ('video','image'))",''),('storage_uri','TEXT NOT NULL',''),
   ('sha256','CHAR(64) NOT NULL',''),('size_bytes','BIGINT NOT NULL',''),('mime_type','TEXT',''),
@@ -252,6 +284,7 @@ RELS = [
  ('doctor','app_user','login','0..1'),('crew_member','app_user','login','0..1'),('patient','app_user','login','0..1'),
  ('app_user','auth_log','','0..*'),
  ('doctor','doctor_availability','weekly pattern','0..*'),('doctor','doctor_slot','has','0..*'),
+ ('patrol_car','doctor_availability','doctor rides in','0..*'),('patrol_car','doctor_slot','doctor rides in','0..*'),
  ('doctor','resource_unavailability','','0..*'),('patrol_car','resource_unavailability','','0..*'),
  ('crew_member','resource_unavailability','','0..*'),
  ('patrol_car','patrol_schedule','covers','0..*'),('area','patrol_schedule','','0..*'),
@@ -262,9 +295,9 @@ RELS = [
  ('patient','appointment','books','0..*'),('doctor','appointment','attends','0..*'),
  ('patrol_car','appointment','visits','0..*'),('location','appointment','held at','0..*'),
  ('patient','emergency_alert','raises','0..*'),('location','emergency_alert','','0..*'),
- ('appointment','emergency_alert','resolved by','0..1'),
+ ('appointment','emergency_alert','resolved by','0..1'),('doctor','emergency_alert','attends','0..*'),
  ('emergency_alert','dispatch','proposals','0..*'),('patrol_car','dispatch','','0..*'),
- ('app_user','notification','receives','0..*'),('app_user','plan_change_log','approves','0..*'),
+ ('app_user','notification','receives','0..*'),('notification','email_outbox','emailed as','0..1'),('app_user','plan_change_log','approves','0..*'),
  ('patrol_car','route','drives','0..*'),('route','route_stop','ordered stops','1..*'),
  ('location','route_stop','','0..*'),('appointment','route_stop','serves','0..1'),('emergency_alert','route_stop','serves','0..1'),
  ('app_user','traffic_event','reports','0..*'),
@@ -292,7 +325,7 @@ GNODES = {
  'PatrolCar':     ('patrol_car', 'patrol_car_id', ['plate_number','status']),
  'CrewMember':    ('crew_member', 'crew_member_id', ['role','status']),
  'Equipment':     ('equipment', 'equipment_id', ['name','equipment_type']),
- 'TimeSlot':      ('doctor_slot', 'slot_id', ['starts_at','ends_at','slot_type']),
+ 'TimeSlot':      ('doctor_slot', 'slot_id', ['starts_at','ends_at','slot_type','setting']),
  'Unavailability':('resource_unavailability', 'unavailability_id', ['starts_at','ends_at']),
  'Appointment':   ('appointment', 'appointment_id', ['scheduled_start','scheduled_end','modality','status','triage_level']),
  'EmergencyAlert':('emergency_alert', 'alert_id', ['urgency_level','status','reported_at']),
@@ -308,7 +341,8 @@ GRELS = [
  ('Doctor','HAS_SPECIALTY','Specialty','doctor.specialty_code',[]),
  ('Doctor','PRACTICES_IN','Area','doctor.practice_area_id',[]),
  ('Doctor','HAS_SLOT','TimeSlot','doctor_slot.doctor_id',[]),
- ('Doctor','TREATED','Patient','diagnosis (aggregated: ids and dates only)',['first_at','last_at','count']),
+ ('TimeSlot','IN_CAR','PatrolCar','doctor_slot.patrol_car_id',[]),
+ ('Doctor','TREATED','Patient','diagnosis (aggregated: ids and dates only)',['first_at','last_at','count','diagnosis_ids']),
  ('Doctor','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.doctor_id',[]),
  ('PatrolCar','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.patrol_car_id',[]),
  ('CrewMember','HAS_UNAVAILABILITY','Unavailability','resource_unavailability.crew_member_id',[]),
@@ -323,6 +357,7 @@ GRELS = [
  ('Appointment','AT','Location','appointment.location_id',[]),
  ('EmergencyAlert','FOR','Patient','emergency_alert.patient_id',[]),
  ('EmergencyAlert','AT','Location','emergency_alert.location_id',[]),
+ ('EmergencyAlert','ASSIGNED_TO','Doctor','emergency_alert.assigned_doctor_id',[]),
  ('EmergencyAlert','DISPATCHED','PatrolCar','dispatch',['dispatch_id','status','est_minutes']),
  ('Route','DRIVEN_BY','PatrolCar','route.patrol_car_id',[]),
  ('Route','STOP','Appointment','route_stop',['route_stop_id','stop_seq','eta']),
@@ -333,7 +368,7 @@ GRELS = [
 # =============================================================== generators
 order = ['specialty','area','location','clinic','patient','doctor','crew_member','equipment','patrol_car','app_user','auth_log',
  'patient_location','doctor_availability','doctor_slot','resource_unavailability','patrol_schedule','car_crew_assignment',
- 'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','plan_change_log',
+ 'car_equipment','care_request','appointment','emergency_alert','dispatch','notification','email_outbox','plan_change_log',
  'route','route_stop','traffic_event','tdx_section_map','live_edge_speed',
  'processing_purpose','privacy_notice','notice_ack','retention_rule','consent','diagnosis','diagnosis_medication',
  'diagnosis_update','evidence_file','access_log','destruction_request','destruction_log','backup_log','graph_sync_outbox']
@@ -374,6 +409,7 @@ for n in order:
 ddl += [
  'CREATE INDEX ON patient_location (patient_id) WHERE valid_to IS NULL;',
  'CREATE INDEX ON appointment (scheduled_start);',
+ 'CREATE INDEX ON email_outbox (status, email_id);',
  'CREATE INDEX ON appointment (patient_id);',
  'CREATE INDEX ON doctor_slot (doctor_id, starts_at);',
  'CREATE INDEX ON diagnosis (patient_id, diagnosed_at);',
@@ -423,6 +459,25 @@ BEGIN
 END $$;
 CREATE TRIGGER diagnosis_retention BEFORE INSERT OR UPDATE OF diagnosed_at, is_human_trial ON diagnosis
   FOR EACH ROW EXECUTE FUNCTION set_diagnosis_retention();
+
+-- DM-001 / DM-012: evidence files get their own retention date (image or video rule), from the
+-- capture date and the patient's birth date; files of human-trial diagnoses are kept with no end date.
+CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pid INT; trial BOOLEAN := false;
+BEGIN
+  IF NEW.diagnosis_id IS NOT NULL THEN
+    SELECT patient_id, is_human_trial INTO pid, trial FROM diagnosis WHERE diagnosis_id = NEW.diagnosis_id;
+  ELSE
+    SELECT patient_id INTO pid FROM appointment WHERE appointment_id = NEW.appointment_id;
+  END IF;
+  IF trial THEN NEW.retention_until := NULL;
+  ELSE NEW.retention_until := retention_date(NEW.file_type, NEW.captured_at::date,
+         (SELECT birth_date FROM patient WHERE patient_id = pid));
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF captured_at, file_type, diagnosis_id, appointment_id ON evidence_file
+  FOR EACH ROW EXECUTE FUNCTION set_evidence_retention();
 
 -- ---------------------------------------------------------------- deletion guard (DM-003)
 CREATE OR REPLACE FUNCTION block_early_delete() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -480,7 +535,8 @@ cy = ['// Neo4j graph schema v2, generated by model.py.',
 for lab,(tbl,key,props) in GNODES.items():
     cy.append(f'CREATE CONSTRAINT {lab.lower()}_key IF NOT EXISTS FOR (n:{lab}) REQUIRE n.{key} IS UNIQUE;')
 cy += ['', 'CREATE INDEX timeslot_start IF NOT EXISTS FOR (s:TimeSlot) ON (s.starts_at);',
-       'CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled_start);', '',
+       'CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled_start);',
+       'CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() REQUIRE r.patrol_schedule_id IS UNIQUE;', '',
        '// ---- node and relationship catalogue (for reference; the sync worker creates them)']
 for lab,(tbl,key,props) in GNODES.items():
     cy.append(f'// (:{lab} {{{key}, {", ".join(props)}}})   <- {tbl}')

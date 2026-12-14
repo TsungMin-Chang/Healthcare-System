@@ -7,7 +7,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from app.schemas.briefs import CrewBrief, DoctorBrief, PatrolCarBrief
 from app.schemas.common import ApiModel, ApiRequest, Id, PageQuery, QueryModel
-from app.schemas.enums import AppointmentStatus, CareRequestStatus, Modality, SlotType, UrgencyLevel
+from app.schemas.enums import AppointmentStatus, CareRequestStatus, Modality, SlotSetting, SlotType, UrgencyLevel
 from app.schemas.spatial import LocationRead
 
 
@@ -69,6 +69,8 @@ class SlotRead(ApiModel):
     starts_at: AwareDatetime
     ends_at: AwareDatetime
     slot_type: SlotType
+    setting: SlotSetting | None = Field(default=None, description="hospital or home_visit; None: v2 data, either setting.")
+    patrol_car_id: int | None = Field(default=None, description="The car the doctor rides in (home_visit slots).")
     is_free: bool
 
 
@@ -116,7 +118,7 @@ class PatrolCarCandidateQuery(QueryModel):
 
 
 class BookingOption(ApiModel):
-    option_id: str = Field(description="Opaque, stable key; send it back to book.", examples=["d12-s3401-c3"])
+    option_id: str = Field(description="Stable display key. Submit the doctor, slot and optional car IDs to book.", examples=["d12-s3401-c3"])
     rank: int
     kind: Literal["as_requested", "alternative"]
     alternative_reason: Literal["other_time_same_doctor", "other_doctor_same_time", "other_time_other_doctor"] | None = None
@@ -133,8 +135,12 @@ class BookingOptionList(GraphFreshness):
     no_match_reason: str | None = Field(default=None, description="Why nothing matched the requested time, if so.")
 
 
+OPTION_SEARCH_DAYS = 3
+MAX_RESCHEDULE_DAYS = 14
+
+
 class AlternativesQuery(QueryModel):
-    search_days: int = Field(default=3, ge=0, le=14, description="How far around the original time to look.")
+    search_days: int = Field(default=OPTION_SEARCH_DAYS, ge=0, le=MAX_RESCHEDULE_DAYS, description="How far around the original time to look.")
 
 
 # ---------------------------------------------------------------- appointments (GFR-011, ADM-001)
@@ -150,6 +156,18 @@ class AppointmentCreate(ApiRequest):
 class AppointmentUpdate(ApiRequest):
     status: AppointmentStatus | None = None
     triage_level: UrgencyLevel | None = None
+    slot_id: Id | None = Field(default=None, description="Choose a replacement slot from the alternatives.")
+    doctor_id: Id | None = Field(default=None, description="Defaults to the original doctor.")
+    patrol_car_id: Id | None = Field(default=None, description="Defaults to the original car for a home visit.")
+
+    @model_validator(mode="after")
+    def _check_reschedule(self):
+        if self.slot_id is None:
+            if self.doctor_id is not None or self.patrol_car_id is not None or self.status == AppointmentStatus.rescheduled:
+                raise ValueError("Rescheduling requires slot_id.")
+        elif self.status not in (None, AppointmentStatus.rescheduled):
+            raise ValueError("A replacement slot cannot be combined with another status change.")
+        return self
 
 
 class AppointmentRead(ApiModel):
@@ -164,9 +182,21 @@ class AppointmentRead(ApiModel):
     modality: Modality
     scheduled_start: AwareDatetime
     scheduled_end: AwareDatetime
+    video_link: str | None = Field(default=None, description="v3: video-call link from the hospital system (remote only).")
     triage_level: UrgencyLevel | None = None
     status: AppointmentStatus
     updated_at: AwareDatetime
+
+
+class CrewAppointmentRead(ApiModel):
+    """Visit information for crew working on the appointment's patrol car."""
+
+    appointment_id: int
+    patrol_car: PatrolCarBrief
+    location: LocationRead
+    scheduled_start: AwareDatetime
+    scheduled_end: AwareDatetime
+    status: AppointmentStatus
 
 
 class AppointmentFilter(PageQuery):
