@@ -1,7 +1,9 @@
 # Run from any directory using PowerShell while Docker Desktop is running.
 # A fresh, uniquely named Compose project is removed at the end of the run.
 # -Demo runs backend/scripts/demo_walkthrough.py (prints every database feature step by step) instead of the tests.
-param([switch]$Demo)
+# -Roads loads db/roads/hsinchu_roads.sql before the seed, so route planning (SD-003) and re-planning
+#   (RT-003, RT-007) run on real roads. Build the file first: python db/roads/osm_to_pgrouting.py
+param([switch]$Demo, [switch]$Roads)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $project = 'adb-gfr-test-' + [guid]::NewGuid().ToString('N').Substring(0, 10)
@@ -42,6 +44,11 @@ try {
         [Environment]::SetEnvironmentVariable($key, $overrides[$key], 'Process')
     }
     Invoke-TestCompose up -d --build backend mailpit
+    if ($Roads) {
+        if (-not (Test-Path 'db/roads/hsinchu_roads.sql')) { throw 'db/roads/hsinchu_roads.sql is missing; run db/roads/osm_to_pgrouting.py first' }
+        Invoke-TestCompose cp db/roads/hsinchu_roads.sql postgres:/tmp/gfr_roads.sql
+        Invoke-TestCompose exec -T postgres psql -q -U healthcare -d healthcare_gfr_test -v ON_ERROR_STOP=1 -f /tmp/gfr_roads.sql
+    }
     Invoke-TestCompose cp db/seed/seed_synthetic.sql postgres:/tmp/gfr_seed.sql
     Invoke-TestCompose exec -T postgres psql -q -U healthcare -d healthcare_gfr_test -v ON_ERROR_STOP=1 -f /tmp/gfr_seed.sql
     if ($Demo) {

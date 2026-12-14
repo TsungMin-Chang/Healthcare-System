@@ -841,7 +841,10 @@ def test_rt_009_010_car_unavailable_visits_are_reassigned_or_offered_alternative
             assert response.status_code == 201, response.text
             moved = response.json()
             assert moved["appointment"]["patrol_car_id"] == target and moved["from_patrol_car_id"] == car
-            assert moved["to_route"] is None and moved["route_note"]   # the test seed has no road network
+            if has_roads(engine):   # the receiving car's day is planned again with the visit
+                assert moved["to_route"]["patrol_car_id"] == target, moved["to_route"]
+            else:                   # no road map loaded: no route can be planned
+                assert moved["to_route"] is None and moved["route_note"]
             assert api.get(f"/api/plan-changes/{moved['plan_change_id']}").json()["new_plan"]["patrol_car_id"] == target
         else:
             assert proposal["not_reassignable_reason"]
@@ -952,7 +955,7 @@ def test_gfr_013_emergency_doctor_rides_in_the_dispatched_car(stack):
 
 # ---------------------------------------------------------------- RT-002 ... RT-007, RT-013 (no road map in the test stack)
 def test_rt_002_004_report_list_and_clear_a_traffic_event(stack):
-    _, _, _, api, worker = stack
+    _, engine, _, api, worker = stack
     response = api.post("/api/traffic-events", json={
         "event_type": "accident", "is_blocked": True, "geometry": {"type": "Point", "coordinates": [120.968, 24.806]},
         "ends_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat()})
@@ -965,7 +968,9 @@ def test_rt_002_004_report_list_and_clear_a_traffic_event(stack):
     assert event_id in {e["traffic_event_id"] for e in active}
     layer = api.get("/api/traffic-impacts").json()
     [feature] = [f for f in layer["features"] if f["properties"]["traffic_event_id"] == event_id]
-    assert feature["geometry"]["type"] == "Point" and "affected_route_ids" in feature["properties"]
+    # with the road map a reported point is saved as its nearest road segment
+    assert feature["geometry"]["type"] == ("LineString" if has_roads(engine) else "Point")
+    assert "affected_route_ids" in feature["properties"]
     status = api.get("/api/traffic-feed/status").json()
     assert status["source"] in ("none", "tdx") and status["interval_minutes"] >= 1
 
@@ -1037,7 +1042,11 @@ def test_rt_006_007_dispatch_proposes_cars_with_a_doctor_and_crew_follows_it(sta
         assert response.status_code == 200, response.text
         confirmed = response.json()
         assert confirmed["dispatch"]["status"] == "confirmed" and confirmed["plan_change_id"]
-        assert confirmed["route"] is None   # the test stack has no road map
+        if has_roads(stack[1]):   # RT-007: a new route version with the emergency as the first stop
+            assert confirmed["route"]["reason"] == "emergency", confirmed["route"]
+            assert [s["alert_id"] for s in confirmed["route"]["stops"] if s["alert_id"]][:1] == [alert_id]
+        else:
+            assert confirmed["route"] is None   # no road map loaded: no route can be planned
         assert api.get(f"/api/emergency-alerts/{alert_id}").json()["status"] == "dispatched"
         assert api.get(f"/api/patrol-cars/{car}").json()["status"] == "en_route"
         statuses = {d["dispatch_id"]: d["status"] for d in api.get(f"/api/emergency-alerts/{alert_id}/dispatches").json()}
@@ -1076,3 +1085,97 @@ def test_rt_013_car_positions_for_the_live_map(stack, car_with_doctor_now):
     assert feature["geometry"]["coordinates"] == point["coordinates"]
     assert feature["properties"]["status"] == "en_route" and feature["properties"]["last_seen_at"]
     drain(worker)
+
+
+# ---------------------------------------------------------------- SD-003 and RT-003 on the real road map
+def has_roads(engine) -> bool:
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT to_regclass('ways') IS NOT NULL")).scalar_one()
+
+
+@pytest.fixture
+def roads(stack):
+    """Skip unless db/roads/hsinchu_roads.sql was loaded before the seed (run_gfr_integration.ps1 -Roads)."""
+    if not has_roads(stack[1]):
+        pytest.skip("No road network: build db/roads/hsinchu_roads.sql and run with -Roads")
+
+
+def test_sd_003_plan_a_car_day_on_real_roads(stack, roads):
+    settings, engine, _, api, worker = stack
+    with engine.connect() as conn:
+        visit = conn.execute(text("""
+            SELECT a.appointment_id, (a.scheduled_start AT TIME ZONE :tz)::date AS day, ar.area_id
+              FROM appointment a JOIN location l ON l.location_id = a.location_id
+              JOIN area ar ON ar.area_type = 'patrol' AND ST_Covers(ar.geom, l.geom)
+             WHERE a.appointment_id = :id ORDER BY ar.area_id LIMIT 1"""),
+            {"id": route_demo_visit(engine), "tz": settings.app_timezone}).one()
+    body = {"route_date": visit.day.isoformat(), "area_id": visit.area_id, "patrol_car_id": 1}
+    response = api.post("/api/routes", json=body)
+    assert response.status_code == 201, response.text
+    route = response.json()
+    assert route["reason"] == "planned" and route["is_active"]
+    visits = [s for s in route["stops"] if s["appointment_id"]]
+    assert visit.appointment_id in {s["appointment_id"] for s in visits}
+    assert visits and all(s["reachable"] for s in visits) and not route["unreachable"]
+    assert all("stop_type" not in s and "trip_id" not in s for s in route["stops"])   # FR v4: no pickups
+    etas = [datetime.fromisoformat(s["eta"]) for s in route["stops"] if s["eta"]]
+    assert etas == sorted(etas)
+    assert route["geometry"]["type"] == "LineString" and len(route["geometry"]["coordinates"]) > 2
+    assert route["distance_km"] > 0 and route["est_minutes"] > 0
+
+    again = api.post("/api/routes", json=body)   # planning again makes a new version
+    assert again.status_code == 201, again.text
+    assert (again.json()["version"], again.json()["supersedes_route_id"]) == (route["version"] + 1, route["route_id"])
+    assert api.get(f"/api/routes/{route['route_id']}").json()["is_active"] is False
+    drain(worker)
+
+
+def test_rt_003_blocked_road_replans_only_the_routes_on_it(stack, roads):
+    settings, engine, _, api, worker = stack
+    today = {"tz": settings.app_timezone}
+    with engine.connect() as conn:
+        target = conn.execute(text("""
+            SELECT r.route_id, r.patrol_car_id
+              FROM route r
+              JOIN route_stop s ON s.route_id = r.route_id AND s.arrived_at IS NULL AND s.reachable
+              JOIN appointment a ON a.appointment_id = s.appointment_id
+                   AND a.status IN ('requested', 'confirmed') AND a.scheduled_end > now() + interval '30 minutes'
+             WHERE r.is_active AND r.route_date = (now() AT TIME ZONE :tz)::date AND r.geom IS NOT NULL
+             GROUP BY r.route_id, r.patrol_car_id ORDER BY count(*) DESC, r.route_id LIMIT 1"""), today).one_or_none()
+        if target is None:
+            pytest.skip("No route has visits left today (the seed's visits end in the afternoon)")
+        # a road segment the route drives along, near the middle of the route
+        road = conn.execute(text("""
+            SELECT ST_X(e.mid) AS lon, ST_Y(e.mid) AS lat
+              FROM route r,
+                   LATERAL (SELECT ST_LineInterpolatePoint(w.the_geom, 0.5) AS mid, w.length_m
+                              FROM ways w WHERE ST_DWithin(w.the_geom, r.geom, 0.00005)) AS e
+             WHERE r.route_id = :r AND e.length_m > 50 AND ST_DWithin(r.geom, e.mid, 0.000005)
+             ORDER BY abs(ST_LineLocatePoint(r.geom, e.mid) - 0.5) LIMIT 1"""), {"r": target.route_id}).one()
+        active_before = set(conn.execute(text(
+            "SELECT route_id FROM route WHERE is_active AND route_date = (now() AT TIME ZONE :tz)::date"), today).scalars())
+
+    response = api.post("/api/traffic-events", json={
+        "event_type": "roadblock", "is_blocked": True,
+        "geometry": {"type": "Point", "coordinates": [road.lon, road.lat]},
+        "ends_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat()})
+    assert response.status_code == 201, response.text
+    event_id = response.json()["traffic_event_id"]
+    try:   # the re-plan runs as a background task after the answer; TestClient waits for it
+        changes = api.get("/api/plan-changes", params={"trigger_type": "traffic", "limit": 100}).json()["items"]
+        replanned = {c["old_plan"]["route_id"]: c["new_plan"]["route_id"] for c in changes
+                     if c["trigger_ref"] == f"traffic_event:{event_id}"}
+        assert target.route_id in replanned, changes
+        new = api.get(f"/api/routes/{replanned[target.route_id]}").json()
+        assert (new["reason"], new["is_active"], new["supersedes_route_id"]) == ("traffic", True, target.route_id)
+        with engine.connect() as conn:
+            for old_id in replanned:   # every re-planned route used the blocked road
+                assert conn.execute(text("""
+                    SELECT ST_DWithin(r.geom, e.geom, 0.00031) FROM route r, traffic_event e
+                     WHERE r.route_id = :r AND e.traffic_event_id = :e"""), {"r": old_id, "e": event_id}).scalar_one(), old_id
+            still_active = set(conn.execute(text(
+                "SELECT route_id FROM route WHERE is_active AND route_id = ANY(:ids)"), {"ids": list(active_before)}).scalars())
+        assert still_active == active_before - set(replanned)   # the other routes were left alone
+    finally:
+        api.patch(f"/api/traffic-events/{event_id}", json={"ends_at": datetime.now(UTC).isoformat()})
+        drain(worker)
