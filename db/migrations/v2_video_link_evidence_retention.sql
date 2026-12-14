@@ -5,7 +5,8 @@
 -- * PAT-002 / GFR-011: appointment.video_link, the video-call link from the hospital system for a
 --   remote appointment (the system stores and shows it; it does not run video calls itself).
 -- * DM-001 / DM-002 / DM-012: evidence files get their retention date from the image/video rule
---   (trigger evidence_retention), like diagnoses already do. Existing rows are recomputed once.
+--   (trigger evidence_retention), counted from `stored_at`, like diagnoses already do. Existing rows are
+--   recomputed once.
 -- * DM-004: destroying a diagnosis also removes its evidence rows (ON DELETE CASCADE) instead of
 --   failing. The DM-003 guard still blocks deleting any evidence file whose retention has not ended.
 BEGIN;
@@ -18,22 +19,25 @@ ALTER TABLE appointment DROP CONSTRAINT IF EXISTS appointment_video_link_https_c
 ALTER TABLE appointment ADD CONSTRAINT appointment_video_link_https_check
     CHECK (video_link IS NULL OR video_link ~ '^https://');
 
-CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE pid INT; trial BOOLEAN := false;
+-- Same function and trigger as design/schema_tables.sql: the rule for the file type, counted from when the
+-- file was stored; human-trial evidence has no end date. SECURITY DEFINER: the application role
+-- (db/init/30_app_role.sql) cannot read diagnosis.is_human_trial.
+CREATE OR REPLACE FUNCTION set_evidence_retention() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE pid INT; trial BOOLEAN;
 BEGIN
-  IF NEW.diagnosis_id IS NOT NULL THEN
-    SELECT patient_id, is_human_trial INTO pid, trial FROM diagnosis WHERE diagnosis_id = NEW.diagnosis_id;
-  ELSE
-    SELECT patient_id INTO pid FROM appointment WHERE appointment_id = NEW.appointment_id;
-  END IF;
+  SELECT coalesce(d.patient_id, a.patient_id), coalesce(d.is_human_trial, false) INTO pid, trial
+  FROM (SELECT 1) one
+  LEFT JOIN diagnosis d ON d.diagnosis_id = NEW.diagnosis_id
+  LEFT JOIN appointment a ON a.appointment_id = NEW.appointment_id;
   IF trial THEN NEW.retention_until := NULL;
-  ELSE NEW.retention_until := retention_date(NEW.file_type, NEW.captured_at::date,
+  ELSE NEW.retention_until := retention_date(NEW.file_type, coalesce(NEW.stored_at, now())::date,
          (SELECT birth_date FROM patient WHERE patient_id = pid));
   END IF;
   RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS evidence_retention ON evidence_file;
-CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF captured_at, file_type, diagnosis_id, appointment_id ON evidence_file
+CREATE TRIGGER evidence_retention BEFORE INSERT OR UPDATE OF diagnosis_id, appointment_id, file_type ON evidence_file
   FOR EACH ROW EXECUTE FUNCTION set_evidence_retention();
 
 -- recompute the date of existing evidence files once (fires the trigger; same rule the seed used)

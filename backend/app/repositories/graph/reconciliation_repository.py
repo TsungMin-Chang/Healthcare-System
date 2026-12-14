@@ -9,7 +9,7 @@ EndpointPair = tuple[str | None, int | str | None, str | None, int | str | None]
 
 
 class ReconciliationGraphRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 

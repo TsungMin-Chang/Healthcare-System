@@ -24,6 +24,11 @@ backups/
 *.backup
 *.sql.gz
 
+# Development TLS files (they live in the `certs` volume; a copied CA certificate stays local)
+certs/
+dev-ca.crt
+*.key
+
 # Road network extracts for osm2pgrouting (large, downloadable)
 *.osm
 *.osm.pbf

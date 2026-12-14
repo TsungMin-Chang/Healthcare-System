@@ -694,6 +694,10 @@ for e in evidence:
             consents.append(dict(patient_id=pid, appointment_id=e['appointment_id'], given_by_name=P[pid]['full_name'], relationship='self',
                                  method='checkbox', consent_type='recording', purpose_code='remote_recording', given_at=T(-10, 600), withdrawn_at=None))
 
+# consent.proof (RD-006): what was signed, ticked or scanned. Set after the random draws, so the other rows stay the same.
+for c in consents:
+    c['proof'] = f"Synthetic consent ({c['method']}) given by {c['given_by_name']}."
+
 acks = []
 for p in patients:
     acks.append(dict(patient_id=p['patient_id'], notice_version=1, acknowledged_at=T(-160 + p['patient_id'], 600)))
@@ -1036,7 +1040,7 @@ insert('plan_change_log', ['trigger_type', 'trigger_ref', 'old_plan', 'new_plan'
 
 emit('-- clinical records and compliance (diagnosis.retention_until is set by the schema trigger)')
 insert('notice_ack', ['patient_id', 'notice_version', 'acknowledged_at'], acks)
-insert('consent', ['patient_id', 'appointment_id', 'consent_type', 'purpose_code', 'given_by_name', 'relationship', 'method', 'given_at', 'withdrawn_at'], consents)
+insert('consent', ['patient_id', 'appointment_id', 'consent_type', 'purpose_code', 'given_by_name', 'relationship', 'method', 'proof', 'given_at', 'withdrawn_at'], consents)
 insert('diagnosis', ['diagnosis_id', 'patient_id', 'doctor_id', 'appointment_id', 'modality', 'diagnosed_at', 'symptoms', 'icd10_code',
                      'disease_name', 'summary', 'treatment', 'status', 'identity_check_method', 'record_hash', 'signature_type',
                      'doctor_signature', 'signed_at', 'is_human_trial'], diagnoses)

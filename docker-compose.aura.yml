@@ -6,12 +6,9 @@ x-app-env: &app-env
   APP_ENV: ${APP_ENV:-development}
   APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Taipei}
   TZ: ${APP_TIMEZONE:-Asia/Taipei}
-  POSTGRES_HOST: ${APP_DB_HOST:?set the v2 Supabase host}
-  POSTGRES_PORT: "${APP_DB_PORT:-5432}"
-  POSTGRES_DB: ${APP_DB_NAME:-postgres}
-  POSTGRES_USER: ${APP_DB_USER:?set the v2 Supabase user}
-  POSTGRES_PASSWORD: ${APP_DB_PASSWORD:?set the v2 Supabase password}
-  POSTGRES_SSLMODE: ${APP_DB_SSLMODE:-require}
+  # The v2 Supabase session pooler, e.g. postgresql://postgres.<ref>:<password>@<host>:5432/postgres
+  # (sslmode=require unless the URI asks for more; SY-003).
+  POSTGRES_URI: ${POSTGRES_URI:?set the v2 Supabase connection URI}
   NEO4J_URI: ${NEO4J_URI:?set the v2 Aura URI}
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}

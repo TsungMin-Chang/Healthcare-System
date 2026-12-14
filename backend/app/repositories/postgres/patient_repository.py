@@ -40,6 +40,13 @@ class PatientRepository(PostgresRepository):
             text(f"SELECT {PATIENT_COLUMNS} FROM patient p WHERE p.patient_id = :id"), {"id": patient_id}
         ).one_or_none()
 
+    def mark_identity_verified(self, patient_id: int) -> None:
+        """RD-004: the doctor confirmed the patient's identity before saving a diagnosis."""
+        self.session.execute(
+            text("UPDATE patient SET identity_verified_at = now(), updated_at = now() WHERE patient_id = :id"),
+            {"id": patient_id},
+        )
+
     def search(
         self, q: str | None, limit: int, offset: int, doctor_id: int | None = None
     ) -> tuple[list[Row], int]:

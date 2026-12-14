@@ -27,6 +27,8 @@ def run_query_api(settings: Settings, statement: str, parameters: dict[str, Any]
     port = origin.port if origin is not None else (443 if tls else 7474)
     credentials = f"{settings.neo4j_user}:{settings.neo4j_password.get_secret_value()}"
     authorization = b64encode(credentials.encode()).decode("ascii")
+    if not settings.neo4j_database:   # the HTTP path names the database; Bolt can use the home database
+        raise ApiError(502, "graph_query_api_unavailable", "Set NEO4J_DATABASE to use the Neo4j Query API.")
     path = f"/db/{quote(settings.neo4j_database, safe='')}/query/v2"
     connection = connection_type(host, port, timeout=settings.db_connect_timeout_seconds)
     try:

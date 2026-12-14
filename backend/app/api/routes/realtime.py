@@ -4,11 +4,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from neo4j import Driver
+from sqlalchemy.orm import Session
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
 from app.api.session import AppSettings, CurrentUser, DbSession, SessionFactory
+from app.core.database import get_db_session
 from app.core.errors import problem_responses
 from app.core.graph import get_graph_driver
+from app.core.timeutils import now_in
 from app.schemas.common import Page, PathId
 from app.schemas.realtime import (
     CrewDispatchRead,
@@ -46,17 +49,24 @@ from app.schemas.realtime import (
     TrafficFeedStatus,
     TrafficImpactCollection,
 )
-from app.core.timeutils import now_in
 from app.services.dispatch_service import DispatchService
 from app.services.emergency_service import EmergencyService
 from app.services.fleet_service import FleetService
 from app.services.realtime_service import RealtimeService
+from app.services.plan_change_service import PlanChangeLog
 from app.services.traffic_service import TrafficService, reroute_after_event
 from app.workers.jobs import tdx_fetch
 
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
 
 GraphDriver = Annotated[Driver, Depends(get_graph_driver)]
+
+
+def get_plan_change_log(session: Annotated[Session, Depends(get_db_session)]) -> PlanChangeLog:
+    return PlanChangeLog(session)
+
+
+PlanChanges = Annotated[PlanChangeLog, Depends(get_plan_change_log)]
 
 
 # ---------------------------------------------------------------- traffic
@@ -334,12 +344,15 @@ def update_patrol_car_position(
 
 # ---------------------------------------------------------------- plan change log
 @router.get("/plan-changes", dependencies=[allow(A)])
-def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()], db: DbSession, settings: AppSettings) -> Page[PlanChangeRead]:
-    """History of real-time plan changes: trigger, old/new plan, approver, time; newest first. (SY-001)"""
-    return RealtimeService(db, settings).list_plan_changes(filters)
+def list_plan_changes(filters: Annotated[PlanChangeFilter, Query()], log: PlanChanges) -> Page[PlanChangeRead]:
+    """History of real-time plan changes, newest first: trigger, old/new plan, approver, time. (SY-001)
+
+    `approved_by` null = applied automatically by the system. The log is append-only.
+    """
+    return log.list(filters)
 
 
 @router.get("/plan-changes/{change_id}", dependencies=[allow(A)], responses=problem_responses(404))
-def get_plan_change(change_id: PathId, db: DbSession, settings: AppSettings) -> PlanChangeRead:
+def get_plan_change(change_id: PathId, log: PlanChanges) -> PlanChangeRead:
     """One plan change with its old and new plan snapshots. (SY-001)"""
-    return RealtimeService(db, settings).get_plan_change(change_id)
+    return log.get(change_id)

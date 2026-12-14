@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ADB Mobile Healthcare API",
-    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Status:** the OpenAPI contract covers both active endpoints and modules still under development.\n",
+    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).\n* **Status:** the OpenAPI contract covers both active endpoints and modules still under development;\n  endpoints not built yet return `501 Not Implemented`.\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -47,7 +47,7 @@
           "Auth"
         ],
         "summary": "Exchange username and password for a bearer token",
-        "description": "Verifies the Argon2 hash in `app_user`, rejects inactive users, and writes an\n`auth_log` row for both successful and failed attempts.\n\n**Requirements:** SY-002\n\n**Access:** public",
+        "description": "Verifies the Argon2 hash in `app_user` and refuses deactivated accounts. Every attempt is\nwritten to `auth_log`. After repeated failures for one username, attempts are refused with\n429 for a while (`LOGIN_MAX_FAILURES` within `LOGIN_LOCKOUT_MINUTES`). The token is valid until\n`expires_at` or logout, whichever comes first.\n\n**Requirements:** SY-002\n\n**Access:** public",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -89,6 +89,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many failed attempts; retry after the number of seconds in `Retry-After`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -101,7 +111,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "End the session and log the logout; the client discards the token",
+        "summary": "End the session: the token stops working immediately, and the logout is logged",
         "description": "**Requirements:** SY-002\n\n**Roles:** any authenticated user",
         "operationId": "logout",
         "responses": {
@@ -274,7 +284,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -356,7 +366,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -443,7 +453,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -548,7 +558,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -648,7 +658,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -754,7 +764,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -871,7 +881,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1000,7 +1010,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1080,7 +1090,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1165,7 +1175,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1267,7 +1277,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1356,7 +1366,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1450,7 +1460,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1618,7 +1628,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1700,7 +1710,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1795,7 +1805,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1899,7 +1909,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1985,7 +1995,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2154,7 +2164,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2274,7 +2284,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2358,7 +2368,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2522,7 +2532,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2609,7 +2619,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2745,7 +2755,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2840,7 +2850,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2984,7 +2994,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3070,7 +3080,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3174,7 +3184,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3280,7 +3290,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3388,7 +3398,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3484,7 +3494,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3582,7 +3592,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3830,7 +3840,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3926,7 +3936,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4033,7 +4043,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4156,7 +4166,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4288,7 +4298,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4478,7 +4488,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4579,7 +4589,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4675,7 +4685,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4815,7 +4825,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4901,7 +4911,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4999,7 +5009,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5045,10 +5055,10 @@
     "/api/patients/{patient_id}/diagnoses": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "A patient's diagnoses in time order (remote first) with doctor, treatment, medication, evidence and viewers",
-        "description": "Reads through the logged `SECURITY DEFINER` function so each record read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
+        "summary": "A patient's diagnoses in time order with doctor, treatment, medication, evidence and viewers",
+        "description": "All three services, or one with `modality` (`Hospital`, `Offline` = home care visit, `Remote`); `Remote` is the\ncourse spec query \"all remote diagnoses in time order\". Remote diagnoses carry their\nappointment's `video_link`. Reads through the logged `SECURITY DEFINER` function so each\nrecord read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\nA refused request is logged as a denied view of each of the patient's diagnoses.\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
         "operationId": "get_patient_diagnoses",
         "security": [
           {
@@ -5079,10 +5089,10 @@
                   "type": "null"
                 }
               ],
-              "description": "RD-001 lists remote diagnoses first; filter here.",
+              "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order.",
               "title": "Modality"
             },
-            "description": "RD-001 lists remote diagnoses first; filter here."
+            "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order."
           },
           {
             "name": "status",
@@ -5123,7 +5133,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5178,10 +5188,10 @@
     "/api/diagnoses": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "Record a remote diagnosis linked to an appointment",
-        "description": "Requires an identity check method (RD-004) and an active diagnosis consent (DM-007,\n409 `consent_required` otherwise). The doctor comes from the token. `retention_until`\nis set by the database trigger (DM-001). The record starts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
+        "summary": "Record the diagnosis of a hospital, home visit or remote appointment",
+        "description": "The service comes from the appointment (`modality` may be left out; a different one is\n409 `modality_mismatch`). Every diagnosis needs an identity check method (RD-004): in person\nfor hospital and home visits, an ID document on the video call for remote ones. A remote\ndiagnosis also needs the patient's telemedicine consent (`consent_type` `diagnosis`) given\nbefore the call and still active (409 `consent_required`); hospital and home visits rely on\nthe hospital's normal consent. The doctor comes from the token and must be the\nappointment's doctor. One diagnosis per appointment (409 `diagnosis_exists`); the\nappointment must be for this patient (409 `appointment_mismatch`) and not cancelled.\n`retention_until` is set by the database trigger (DM-001). The record starts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
         "operationId": "create_diagnosis",
         "requestBody": {
           "content": {
@@ -5215,7 +5225,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5284,7 +5294,7 @@
     "/api/diagnoses/{diagnosis_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Get one diagnosis (logged read)",
         "description": "**Requirements:** RD-001, RD-007, RD-009\n\n**Roles:** doctor, patient",
@@ -5328,7 +5338,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5380,10 +5390,10 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Edit an unsigned diagnosis; signed records return 409 `record_signed`",
-        "description": "**Requirements:** RD-002, RD-009, DM-005\n\n**Roles:** doctor",
+        "description": "Only the diagnosing doctor may edit. `medications`, when given, replaces the whole list.\nThe database logs the edit.\n\n**Requirements:** RD-002, RD-009, DM-005\n\n**Roles:** doctor",
         "operationId": "update_diagnosis",
         "security": [
           {
@@ -5434,7 +5444,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5497,7 +5507,7 @@
     "/api/diagnoses/{diagnosis_id}/status-changes": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "History of status changes of a diagnosis",
         "description": "**Requirements:** RD-005\n\n**Roles:** doctor, patient",
@@ -5545,7 +5555,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5595,10 +5605,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Change a diagnosis status (current -> past), keeping the history row in the same transaction",
-        "description": "**Requirements:** RD-005\n\n**Roles:** doctor",
+        "description": "The database trigger writes the history row with the doctor and the notes. Setting the\nstatus it already has returns 409 `status_unchanged`.\n\n**Requirements:** RD-005\n\n**Roles:** doctor",
         "operationId": "change_diagnosis_status",
         "security": [
           {
@@ -5649,7 +5659,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5710,7 +5720,7 @@
     "/api/diagnoses/{diagnosis_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence files of a diagnosis with who viewed or downloaded each, and when",
         "description": "**Requirements:** RD-001, RD-003\n\n**Roles:** doctor, patient",
@@ -5758,7 +5768,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5809,10 +5819,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Upload an image or video and link it to the diagnosis",
-        "description": "Checks type and size, requires recording consent (DM-007), hashes with SHA-256\n(DM-010), encrypts at rest outside the database (DM-011) and logs the upload.\n\n**Requirements:** RD-003, RD-009, DM-007, DM-010, DM-011\n\n**Roles:** doctor",
+        "description": "Checks type, content and size (413 above `EVIDENCE_MAX_BYTES`), requires recording consent\n(DM-007), hashes with SHA-256 (DM-010), encrypts at rest outside the database (DM-011) and\nlogs the upload. Signed diagnoses take no new files (409 `record_signed`).\n\n**Requirements:** RD-003, RD-009, DM-007, DM-010, DM-011\n\n**Roles:** doctor",
         "operationId": "upload_diagnosis_evidence",
         "security": [
           {
@@ -5863,7 +5873,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5911,6 +5921,26 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The uploaded file is larger than the allowed size.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -5928,7 +5958,7 @@
     "/api/appointments/{appointment_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Files the patient uploaded for an appointment, before or during the diagnosis",
         "description": "**Requirements:** RD-008\n\n**Roles:** doctor, patient",
@@ -5976,7 +6006,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6026,10 +6056,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Patient uploads symptom images/videos for an upcoming or current remote appointment",
-        "description": "**Requirements:** RD-008, DM-007, DM-010, DM-011\n\n**Roles:** patient",
+        "description": "Only for the patient's own remote appointments that are requested or confirmed and not\nover (409 `not_remote` / `appointment_closed`); needs recording consent (DM-007).\n\n**Requirements:** RD-008, DM-007, DM-010, DM-011\n\n**Roles:** patient",
         "operationId": "upload_appointment_evidence",
         "security": [
           {
@@ -6080,7 +6110,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6128,6 +6158,26 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The uploaded file is larger than the allowed size.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -6144,7 +6194,7 @@
     "/api/evidence-files/{evidence_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence file metadata: hash, size, timestamps, integrity and retention",
         "description": "**Requirements:** RD-001, DM-010\n\n**Roles:** custodian, doctor, patient",
@@ -6188,7 +6238,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6240,10 +6290,10 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Attach a patient-uploaded file to a diagnosis of the same appointment",
-        "description": "**Requirements:** RD-008\n\n**Roles:** doctor",
+        "description": "Only the diagnosing doctor; the file must come from the diagnosis's appointment\n(409 `appointment_mismatch`) and not belong to another diagnosis (409 `already_attached`).\n\n**Requirements:** RD-008\n\n**Roles:** doctor",
         "operationId": "attach_evidence_file",
         "security": [
           {
@@ -6294,7 +6344,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6355,10 +6405,10 @@
     "/api/evidence-files/{evidence_id}/content": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Download (decrypt and stream) an evidence file after re-verifying its hash",
-        "description": "A hash mismatch marks the file `mismatch` and returns 409 `integrity_mismatch`. Every\nattempt, allowed or denied, is logged. Files are never served from a public URL.\n\n**Requirements:** RD-009, DM-010, DM-011, SY-003\n\n**Roles:** doctor, patient",
+        "description": "A hash mismatch marks the file `mismatch` and returns 409 `integrity_mismatch`; a missing\nfile is marked `missing` (409 `file_missing`). Every attempt, allowed or denied, is logged.\nFiles are never served from a public URL.\n\n**Requirements:** RD-009, DM-010, DM-011, SY-003\n\n**Roles:** doctor, patient",
         "operationId": "download_evidence_file",
         "security": [
           {
@@ -6412,7 +6462,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6460,6 +6510,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -6477,7 +6537,7 @@
     "/api/patients/{patient_id}/consents": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "All consents of a patient, including withdrawn ones",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, doctor, patient",
@@ -6525,7 +6585,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6576,10 +6636,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Record consent for diagnosis, recording or sharing: who, relationship, method, purpose",
-        "description": "**Requirements:** RD-006, DM-006\n\n**Roles:** admin, patient",
+        "description": "`proof` holds the signature or the acknowledged text; it is stored but never returned.\n`given_at` is the database time.\n\n**Requirements:** RD-006, DM-006\n\n**Roles:** admin, patient",
         "operationId": "give_consent",
         "security": [
           {
@@ -6630,7 +6690,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6683,7 +6743,7 @@
     "/api/patients/{patient_id}/consents/{consent_id}/withdrawal": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Withdraw a consent. Stops future recording/sharing; retained records are kept (DM-001)",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, patient",
@@ -6737,7 +6797,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6799,7 +6859,7 @@
     "/api/patients/{patient_id}/consent-status": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Whether an active consent covers a scope, so the UI can enable recording/upload buttons",
         "description": "**Requirements:** DM-007\n\n**Roles:** admin, doctor, patient",
@@ -6868,7 +6928,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6921,10 +6981,10 @@
     "/api/access-logs": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Query the append-only access log by record, user, action, outcome and time",
-        "description": "**Requirements:** RD-009\n\n**Roles:** admin, custodian, doctor",
+        "description": "Custodians and administrators see the whole log; doctors only the log of a diagnosis or\nevidence file of their own patients (filter by `diagnosis_id` or `evidence_id`).\n\n**Requirements:** RD-009\n\n**Roles:** admin, custodian, doctor",
         "operationId": "list_access_logs",
         "security": [
           {
@@ -7099,7 +7159,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7208,7 +7268,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7281,7 +7341,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7364,7 +7424,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7497,7 +7557,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7578,7 +7638,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7683,7 +7743,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7786,7 +7846,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7909,7 +7969,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8004,7 +8064,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8133,7 +8193,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8206,7 +8266,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8285,7 +8345,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8426,7 +8486,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8527,7 +8587,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8650,7 +8710,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8722,7 +8782,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8817,7 +8877,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9046,7 +9106,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9129,7 +9189,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9216,7 +9276,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9320,7 +9380,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9400,7 +9460,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9475,7 +9535,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9548,7 +9608,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9648,7 +9708,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9738,7 +9798,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9824,7 +9884,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9967,7 +10027,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10054,7 +10114,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10159,7 +10219,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10278,7 +10338,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10386,7 +10446,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10481,7 +10541,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10585,7 +10645,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10691,7 +10751,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10853,7 +10913,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10933,7 +10993,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11085,7 +11145,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11163,7 +11223,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11301,7 +11361,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11395,7 +11455,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11482,7 +11542,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11576,7 +11636,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11630,8 +11690,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "History of real-time plan changes: trigger, old/new plan, approver, time; newest first",
-        "description": "**Requirements:** SY-001\n\n**Roles:** admin",
+        "summary": "History of real-time plan changes, newest first: trigger, old/new plan, approver, time",
+        "description": "`approved_by` null = applied automatically by the system. The log is append-only.\n\n**Requirements:** SY-001\n\n**Roles:** admin",
         "operationId": "list_plan_changes",
         "security": [
           {
@@ -11739,7 +11799,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11824,7 +11884,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11906,7 +11966,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11986,7 +12046,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12103,7 +12163,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12182,7 +12242,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12277,7 +12337,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12378,7 +12438,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12540,7 +12600,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12619,7 +12679,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12724,7 +12784,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12825,7 +12885,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12924,7 +12984,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13025,7 +13085,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13133,7 +13193,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13261,7 +13321,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13342,7 +13402,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13448,7 +13508,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13551,7 +13611,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13650,7 +13710,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13754,7 +13814,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13879,7 +13939,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13975,7 +14035,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14119,7 +14179,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14200,7 +14260,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14285,7 +14345,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14388,7 +14448,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14553,7 +14613,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14635,7 +14695,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14733,7 +14793,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14861,7 +14921,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14942,7 +15002,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15027,7 +15087,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15130,7 +15190,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15274,7 +15334,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15316,7 +15376,7 @@
           "Admin"
         ],
         "summary": "Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "409 `username_taken`, or `account_exists` when the doctor/crew member/patient already has an account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "create_user",
         "security": [
           {
@@ -15355,7 +15415,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15460,7 +15520,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15512,7 +15572,7 @@
           "Admin"
         ],
         "summary": "Reset a password or (de)activate an account",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "A password reset or a deactivation ends the user's open sessions at once.\n409 `cannot_deactivate_self` when administrators try to deactivate their own account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "update_user",
         "security": [
           {
@@ -15563,7 +15623,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15594,6 +15654,16 @@
           },
           "404": {
             "description": "The resource does not exist (or is not visible to this user).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15741,7 +15811,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15877,7 +15947,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15982,7 +16052,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16800,7 +16870,7 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File",
-            "description": "Image or video; type and size are checked."
+            "description": "Image (JPEG, PNG, WebP) or video (MP4, MOV, WebM)."
           },
           "file_type": {
             "$ref": "#/components/schemas/EvidenceFileType"
@@ -16826,7 +16896,7 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File",
-            "description": "Image or video; type and size are checked."
+            "description": "Image (JPEG, PNG, WebP) or video (MP4, MOV, WebM)."
           },
           "file_type": {
             "$ref": "#/components/schemas/EvidenceFileType"
@@ -17457,7 +17527,8 @@
       "ConsentCreate": {
         "properties": {
           "consent_type": {
-            "$ref": "#/components/schemas/ConsentType"
+            "$ref": "#/components/schemas/ConsentType",
+            "description": "`diagnosis`: the explicit telemedicine consent a remote diagnosis needs before the call (hospital and home visits rely on the hospital's normal consent). `recording`: images or video. `sharing`: data sharing."
           },
           "purpose_code": {
             "type": "string",
@@ -17488,6 +17559,16 @@
           },
           "method": {
             "$ref": "#/components/schemas/ConsentMethod"
+          },
+          "proof": {
+            "type": "string",
+            "maxLength": 500000,
+            "minLength": 1,
+            "title": "Proof",
+            "description": "RD-006: the e-signature (e.g. a data URL of the drawn signature), the exact text the person ticked (checkbox), or a reference to the recording or scan. Stored, never returned.",
+            "examples": [
+              "I agree to remote diagnosis by video for this appointment."
+            ]
           }
         },
         "additionalProperties": false,
@@ -17497,7 +17578,8 @@
           "purpose_code",
           "given_by_name",
           "relationship",
-          "method"
+          "method",
+          "proof"
         ],
         "title": "ConsentCreate",
         "description": "`given_at` is the database time when the consent is recorded (SY-004)."
@@ -18630,11 +18712,18 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Appointment Id",
-            "description": "RD-002: a remote diagnosis is linked to an appointment."
+            "description": "RD-002: the appointment (hospital, home visit or remote) this diagnosis records."
           },
           "modality": {
-            "$ref": "#/components/schemas/Modality",
-            "default": "Remote"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Modality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service. Defaults to the appointment's; if given, it must match (409 `modality_mismatch`)."
           },
           "diagnosed_at": {
             "anyOf": [
@@ -18654,9 +18743,10 @@
             "maxLength": 200,
             "minLength": 3,
             "title": "Identity Check Method",
-            "description": "RD-004, e.g. 'NHI card shown on video'.",
+            "description": "RD-004: how the patient's identity was checked. Hospital and home visits: in person, e.g. the NHI card. Remote: an ID document shown on the video call.",
             "examples": [
-              "NHI card shown on video"
+              "NHI card checked in person",
+              "ID document shown on the video call"
             ]
           },
           "symptoms": {
@@ -18773,6 +18863,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -18932,7 +19034,7 @@
             },
             "type": "array",
             "title": "Diagnoses",
-            "description": "Remote first, then by diagnosed_at."
+            "description": "In time order (diagnosed_at)."
           }
         },
         "type": "object",
@@ -18968,6 +19070,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -26674,7 +26788,7 @@
     },
     {
       "name": "Auth",
-      "description": "Login, logout, current user (SY-002)."
+      "description": "Login, logout, current user (SY-002). Log in, then paste `access_token` into Authorize."
     },
     {
       "name": "Patients",
@@ -26689,8 +26803,8 @@
       "description": "Care requests, graph options and booking, appointments, graph exploration and sync (PAT-002, GFR-001 ... GFR-012, ADM-001)."
     },
     {
-      "name": "Remote diagnosis",
-      "description": "Diagnoses, evidence files, consent, access log (RD-001 ... RD-009)."
+      "name": "Diagnosis records",
+      "description": "Diagnoses of hospital, home and remote visits, evidence files, consent, access log (RD-001 ... RD-009)."
     },
     {
       "name": "Records management",

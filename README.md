@@ -3,45 +3,99 @@
 Backend for the 2026 Advanced Database Systems final project: a mobile healthcare system
 with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
 
-* **PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8** is the system of record.
-* **Neo4j 5 (LTS)** is a read-only projection for relationship and scheduling queries.
-  It is kept in sync by an outbox worker.
+* **PostgreSQL + PostGIS + pgRouting** is the system of record, online on **Supabase**. The schema
+  is written for PostgreSQL 16 or newer; the tests use PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8.
+* **Neo4j 5**, online on **Neo4j Aura**, is a read-only projection for relationship and
+  scheduling queries. It is kept in sync by an outbox worker.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
 
-**Status.** The API contract is complete (151 operations, see `docs/openapi.json`). Spatial
-routing (SD), graph scheduling and booking (GFR, PAT, ADM), real-time traffic, dispatch and
-notifications (RT) and login (SY-002) are built. The diagnosis records (RD, 18 endpoints) and data
-management (DM, 19 endpoints) still return `501 Not Implemented` with the requirement IDs they serve.
+**Status.** The API contract is complete (151 operations, see `docs/openapi.json`).
+Implemented:
+
+* the **diagnosis records module** (RD-001 ... RD-009: diagnoses of hospital, home visit and
+  remote appointments, status history, evidence files, consent, access log; 18 endpoints);
+* the **system requirements** (SY-001 ... SY-005):
+  * login, logout and accounts, with revocable sessions (SY-002);
+  * the plan change log (SY-001);
+  * TLS for every connection (SY-003);
+  * `GET /health` and time zones (SY-004);
+  * the synthetic data seed (SY-005).
+
+The teammates' modules are merged in as well: spatial routing (SD), graph scheduling and booking (GFR,
+PAT, ADM), real-time traffic, dispatch and notifications (RT). An endpoint that is not built yet returns
+`501 Not Implemented` with the requirement IDs it serves.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
-[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (final; v2 and v3 are kept
-for their change history), [`design/database_design.md`](design/database_design.md).
+[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (current and final; v3 and v2 are
+kept for their change history), [`design/database_design.md`](design/database_design.md).
 
 ## Quick start
 
 Prerequisite: Docker Desktop (Compose v2). (You need to download it by yourself)
 
+The databases are online: PostgreSQL on Supabase and Neo4j on Neo4j Aura. Docker runs only the
+backend (and, for the tests, a throwaway PostgreSQL).
+
 ```bash
-cp .env.example .env          # then replace every "change-me" value
+cp .env.example .env          # then fill in POSTGRES_URI, NEO4J_* and every "change-me" value
 docker compose up -d --build
-docker compose ps             # postgres, neo4j, backend healthy; neo4j-init "Exited (0)"
-curl http://localhost:8000/health
+docker compose ps             # backend healthy; certs "Exited (0)"
+docker compose cp backend:/certs/ca/ca.crt dev-ca.crt
+curl --cacert dev-ca.crt https://localhost:8000/health   # Windows curl: add --ssl-no-revoke
 ```
 
-On first start:
+`GET /health` shows which servers the API reached (PostgreSQL 17 on Supabase, `Neo4j Kernel ...
+aura`). `.env` needs:
 
-* PostgreSQL runs `design/schema_tables.sql` (43 tables, triggers, extensions), then
-  `db/init/20_reference_data.sql` (the default retention rules; without them no diagnosis can be saved).
-* The one-shot `neo4j-init` service applies `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes).
+* `POSTGRES_URI`: the Supabase session-pooler connection string (Project Settings -> Database ->
+  Connection string).
+* `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`: from the Aura credentials file. `NEO4J_DATABASE`
+  can stay empty (the instance's default database).
+* `JWT_SECRET` and `EVIDENCE_ENCRYPTION_KEY` (64 hex characters; generate with
+  `python -c "import secrets; print(secrets.token_hex(32))"`). Keep a copy of the key outside the
+  server: without it the stored evidence files cannot be decrypted.
 
-Both happen **only when the data volumes are empty**. After changing the design, reset with
-`docker compose down -v && docker compose up -d`. This **deletes all data**.
-The reference data alone can be applied to an existing database without a reset:
+### The online databases
 
-```bash
-docker compose up -d postgres   # recreates the container so it sees the file; data is kept
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/20_reference_data.sql'
-```
+* **The shared Supabase database has the full schema, RD and SY included** (checked read-only on
+  2026-12-15): every table, column, function, trigger and index matches `design/schema_tables.sql`.
+  Only some constraint names differ (they came from the migrations), and Supabase adds its own
+  `rls_auto_enable()` function. Home visits are `Offline` there, as FR v4 says. The `healthcare_app`
+  role does not exist there (see the next point).
+* **The API connects as the user in `POSTGRES_URI`** (Supabase's `postgres`), not as the
+  restricted `healthcare_app` role, so RD-009's "no direct SELECT on clinical tables" is checked
+  only by the tests for now. Once the role exists online, give the backend a URI with that role.
+* **TLS (SY-003):** Supabase uses `sslmode=require` (encrypted, certificate not checked). To check
+  it, download the CA from Supabase (Project Settings -> Database -> SSL), save it as
+  `backend/supabase-ca.crt` and append `?sslmode=verify-full&sslrootcert=/app/supabase-ca.crt` to
+  `POSTGRES_URI`. Aura's `neo4j+s://` checks the certificate against the system's trusted roots.
+* **Time zone (SY-004):** Supabase runs in Asia/Taipei; Aura runs in UTC and cannot be
+  configured. Timestamps keep their offset, so only the zone shown by `/health` differs.
+* **Loading the schema into an empty database** (a new Supabase project, or the shared one once
+  the team agrees on a merged schema): as the owner, from the project folder, in this order.
+  Without the reference data no diagnosis or consent can be saved.
+
+  ```bash
+  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f design/schema_tables.sql       # 45 tables, triggers, logged read functions
+  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/20_reference_data.sql  # retention rules, processing purposes
+  POSTGRES_APP_PASSWORD=<password> psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/30_app_role.sql
+  ```
+
+  `design/graph_schema.cypher` (15 uniqueness constraints and 2 indexes, all `IF NOT EXISTS`)
+  goes into Aura through the Aura console's Query tab or `cypher-shell -a "$NEO4J_URI" -u "$NEO4J_USER" -f
+  design/graph_schema.cypher` (it asks for the password).
+* **Migrations.** Schema changes for a database that already exists come in `db/migrations`,
+  applied once, in this order: `v2_fr_v3_rules.sql`, `v2_hospital_modality.sql` (both applied on the
+  shared Supabase on 2026-12-10), `v2_video_link_evidence_retention.sql` (`appointment.video_link`,
+  the evidence retention trigger, DM-004 cascade; run it again if it was applied before 2026-12-15,
+  because the trigger changed), then `v2_rd_sy.sql` (the RD and SY objects listed above:
+  `auth_session`, `consent.proof`, the logged functions and triggers, their indexes; existing consents
+  get a placeholder proof) followed by `db/init/20_reference_data.sql` (the DM-006 processing
+  purposes). Each file can be run again safely. The application role, `db/init/30_app_role.sql`, is
+  a separate step. Tested 2026-12-15 on a local copy of `main`'s schema with the demo data: the
+  result matches a fresh `schema_tables.sql`, and the RD and SY tests pass on it. The shared
+  Supabase already has everything these files add, so they are for other, older databases.
+* **The seed loads only an empty database** and never changes existing data (see "Synthetic data").
 
 ### Road map and demo data
 
@@ -52,14 +106,14 @@ from the project folder (Docker running):
 # 1. build the road network from OpenStreetMap (downloads 1-3 minutes; writes db/roads/hsinchu_roads.sql)
 docker run --rm -v "${PWD}:/w" -w /w python:3.12-slim python db/roads/osm_to_pgrouting.py
 
-# 2. load roads, then demo data, into the local database
-docker compose cp db/roads/hsinchu_roads.sql postgres:/tmp/
-docker compose cp db/seed/seed_synthetic.sql postgres:/tmp/
-docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1 -f /tmp/hsinchu_roads.sql
-docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1 -f /tmp/seed_synthetic.sql
+# 2. load roads, then demo data, into the online database (as its owner; psql 16 or newer)
+psql "$env:POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/roads/hsinchu_roads.sql
+psql "$env:POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/seed/seed_synthetic.sql
 ```
 
-* The seed empties the data tables and refills them; dates move to the day you load it. Run it again for a clean demo.
+* This seed **empties the data tables** and refills them; dates move to the day you load it. Run it again for a clean
+  demo. On the shared Supabase, agree with the team first: it replaces everyone's data. (The other seed,
+  `docker compose --profile seed run --rm seed`, fills only an empty database; see "Synthetic data".)
 * The demo data follows the final requirements (`docs/functional_requirements_v4.md`): three services at one hospital,
   **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Every doctor
   has the same hours every day: one block at the hospital and, for nine of the twelve doctors, one block of home visits in a
@@ -89,41 +143,44 @@ docker compose exec postgres psql -U healthcare -d healthcare -v ON_ERROR_STOP=1
 3. **Connect → Session pooler** (port 5432; not the transaction pooler). Save the URI in PowerShell, with your
    password and `?sslmode=require` at the end:
    `$env:SUPA = "postgresql://postgres.<ref>:<password>@<host>.pooler.supabase.com:5432/postgres?sslmode=require"`
-4. Copy the files into the local postgres container (its `psql` talks to Supabase), then run them in order:
+4. Run the files in order with `psql` 16 or newer (the app's databases are online; Docker runs only the throwaway test ones):
 
    ```powershell
-   foreach ($f in "design/schema_tables.sql","db/init/20_reference_data.sql","db/roads/hsinchu_roads.sql","db/seed/seed_synthetic.sql","db/supabase/supabase_lockdown.sql") { docker compose cp $f postgres:/tmp/ }
-   foreach ($f in "schema_tables.sql","20_reference_data.sql","hsinchu_roads.sql","seed_synthetic.sql","supabase_lockdown.sql") { docker compose exec postgres psql "$env:SUPA" -v ON_ERROR_STOP=1 -f /tmp/$f }
+   foreach ($f in "design/schema_tables.sql","db/init/20_reference_data.sql","db/roads/hsinchu_roads.sql","db/seed/seed_synthetic.sql","db/supabase/supabase_lockdown.sql") { psql "$env:SUPA" -v ON_ERROR_STOP=1 -f $f }
    ```
 
-5. Point the backend at Supabase in `.env` (host, port 5432, user `postgres.<ref>`, password, `POSTGRES_SSLMODE=require`).
+5. Point the backend at Supabase in `.env`: `POSTGRES_URI` = the same URI.
 
 `supabase_lockdown.sql` closes Supabase's automatic public API on the tables; the backend is not affected.
 The free plan pauses a project after about a week without use: check it the day before the demo.
 Re-run only the seed line to refresh the demo data.
 
-**v2 behaviour the backend must handle** (the v2 schema stays unchanged):
+**v2 gaps now closed** (in `design/schema_tables.sql`; existing v2 databases apply
+`db/migrations/v2_video_link_evidence_retention.sql`):
 
-* **Evidence retention date:** the database doesn't set `evidence_file.retention_until`. The upload code must
-  fill it, e.g. `retention_date('image', captured_at::date, patient.birth_date)`; otherwise the file is kept forever
-  and never appears in the expiring list (DM-001, DM-002). The demo data already has the dates.
-* **Destroying a diagnosis:** delete its `evidence_file` rows first, then the diagnosis; the other order fails (DM-004).
+* **Evidence retention date:** the `evidence_retention` trigger sets `evidence_file.retention_until` from the
+  image/video rule, counted from `stored_at` (DM-001, DM-002, DM-012).
+* **Destroying a diagnosis:** `ON DELETE CASCADE` on `evidence_file.diagnosis_id` removes its evidence rows too; the
+  DM-003 guard still refuses while any of them is under retention (DM-004).
 
 Optional services (Compose profiles):
 
 | Command | Adds |
 | --- | --- |
-| `docker compose --profile tools up -d` | pgAdmin |
-| `docker compose --profile workers up -d` | `outbox-worker` syncs committed PostgreSQL changes to Neo4j. `scheduler` runs independently and includes doctor slot generation. |
+| `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
+| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), TDX fetch every 5 min (RT-001). The backup, integrity and unsigned-record jobs are still placeholders that log a warning. |
+| `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 16 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. |
+| `powershell -File backend/tests/run_gfr_integration.ps1 [-Roads]` | Runs the GFR suite (booking, graph sync, dispatch, traffic, routes) on its own `test-db`, `test-neo4j` (in memory) and Mailpit, with the synthetic seed; removes them afterwards. `-Roads` also loads the road network (build it first with `python db/roads/osm_to_pgrouting.py`). |
 
 ### Neo4j Aura with the v2 Supabase database
 
 Use the team's v2 Supabase database with its demo data and a Neo4j Aura instance for v2.
 Get `.env.v2` from the team privately and keep it out of Git. Check that it includes the
-Supabase session-pooler settings (`APP_DB_HOST`, `APP_DB_USER`, `APP_DB_PASSWORD`,
-`APP_DB_PORT=5432`, `APP_DB_SSLMODE=require`), `JWT_SECRET`, and the Aura settings
+Supabase session-pooler URI (`POSTGRES_URI=postgresql://postgres.<project-ref>:<password>@<pooler-host>:5432/postgres`,
+encrypted with `sslmode=require` by default), `JWT_SECRET`, and the Aura settings
 (`NEO4J_URI=neo4j+s://<instance>.databases.neo4j.io`, `NEO4J_USER`, `NEO4J_PASSWORD`,
-`NEO4J_DATABASE`).
+`NEO4J_DATABASE`). The main `docker-compose.yml` uses the same online databases (HTTPS backend on
+port 8000); this file is the team's lighter variant (HTTP on 127.0.0.1:8001, no evidence key).
 
 From the project root, apply the graph constraints and indexes, then start the backend and worker.
 
@@ -146,7 +203,8 @@ workers consume the same queue.
 Agreed 2026-12-08 in FR v3 and kept in the final [`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (the
 confirmed rules and proposed wording are in [`docs/functional_requirement_diff.md`](docs/functional_requirement_diff.md)).
 For an existing v2 database, apply [the migration](db/migrations/v2_fr_v3_rules.sql) once; new volumes
-get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10).
+get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10),
+and so is everything the later ones add (checked 2026-12-15).
 A third one, [`v2_video_link_evidence_retention.sql`](db/migrations/v2_video_link_evidence_retention.sql),
 adds `appointment.video_link` (PAT-002, GFR-011), the `evidence_retention` trigger (DM-001, DM-002) and
 `ON DELETE CASCADE` on `evidence_file.diagnosis_id` (DM-004). Restart the backend after applying it.
@@ -284,29 +342,28 @@ As FR v4 says:
 
 | What | URL | Notes |
 | --- | --- | --- |
-| API docs (Swagger UI) | http://localhost:8000/docs | Click **Authorize** and paste a dev token (below) |
-| ReDoc | http://localhost:8000/redoc | |
-| OpenAPI spec | http://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
-| Health | http://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
-| Neo4j Browser | http://localhost:7474 | Connect URL `bolt://localhost:7687`, user `neo4j`, password `NEO4J_PASSWORD` |
-| PostgreSQL | `localhost:5433` | DB `healthcare`, user `healthcare`. Host port 5433 avoids a local PostgreSQL on 5432 |
-| pgAdmin | http://localhost:5050 | `--profile tools`; server pre-registered, asks for `POSTGRES_PASSWORD` |
+| API docs (Swagger UI) | https://localhost:8000/docs | `POST /api/auth/login` ("Try it out"), then paste `access_token` into **Authorize** |
+| ReDoc | https://localhost:8000/redoc | |
+| OpenAPI spec | https://localhost:8000/openapi.json | Committed copy: `docs/openapi.json` |
+| Health | https://localhost:8000/health | Server time vs. DB time (SY-004); 503 if a DB is down |
+| Supabase dashboard | https://supabase.com/dashboard | Table editor and SQL editor of the project in `POSTGRES_URI` |
+| Neo4j Aura console | https://console.neo4j.io | Query tab of the instance in `NEO4J_URI` |
 
-Ports are configurable in `.env` (`*_HOST_PORT`).
+The port is configurable in `.env` (`BACKEND_HOST_PORT`). Plain `http://` to the API is refused.
+Your browser warns about the certificate until you trust the development CA (see "Connections use TLS").
 
 ## Everyday commands
 
 ```bash
-# Call stub endpoints before login exists: print a JWT and paste it into Swagger "Authorize"
-docker compose exec backend python scripts/dev_token.py --role admin       # or doctor/patient/crew/custodian
+# A token for an existing account without its password (development only); paste it into "Authorize".
+docker compose exec backend python scripts/dev_token.py admin              # or doctor01, patient07, ...
 
-docker compose exec backend pytest                                         # tests
+docker compose --profile test run --rm tests  # tests on a throwaway database, as the app role; each rolls back
+docker compose rm -sf test-db                  # stop the test database (it keeps nothing)
+powershell -File backend/tests/run_gfr_integration.ps1 -Roads   # GFR suite on its own seeded test-db + test-neo4j
 docker compose exec backend python scripts/export_openapi.py              # refresh docs/openapi.json
 python backend/scripts/requirements_map.py --update-readme                # refresh the table below (stdlib only)
-docker compose exec backend python scripts/seed_synthetic.py --plan       # synthetic data plan (stub)
-
-docker compose exec postgres psql -U healthcare -d healthcare
-docker compose exec neo4j cypher-shell -u neo4j -p "<NEO4J_PASSWORD>"
+docker compose --profile seed run --rm seed --check                       # what the loaded demo data covers
 docker compose logs -f backend
 ```
 
@@ -314,18 +371,20 @@ The backend reloads on code changes (source is bind-mounted; polling is enabled 
 file events don't cross Windows bind mounts).
 
 **Changing the schema:** edit `design/model.py`, then run `cd design && python model.py .`
-to regenerate `schema_tables.sql` and `graph_schema.cypher`, then reset the volumes.
-Never hand-edit the generated SQL.
+to regenerate `schema_tables.sql` and `graph_schema.cypher`. Never hand-edit the generated SQL.
+Write a migration in `db/migrations` for the online database, and run `docker compose rm -sf
+test-db` so the next test run starts from the new schema.
 
 ## Project layout
 
 ```text
 .
-├── docker-compose.yml          postgres (pgrouting image), neo4j, neo4j-init, backend; profiles: tools, workers
+├── docker-compose.yml          certs, backend; profiles: workers, seed, test (test-db, test-neo4j, tests)
 ├── .env.example                every setting, no real secrets
 ├── db/
-│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules)
-│   └── pgadmin/servers.json    pre-registers the database in pgAdmin
+│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes)
+│   ├── init/30_app_role.sql        the API's database role and its grants (RD-009)
+│   └── migrations/                 one-off changes for databases that already exist
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
 ├── docs/                       course spec, functional requirements, openapi.json (generated)
 └── backend/
@@ -344,14 +403,15 @@ Never hand-edit the generated SQL.
     │   │   └── graph/          read-only query repositories + projection_repository (sync worker only)
     │   ├── core/               config (env), database, graph, security (JWT + roles), timeutils, errors, storage
     │   └── workers/            outbox_sync.py, scheduler.py, jobs/ (tdx_fetch, backup, slot_generation, ...)
-    ├── scripts/                export_openapi, requirements_map, dev_token, seed_synthetic (stub)
-    └── tests/                  pytest; test_health.py
+    ├── scripts/                export_openapi, requirements_map, dev_token, dev_certs, seed_synthetic (+ sample_media/)
+    └── tests/                  pytest: health, evidence store, remote diagnosis, system (against test-db);
+                                GFR suite + run_gfr_integration.ps1 (seeded test-db + test-neo4j)
 ```
 
 ## Architecture
 
 ```text
-client ──HTTP──▶ api (controllers) ──▶ services ──▶ repositories/postgres ──▶ PostgreSQL (system of record)
+client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositories/postgres ──▶ PostgreSQL (system of record)
                                           │                                        │ triggers write graph_sync_outbox
                                           └──▶ repositories/graph (READ only) ◀──── Neo4j ◀── workers/outbox_sync
 ```
@@ -366,6 +426,101 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   re-reads the current row and MERGEs it on the PostgreSQL id, so replays are idempotent.
   Failed rows are retried, and answers built from stale entities carry `graph_may_be_stale`.
   Bookings always re-check conflicts in PostgreSQL (EXCLUDE constraints).
+
+### Diagnosis records and the access log (RD-001 ... RD-009)
+
+* **Three services (FR v4).** `appointment.modality`, `care_request.modality` and
+  `diagnosis.modality` are `Hospital` (at the hospital, no car), `Offline` (home care visit: the
+  doctor rides in the patrol car) or `Remote` (video call). A diagnosis takes the service of its appointment.
+  Retention, signing, hashing and the access log apply to all three. The telemedicine rules
+  apply to remote diagnoses only: they need the patient's consent (`consent_type` `diagnosis`)
+  given before the call, and the identity check is an ID document shown on the video call. Remote
+  appointments carry the hospital system's `video_link` (an `https://` link; the database
+  refuses one on any other appointment), and remote diagnoses return it. `GET
+  /api/patients/{id}/diagnoses` lists diagnoses in time order; `?modality=Remote` gives the course
+  spec query "all remote diagnoses in time order".
+
+* **The database enforces the access log.** The API's role `healthcare_app`
+  (`db/init/30_app_role.sql`; the tests connect as it) has no SELECT on clinical content (diagnoses, medications, status history, evidence metadata).
+  It reads them only through `SECURITY DEFINER` functions (`read_diagnoses`,
+  `read_evidence_files`, `open_evidence_file`, `read_status_changes`) that write an
+  `access_log` row for every record they return. Triggers log every insert, edit and delete,
+  and record each status change in `diagnosis_update`. The role cannot INSERT, UPDATE or
+  DELETE `access_log`, so the log is append-only. Workers keep the owner account.
+* **Request context.** Each transaction carries who, from where and why
+  (`app.user_id`, `app.ip_address`, `app.purpose_code`, set by `core/database.set_audit_context`).
+  The read functions refuse to run without a user.
+* **Row rules** (`services/clinical_access.py`): patients see only their own records; doctors
+  see patients they have an appointment with or have diagnosed. A refused request is logged as
+  `denied` and committed before the 403.
+* **Consent first** (DM-007): a remote diagnosis needs an active telemedicine consent given
+  before the call, and every upload (any service) an active recording consent, for the
+  appointment or standing. Hospital and home visits rely on the hospital's normal consent.
+* **Evidence files** (`core/storage.py`): type and content checks, SHA-256 of the plaintext,
+  AES-256-GCM in 1 MiB chunks under `EVIDENCE_DIR`; every download is decrypted and re-hashed
+  first, and a mismatch marks the file `mismatch` (409).
+
+### System requirements (SY-001 ... SY-005)
+
+* **Login and sessions (SY-002).** `POST /api/auth/login` checks the Argon2 hash and returns a
+  JWT. Each token has an `auth_session` row, and every request checks that the session is still
+  open and the account still active. So logout, a password reset or a deactivation
+  (`PATCH /api/users/{id}`) ends the user's sessions at once. Every login, logout and failed
+  attempt is written to `auth_log`. Wrong username, wrong password and deactivated account give
+  the same 401. After `LOGIN_MAX_FAILURES` failures for one username within
+  `LOGIN_LOCKOUT_MINUTES`, further attempts get 429. Roles are checked on every endpoint
+  (`x-roles`), and administrators cannot read clinical content.
+* **Plan change log (SY-001).** `services/plan_change_service.PlanChangeLog.record(...)` writes
+  the trigger, the old and new plan (JSON) and the approver (none = automatic) in the caller's
+  transaction. The real-time services call it when they change a plan. The API role cannot
+  update or delete the log. Admins read it at `GET /api/plan-changes`.
+* **Connections use TLS (SY-003).**
+  * The API runs uvicorn with TLS only. Its certificate comes from the one-shot `certs`
+    service, which runs `scripts/dev_certs.py`: a development CA and one certificate for
+    `backend` (valid for the service name and localhost), stored in the `certs` volume with the
+    private key readable only by the backend. The CA's key is discarded after signing, so no
+    further certificates can be made with it. The certificate is renewed 30 days before it expires.
+  * Supabase: `sslmode=require` unless `POSTGRES_URI` asks for more (`verify-full` with
+    Supabase's CA; see "The online databases").
+  * Neo4j Aura: `neo4j+s://`, the certificate checked against the system's trusted roots.
+  * The throwaway test database is the one plain connection: it holds only test rows and is
+    reachable only inside the Compose network.
+
+  To stop the browser warnings, trust the CA once:
+  1. Copy it out: `docker compose cp backend:/certs/ca/ca.crt dev-ca.crt`.
+  2. Add it to your trusted roots:
+     * Windows: `certutil -user -addstore Root dev-ca.crt`
+     * macOS: `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db dev-ca.crt`
+
+  If the `certs` volume is deleted (`docker compose down -v`, which also deletes the evidence
+  files), there is a new CA, so trust it again.
+* **Time (SY-004).** Every timestamp column is `TIMESTAMPTZ` (a test checks the live schema).
+  Supabase runs in Asia/Taipei and the test database in `APP_TIMEZONE`; Neo4j Aura runs in UTC
+  and cannot be changed. Naive timestamps in requests are rejected (422). `GET /health` reports
+  each database's clock skew against the API server. The backend container uses the host's
+  clock, so keep the host's time synchronization (NTP) on.
+* **Synthetic data (SY-005).** `docker compose --profile seed run --rm seed` loads a
+  reproducible demo dataset (`--seed`, default 42). It covers:
+  * one hospital, where all 10 doctors work;
+  * 40 patients in four patrol areas of Hsinchu, including minors and one who moved;
+  * 10 doctors with slots for 14 days;
+  * 5 cars with crew shifts and equipment, one item broken and one expired;
+  * overlapping and uncovered patrol schedules;
+  * unavailable doctor, car and nurse windows, and conflicting care requests;
+  * all three services on the demo day (the next weekday): home visits in every area, hospital
+    appointments, and remote appointments with video-call links;
+  * about 100 diagnoses of all three services, some 7 years old (expiring within 30 days, or
+    already past retention), unsigned and human-trial records;
+  * a telemedicine consent before every remote diagnosis, recording consents, one of them withdrawn;
+  * encrypted image and video evidence, including patient uploads.
+
+  It needs the database owner in `POSTGRES_URI` and runs in one transaction. It loads only an
+  empty database with this branch's schema, and refuses one that already has data. Afterwards it prints the shared password of all accounts (`admin`, `custodian`,
+  `doctor01`..`doctor10`, `driver01`.., `nurse01`.., `patient01`..`patient40`) and a coverage
+  report (`--check`). Names come from Faker, e-mail addresses use example.org, addresses are
+  invented house numbers on real Hsinchu streets, and the media are generated test patterns.
+  The graph sync waits for the outbox worker (GFR-004, not implemented yet); until then the
+  changes stay queued in `graph_sync_outbox`.
 
 ## API conventions
 
@@ -382,9 +537,9 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   | PATCH | 200 |
   | DELETE, PUT position | 204 |
 
-  Errors: 401 missing or invalid token, 403 wrong role, 404 not found, 409 conflict
-  (double booking, retention lock, signed record), 422 validation, 501 not implemented,
-  503 database down (`/health`).
+  Errors: 401 missing, invalid, expired or logged-out token, 403 wrong role, 404 not found,
+  409 conflict (double booking, retention lock, signed record), 422 validation, 429 too many
+  failed logins, 501 not implemented, 503 database down (`/health`).
 * **One error format**, RFC 9457 Problem Details (`application/problem+json`):
 
   ```json
@@ -402,8 +557,9 @@ client ──HTTP──▶ api (controllers) ──▶ services ──▶ reposi
   Resources carry a `geometry` (or `point`) member. Map layers (`/patrol-car-positions`,
   `/traffic-impacts`) return a `FeatureCollection`.
 * **Pagination:** `?limit=50&offset=0` returns `{items, total, limit, offset}`.
-* **Auth:** `Authorization: Bearer <JWT>`. Each operation lists its roles (`x-roles`) and the
-  requirement IDs it serves (`x-requirements`) in the OpenAPI spec. Public endpoints:
+* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`, valid until
+  `expires_at` (`JWT_EXPIRE_MINUTES`) or logout. Each operation lists its roles (`x-roles`)
+  and the requirement IDs it serves (`x-requirements`) in the OpenAPI spec. Public endpoints:
   `/health`, `POST /auth/login`, `GET /privacy-notices[/{version}]`.
 * `day_of_week` is 0 = Sunday ... 6 = Saturday, matching PostgreSQL `EXTRACT(DOW)`.
 * **Docstring convention:** each endpoint's first docstring line ends with the requirement
@@ -486,23 +642,26 @@ Paths are relative to `/api`, except `/health`.
 | ID | Why | Where it lives instead |
 | --- | --- | --- |
 | GFR-001, GFR-002, GFR-003 | Creating graph nodes and relationships and keeping their keys unique is the sync worker's job, not an HTTP call. | `workers/outbox_sync.py` (+ `repositories/graph/projection_repository.py`) and the constraints in `design/graph_schema.cypher`. Observable through `GET /graph/neighborhoods`, `GET /graph/sync-status` and Neo4j Browser. |
-| SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (stub). |
+| SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (Compose service `seed`). |
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
-| SY-003 | TLS is infrastructure. The dev stack uses plain HTTP, `sslmode=prefer` and unencrypted Bolt. | Add a TLS reverse proxy, `ssl=on` in PostgreSQL, and Bolt TLS in Neo4j; set `POSTGRES_SSLMODE=verify-full`. |
+| SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, uvicorn `--ssl-*`), `scripts/dev_certs.py`, `core/config.py` (`sslmode=require` to Supabase), `neo4j+s://` to Neo4j Aura. Production needs a certificate from a real CA. |
 | DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
 | RT-001 (incidents) | TDX incident news has no position, so only road speeds are imported; blocked roads come from RT-002 reports. | FR RT-001 allows a simpler feed for the demo. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 
 ## Known schema gaps
 
-The schema gaps found while loading schema v2 (evidence that can never be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
+The schema gaps found while loading schema v2 (destroying a diagnosis that has evidence, the
+outbox losing keys on delete, the road network import, ...) are listed, with the ones fixed so
+far, in
 [`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
 Their effect on each requirement is summarised in the "Design status" section of
-[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md#design-status-checked-2026-11-27).
+[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md#design-status-checked-2026-11-27-rd-and-sy-rows-updated-2026-12-15).
 
 ## Notes
 
 * **Synthetic data only.** Never load real patients, real national IDs, or images or videos
-  of real people. Evidence files and backups live in Docker volumes and are git-ignored.
+  of real people. Evidence files and backups live in Docker volumes and are git-ignored. The
+  only media in the repository are the generated test patterns in `backend/scripts/sample_media`.
 * **Backups:** the backup job will need a PostgreSQL 16 `pg_dump` (Debian's default client
   is 15). Add the PGDG apt repository to the image, or run the job from the database image.

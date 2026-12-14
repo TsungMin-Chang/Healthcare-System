@@ -1,30 +1,48 @@
-"""Login, logout, the current user, user accounts and the login log (SY-002).
+"""Login, logout and the current user (SY-002).
 
-* Login checks the Argon2 hash in `app_user.password_hash` and issues a short-lived JWT
-  (`app.core.security.create_access_token`). Every attempt is written to `auth_log`:
-  `login` on success, `login_failed` for an unknown user, a wrong password or an inactive account.
-  The answer to a failed login is always the same 401, so it does not reveal which usernames exist.
-* Logout writes a `logout` row. Simplification (FR v3 "Design status"): there is no token denylist,
-  so the client discards the token and tokens expire after `JWT_EXPIRE_MINUTES`.
-* Accounts are managed by the administrator: create (the password is hashed here and never
-  stored or returned in plain text), reset the password, (de)activate.
+* Every attempt is written to `auth_log` (login, login_failed, logout) and committed, also when
+  the attempt is refused.
+* Unknown username, wrong password and deactivated account give the same 401, and take about
+  the same time, so the response does not reveal which accounts exist.
+* After `login_max_failures` failed attempts for one username within `login_lockout_minutes`,
+  further attempts are refused with 429 (and logged as failed) until the window has passed.
+* Each token gets an `auth_session` row; logout revokes it (see app.core.security).
 """
 
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.db_errors import database_errors
 from app.core.errors import ApiError, NotFound
-from app.core.security import Principal, create_access_token, hash_password, verify_password
+from app.core.security import (
+    IssuedToken,
+    Principal,
+    burn_password_check,
+    create_access_token,
+    hash_password,
+    password_needs_rehash,
+    verify_password,
+)
 from app.repositories.postgres.user_repository import UserRepository
-from app.schemas.admin import AuthLogFilter, AuthLogRead, UserCreate, UserFilter, UserRead, UserUpdate
 from app.schemas.auth import CurrentUserRead, LoginRequest, TokenResponse
-from app.schemas.common import Page
-from app.schemas.enums import Role
-from app.services.paging import to_page
+from app.schemas.enums import AuthEvent, Role
 
-# Verified when the username does not exist, so a wrong username takes as long as a wrong password.
-_DUMMY_HASH = hash_password("not-a-real-password")
+
+def principal_for(user) -> Principal:  # noqa: ANN001 - a Row with the app_user columns
+    return Principal(
+        user_id=user.user_id,
+        username=user.username,
+        role=Role(user.role),
+        patient_id=user.patient_id,
+        doctor_id=user.doctor_id,
+        crew_member_id=user.crew_member_id,
+    )
+
+
+def start_session(session: Session, principal: Principal, settings: Settings, ip_address: str | None) -> IssuedToken:
+    """Sign a token and store its session. The caller commits."""
+    issued = create_access_token(principal, settings)
+    UserRepository(session).open_session(issued.token_id, principal.user_id, issued.expires_at, ip_address)
+    return issued
 
 
 class AuthService:
@@ -33,83 +51,60 @@ class AuthService:
         self._settings = settings
         self._users = UserRepository(session)
 
-    @staticmethod
-    def _current(row) -> CurrentUserRead:
-        return CurrentUserRead(
-            user_id=row.user_id, username=row.username, role=row.role,
-            patient_id=row.patient_id, doctor_id=row.doctor_id, crew_member_id=row.crew_member_id,
-        )
-
-    # ------------------------------------------------------------ login / logout / me
     def login(self, body: LoginRequest, ip_address: str | None) -> TokenResponse:
-        row = self._users.get_by_username(body.username)
         password = body.password.get_secret_value()
-        valid = verify_password(password, row.password_hash if row is not None else _DUMMY_HASH)
-        if row is None or not valid or not row.is_active:
-            self._users.log_auth_event(body.username, row.user_id if row is not None else None, "login_failed", ip_address)
-            self._session.commit()
-            raise ApiError(401, "invalid_credentials", "Wrong username or password, or the account is inactive.",
-                           headers={"WWW-Authenticate": "Bearer"})
-        principal = Principal(
-            user_id=row.user_id, username=row.username, role=Role(row.role),
-            patient_id=row.patient_id, doctor_id=row.doctor_id, crew_member_id=row.crew_member_id,
-        )
-        token, expires = create_access_token(principal, self._settings)
-        self._users.log_auth_event(row.username, row.user_id, "login", ip_address)
+        window = self._settings.login_lockout_minutes
+        if self._users.recent_failures(body.username, window) >= self._settings.login_max_failures:
+            burn_password_check(password)
+            self._fail(body.username, None, ip_address)
+            raise ApiError(
+                429,
+                "too_many_attempts",
+                f"Too many failed logins for this account. Try again in {window} minutes.",
+                headers={"Retry-After": str(window * 60)},
+            )
+
+        user = self._users.get_for_login(body.username)
+        if user is None:
+            burn_password_check(password)
+        if user is None or not verify_password(password, user.password_hash) or not user.is_active:
+            self._fail(body.username, user.user_id if user else None, ip_address)
+            raise ApiError(401, "invalid_credentials", "Wrong username or password, or the account is deactivated.")
+
+        if password_needs_rehash(user.password_hash):
+            self._users.update(user.user_id, password_hash=hash_password(password))
+        self._users.purge_expired_sessions()
+        principal = principal_for(user)
+        issued = start_session(self._session, principal, self._settings, ip_address)
+        self._users.log_auth_event(user.username, user.user_id, AuthEvent.login.value, ip_address)
         self._session.commit()
-        return TokenResponse(access_token=token, expires_at=expires, user=self._current(row))
+        return TokenResponse(access_token=issued.token, expires_at=issued.expires_at, user=self._read(principal))
 
     def logout(self, principal: Principal, ip_address: str | None) -> None:
-        self._users.log_auth_event(principal.username, principal.user_id, "logout", ip_address)
+        if principal.token_id:
+            self._users.revoke_session(principal.token_id)
+        self._users.log_auth_event(principal.username, principal.user_id, AuthEvent.logout.value, ip_address)
         self._session.commit()
 
     def current_user(self, principal: Principal) -> CurrentUserRead:
-        row = self._users.get(principal.user_id)
-        if row is None or not row.is_active:
-            raise ApiError(401, "unauthorized", "The account no longer exists or is inactive.",
-                           headers={"WWW-Authenticate": "Bearer"})
-        return self._current(row)
+        user = self._users.get(principal.user_id)
+        if user is None:
+            raise NotFound("User", principal.user_id)
+        return self._read(principal_for(user))
 
-    # ------------------------------------------------------------ accounts (administrator)
-    def list_users(self, filters: UserFilter) -> Page[UserRead]:
-        rows, total = self._users.search(
-            filters.role.value if filters.role else None, filters.is_active, filters.limit, filters.offset,
+    # ---------------------------------------------------------------- helpers
+    def _fail(self, username: str, user_id: int | None, ip_address: str | None) -> None:
+        self._session.rollback()  # nothing else from this request may be committed with the log row
+        self._users.log_auth_event(username, user_id, AuthEvent.login_failed.value, ip_address)
+        self._session.commit()
+
+    @staticmethod
+    def _read(principal: Principal) -> CurrentUserRead:
+        return CurrentUserRead(
+            user_id=principal.user_id,
+            username=principal.username,
+            role=principal.role,
+            patient_id=principal.patient_id,
+            doctor_id=principal.doctor_id,
+            crew_member_id=principal.crew_member_id,
         )
-        return to_page(rows, total, filters, UserRead)
-
-    def get_user(self, user_id: int) -> UserRead:
-        row = self._users.get(user_id)
-        if row is None:
-            raise NotFound("User", user_id)
-        return UserRead.model_validate(row)
-
-    def create_user(self, body: UserCreate) -> UserRead:
-        values = {
-            "username": body.username, "password_hash": hash_password(body.password.get_secret_value()),
-            "role": body.role.value, "doctor_id": body.doctor_id, "crew_member_id": body.crew_member_id,
-            "patient_id": body.patient_id,
-        }
-        with database_errors(self._session):   # duplicate username or linked id -> 409, unknown id -> 404
-            row = self._users.create(values)
-            self._session.commit()
-        return UserRead.model_validate(row)
-
-    def update_user(self, user_id: int, body: UserUpdate) -> UserRead:
-        values = {}
-        if body.password is not None:
-            values["password_hash"] = hash_password(body.password.get_secret_value())
-        if body.is_active is not None:
-            values["is_active"] = body.is_active
-        with database_errors(self._session):
-            row = self._users.update(user_id, values) if values else self._users.get(user_id)
-            if row is None:
-                raise NotFound("User", user_id)
-            self._session.commit()
-        return UserRead.model_validate(row)
-
-    def list_auth_logs(self, filters: AuthLogFilter) -> Page[AuthLogRead]:
-        rows, total = self._users.search_auth_log(
-            filters.username, filters.event.value if filters.event else None, filters.at_from, filters.at_before,
-            filters.limit, filters.offset,
-        )
-        return to_page(rows, total, filters, AuthLogRead)

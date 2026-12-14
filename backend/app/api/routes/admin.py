@@ -8,11 +8,15 @@ availability) can be deleted.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, allow
 from app.api.session import AppSettings, DbSession
+from app.core.config import Settings, get_settings
+from app.core.database import get_db_session
 from app.core.errors import problem_responses
+from app.core.security import Principal, get_current_principal
 from app.schemas.admin import (
     AuthLogFilter,
     AuthLogRead,
@@ -52,12 +56,21 @@ from app.schemas.admin import (
 )
 from app.schemas.common import Page, PageQuery, PathId
 from app.services.admin_service import AdminService
-from app.services.auth_service import AuthService
 
 router = APIRouter(tags=["Admin"], responses=PROTECTED_RESPONSES)
 CREATED = status.HTTP_201_CREATED
 NO_CONTENT = status.HTTP_204_NO_CONTENT
 DUPLICATE = problem_responses(409)
+
+
+def get_admin_service(
+    session: Annotated[Session, Depends(get_db_session)], settings: Annotated[Settings, Depends(get_settings)]
+) -> AdminService:
+    return AdminService(session, settings)
+
+
+Service = Annotated[AdminService, Depends(get_admin_service)]
+CurrentPrincipal = Annotated[Principal, Depends(get_current_principal)]
 
 
 # ---------------------------------------------------------------- specialties
@@ -280,30 +293,37 @@ def update_equipment(equipment_id: PathId, body: EquipmentUpdate, db: DbSession,
 
 # ---------------------------------------------------------------- user accounts and login log
 @router.get("/users", dependencies=[allow(A)])
-def list_users(filters: Annotated[UserFilter, Query()], db: DbSession, settings: AppSettings) -> Page[UserRead]:
+def list_users(filters: Annotated[UserFilter, Query()], service: Service) -> Page[UserRead]:
     """List user accounts by role and status. (SY-002)"""
-    return AuthService(db, settings).list_users(filters)
+    return service.list_users(filters)
 
 
 @router.post("/users", status_code=CREATED, dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
-def create_user(body: UserCreate, db: DbSession, settings: AppSettings) -> UserRead:
-    """Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed. (SY-002)"""
-    return AuthService(db, settings).create_user(body)
+def create_user(body: UserCreate, service: Service) -> UserRead:
+    """Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed. (SY-002)
+
+    409 `username_taken`, or `account_exists` when the doctor/crew member/patient already has an account.
+    """
+    return service.create_user(body)
 
 
 @router.get("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def get_user(user_id: PathId, db: DbSession, settings: AppSettings) -> UserRead:
+def get_user(user_id: PathId, service: Service) -> UserRead:
     """Get one account. (SY-002)"""
-    return AuthService(db, settings).get_user(user_id)
+    return service.get_user(user_id)
 
 
-@router.patch("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND)
-def update_user(user_id: PathId, body: UserUpdate, db: DbSession, settings: AppSettings) -> UserRead:
-    """Reset a password or (de)activate an account. (SY-002)"""
-    return AuthService(db, settings).update_user(user_id, body)
+@router.patch("/users/{user_id}", dependencies=[allow(A)], responses=NOT_FOUND_OR_CONFLICT)
+def update_user(user_id: PathId, body: UserUpdate, service: Service, principal: CurrentPrincipal) -> UserRead:
+    """Reset a password or (de)activate an account. (SY-002)
+
+    A password reset or a deactivation ends the user's open sessions at once.
+    409 `cannot_deactivate_self` when administrators try to deactivate their own account.
+    """
+    return service.update_user(user_id, body, principal)
 
 
 @router.get("/auth-logs", dependencies=[allow(A)])
-def list_auth_logs(filters: Annotated[AuthLogFilter, Query()], db: DbSession, settings: AppSettings) -> Page[AuthLogRead]:
+def list_auth_logs(filters: Annotated[AuthLogFilter, Query()], service: Service) -> Page[AuthLogRead]:
     """Login, logout and failed-login events, newest first. (SY-002)"""
-    return AuthService(db, settings).list_auth_logs(filters)
+    return service.list_auth_logs(filters)

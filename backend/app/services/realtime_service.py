@@ -20,7 +20,8 @@
   `ETA_CHANGE_NOTIFY_MINUTES` (see `eta_changes` and `SpatialService.plan_route`).
 * RT-012: the patient answers a notification: accept the proposed time, choose another option
   from the alternatives, cancel, or reject.
-* SY-001: each change above writes a `plan_change_log` row in the same transaction.
+* SY-001: each change above writes a `plan_change_log` row in the same transaction
+  (`PlanChangeRepository.append`); `GET /plan-changes` is served by `plan_change_service.PlanChangeLog`.
 """
 
 from datetime import datetime
@@ -48,8 +49,6 @@ from app.schemas.realtime import (
     NotificationFilter,
     NotificationRead,
     NotificationUpdate,
-    PlanChangeFilter,
-    PlanChangeRead,
     ReassignmentCandidate,
     ReassignmentCreate,
     ReassignmentProposal,
@@ -480,18 +479,3 @@ class RealtimeService:
         if match is None:
             raise Conflict("option_not_available", f"Option {selected_option_id} is not among the current alternatives.")
         return _option_payload(match)
-
-    # ------------------------------------------------------------ SY-001 plan change log
-    def list_plan_changes(self, filters: PlanChangeFilter) -> Page[PlanChangeRead]:
-        rows, total = self._plans.search(
-            filters.trigger_type.value if filters.trigger_type else None, filters.changed_from, filters.changed_before,
-            filters.limit, filters.offset,
-        )
-        return to_page(rows, total, filters, PlanChangeRead)
-
-    def get_plan_change(self, change_id: int) -> PlanChangeRead:
-        row = self._plans.get(change_id)
-        if row is None:
-            raise NotFound("Plan change", change_id)
-        return PlanChangeRead.model_validate(row)
-

@@ -5,7 +5,7 @@ Mostly CRUD over the matching repositories. Database constraint errors become AP
 `database_errors` (unique -> 409, missing reference -> 404, overlapping shift -> 409 `shift_overlap`).
 Master data is deactivated (status), not deleted, because appointments, routes and logs point to it.
 
-User accounts and the login log (SY-002) are in `auth_service.py`.
+User accounts and the login log (SY-002) are here too; login and logout are in `auth_service.py`.
 """
 
 from sqlalchemy.orm import Session
@@ -13,13 +13,17 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.db_errors import database_errors
 from app.core.errors import Conflict, NotFound
+from app.core.security import Principal, hash_password
 from app.core.timeutils import local_day_bounds
 from app.repositories.postgres.clinic_repository import ClinicRepository
 from app.repositories.postgres.crew_repository import CrewRepository
 from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.equipment_repository import EquipmentRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
+from app.repositories.postgres.user_repository import UserRepository
 from app.schemas.admin import (
+    AuthLogFilter,
+    AuthLogRead,
     CarEquipmentCreate,
     CarEquipmentRead,
     CarEquipmentUpdate,
@@ -49,10 +53,16 @@ from app.schemas.admin import (
     PatrolCarUpdate,
     SpecialtyCreate,
     SpecialtyRead,
+    UserCreate,
+    UserFilter,
+    UserRead,
+    UserUpdate,
 )
 from app.schemas.common import Page, PageQuery
 from app.schemas.enums import CrewStatus
 from app.services.paging import to_page
+
+_LINKS = ("doctor_id", "crew_member_id", "patient_id")
 
 
 def _car_equipment(row) -> CarEquipmentRead:
@@ -83,6 +93,7 @@ class AdminService:
         self._cars = PatrolCarRepository(session)
         self._crew = CrewRepository(session)
         self._equipment = EquipmentRepository(session)
+        self._users = UserRepository(session)
 
     def _save(self, action, overlap_code: str = "overlap"):
         """Run one repository write in a transaction and commit it."""
@@ -292,3 +303,74 @@ class AdminService:
             raise NotFound("Equipment", equipment_id)
         return EquipmentRead.model_validate(row)
 
+    # ---------------------------------------------------------------- user accounts (SY-002)
+    def list_users(self, filters: UserFilter) -> Page[UserRead]:
+        rows, total = self._users.search(
+            role=filters.role.value if filters.role else None,
+            is_active=filters.is_active,
+            limit=filters.limit,
+            offset=filters.offset,
+        )
+        return Page[UserRead](
+            items=[UserRead.model_validate(row) for row in rows], total=total, limit=filters.limit, offset=filters.offset
+        )
+
+    def get_user(self, user_id: int) -> UserRead:
+        return UserRead.model_validate(self._user(user_id))
+
+    def create_user(self, body: UserCreate) -> UserRead:
+        """Hash the password (Argon2); the role/link CHECK in `app_user` backs up the request validation."""
+        if self._users.username_taken(body.username):
+            raise Conflict("username_taken", f"The username {body.username!r} is already in use.")
+        for column in _LINKS:
+            record_id = getattr(body, column)
+            if record_id is None:
+                continue
+            if not self._users.record_exists(column, record_id):
+                raise NotFound(column.removesuffix("_id").replace("_", " ").capitalize(), record_id)
+            if self._users.linked_account(column, record_id) is not None:
+                raise Conflict("account_exists", f"{column} {record_id} already has an account.")
+        row = self._users.create(
+            username=body.username,
+            password_hash=hash_password(body.password.get_secret_value()),
+            role=body.role.value,
+            doctor_id=body.doctor_id,
+            crew_member_id=body.crew_member_id,
+            patient_id=body.patient_id,
+        )
+        self._session.commit()
+        return UserRead.model_validate(row)
+
+    def update_user(self, user_id: int, body: UserUpdate, principal: Principal) -> UserRead:
+        """A password reset or a deactivation also ends the user's open sessions (their tokens stop working)."""
+        self._user(user_id)
+        if body.is_active is False and user_id == principal.user_id:
+            raise Conflict("cannot_deactivate_self", "Administrators cannot deactivate their own account.")
+        password_hash = hash_password(body.password.get_secret_value()) if body.password else None
+        row = self._users.update(user_id, password_hash=password_hash, is_active=body.is_active)
+        if password_hash is not None or body.is_active is False:
+            self._users.revoke_all_sessions(user_id)
+        self._session.commit()
+        return UserRead.model_validate(row)
+
+    def list_auth_logs(self, filters: AuthLogFilter) -> Page[AuthLogRead]:
+        rows, total = self._users.search_auth_log(
+            username=filters.username,
+            event=filters.event.value if filters.event else None,
+            at_from=filters.at_from,
+            at_before=filters.at_before,
+            limit=filters.limit,
+            offset=filters.offset,
+        )
+        return Page[AuthLogRead](
+            items=[AuthLogRead.model_validate(row) for row in rows],
+            total=total,
+            limit=filters.limit,
+            offset=filters.offset,
+        )
+
+    def _user(self, user_id: int):  # noqa: ANN202 - a Row
+        row = self._users.get(user_id)
+        if row is None:
+            raise NotFound("User", user_id)
+        return row

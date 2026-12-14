@@ -123,7 +123,7 @@ RETURN DISTINCT schedule.patrol_schedule_id AS schedule_id
 
 
 class SchedulingGraphRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 

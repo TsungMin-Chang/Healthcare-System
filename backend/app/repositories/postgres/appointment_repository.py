@@ -6,7 +6,7 @@ Booking relies on the EXCLUDE constraints (doctor and car time ranges); map the
 exclusion_violation (SQLSTATE 23P01) to 409 `booking_conflict`.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +20,7 @@ from app.schemas.enums import Modality
 APPOINTMENT_SELECT = """
 SELECT a.appointment_id, a.patient_id, a.doctor_id, a.patrol_car_id, a.location_id, a.slot_id, a.care_request_id,
        a.modality, a.scheduled_start, a.scheduled_end, a.triage_level, a.status, a.updated_at,
+       a.scheduled_end >= now() AS not_ended,  -- RD-008: uploads only until the appointment ends
        to_jsonb(a) ->> 'video_link' AS video_link,  -- NULL until the column exists (v2 before the video-link migration)
        d.full_name AS doctor_name, d.specialty_code,
        c.plate_number, c.status AS car_status,
@@ -40,6 +41,32 @@ class AppointmentRepository(PostgresRepository):
         return self.session.execute(
             text(f"{APPOINTMENT_SELECT} WHERE a.appointment_id = :id{lock}"), {"id": appointment_id}
         ).one_or_none()
+
+    def video_links(self, appointment_ids: Collection[int]) -> dict[int, str]:
+        """RD-002: the hospital system's video-call links of these appointments (only remote ones have one)."""
+        if not appointment_ids:
+            return {}
+        rows = self.session.execute(
+            text(
+                "SELECT appointment_id, video_link FROM appointment"
+                " WHERE appointment_id = ANY (:ids) AND video_link IS NOT NULL"
+            ),
+            {"ids": list(appointment_ids)},
+        )
+        return {row.appointment_id: row.video_link for row in rows}
+
+    def doctor_has_patient(self, doctor_id: int, patient_id: int) -> bool:
+        """SY-002 row rule: a doctor sees the records of patients they have appointments with or treated."""
+        return bool(
+            self.session.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM appointment WHERE doctor_id = :doctor_id AND patient_id = :patient_id"
+                    "               AND status <> 'cancelled')"
+                    " OR EXISTS (SELECT 1 FROM diagnosis WHERE doctor_id = :doctor_id AND patient_id = :patient_id)"
+                ),
+                {"doctor_id": doctor_id, "patient_id": patient_id},
+            ).scalar_one()
+        )
 
     def graph_visibility(self, scope: Mapping[str, int]) -> dict[str, list[int]]:
         """IDs for the same appointment scopes used by booking and detail reads."""

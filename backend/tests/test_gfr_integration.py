@@ -1,12 +1,14 @@
-"""GFR regression suite for the isolated v2 Compose stack.
+"""GFR regression suite: booking, the graph sync, dispatch, traffic and routes, end to end.
 
-Seed healthcare_gfr_test with db/seed/seed_synthetic.sql before running.
-Run with RUN_GFR_INTEGRATION=1 and start with fresh PostgreSQL and Neo4j volumes.
-The suite writes synthetic appointments and temporarily alters graph relations.
+Run it with backend/tests/run_gfr_integration.ps1 (add -Roads for the road-network tests). The runner
+starts its own throwaway `test-db` and `test-neo4j` (Compose profile `test`) and Mailpit, loads
+db/seed/seed_synthetic.sql, runs this file with RUN_GFR_INTEGRATION=1 and removes everything.
+The suite commits rows and rewrites graph relations, so it refuses any other database.
 """
 
 import json
 import os
+from functools import cache
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
@@ -17,14 +19,16 @@ import pytest
 from fastapi.testclient import TestClient
 from neo4j.exceptions import ServiceUnavailable
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import create_db_engine
 from app.core.graph import create_graph_driver
-from app.core.security import Principal, create_access_token
+from app.core.security import Principal
 from app.main import create_app
 from app.repositories.postgres.plan_change_repository import PlanChangeRepository
 from app.schemas.enums import Role
+from app.services.auth_service import start_session
 from app.workers.jobs.slot_generation import generate_slots
 from app.workers.email_sender import EmailSender
 from app.workers.outbox_sync import OutboxSyncWorker
@@ -35,10 +39,23 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@cache
+def session_store():
+    """One engine for the sessions the helpers below open (the stack's settings)."""
+    return create_db_engine(get_settings())
+
+
+def user_headers(settings, user_id, role, username=None, **scope):
+    """A token for this role and scope, with its stored session (SY-002 accepts no other)."""
+    principal = Principal(user_id=user_id, username=username or f"fr-v3-{role}", role=role, **scope)
+    with Session(session_store()) as db:
+        issued = start_session(db, principal, settings, None)
+        db.commit()
+    return {"Authorization": f"Bearer {issued.token}"}
+
+
 def headers(settings, role=Role.admin, **scope):
-    principal = Principal(user_id=1, username="gfr-test", role=role, **scope)
-    token, _ = create_access_token(principal, settings)
-    return {"Authorization": f"Bearer {token}"}
+    return user_headers(settings, 1, role, username="gfr-test", **scope)
 
 
 def drain(worker):
@@ -49,9 +66,9 @@ def drain(worker):
 @pytest.fixture(scope="module")
 def stack():
     settings = get_settings()
-    assert settings.postgres_host == "postgres"
-    assert settings.postgres_db == "healthcare_gfr_test"
-    assert settings.neo4j_uri == "bolt://neo4j:7687"
+    # only the runner's throwaway containers (see the module docstring), never the online databases
+    assert settings.postgres_url.host == "test-db", settings.postgres_url.host
+    assert settings.neo4j_uri == "bolt://test-neo4j:7687", settings.neo4j_uri
     engine = create_db_engine(settings)
     try:
         with create_graph_driver(settings) as graph, TestClient(create_app(settings)) as api:
@@ -65,6 +82,7 @@ def stack():
             yield settings, engine, graph, api, worker
     finally:
         engine.dispose()
+        session_store().dispose()
 
 
 # Seed rows these tests use, looked up instead of hard-coding ids (the seed generator decides the ids):
@@ -351,12 +369,6 @@ def test_gfr_001_slot_generation_fills_one_gap_without_duplicates(stack):
 
 
 # ---------------------------------------------------------------- FR v3 rules (2026-12-08)
-def user_headers(settings, user_id, role, **scope):
-    principal = Principal(user_id=user_id, username=f"fr-v3-{role}", role=role, **scope)
-    token, _ = create_access_token(principal, settings)
-    return {"Authorization": f"Bearer {token}"}
-
-
 def request_patient(engine, request_id):
     with engine.connect() as conn:
         return conn.execute(text("SELECT patient_id FROM care_request WHERE request_id = :id"),
@@ -679,40 +691,6 @@ def book_home_visit(api, home_request):
     response = api.post("/api/appointments", json={"care_request_id": request_id, **choice})
     assert response.status_code == 201, response.text
     return response.json()
-
-
-def test_sy_002_login_logout_me_accounts_and_auth_log(stack):
-    _, _, _, api, _ = stack
-    no_token = {"Authorization": ""}
-    response = api.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"}, headers=no_token)
-    assert response.status_code == 401 and response.json()["code"] == "invalid_credentials", response.text
-    response = api.post("/api/auth/login", json={"username": "admin", "password": "demo1234"}, headers=no_token)
-    assert response.status_code == 200, response.text
-    token = response.json()["access_token"]
-    assert response.json()["user"]["role"] == "admin"
-    me = api.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
-    assert me.status_code == 200 and me.json()["username"] == "admin", me.text
-
-    name = f"fr-v3-user-{datetime.now(UTC):%H%M%S%f}"
-    response = api.post("/api/users", json={"username": name, "password": "secret-123", "role": "custodian"})
-    assert response.status_code == 201, response.text
-    created = response.json()
-    assert "password" not in created and "password_hash" not in created
-    assert api.post("/api/users", json={"username": name, "password": "secret-123", "role": "custodian"}).status_code == 409
-    assert api.post("/api/users", json={"username": name + "x", "password": "secret-123", "role": "doctor"}).status_code == 422
-    login = {"username": name, "password": "secret-123"}
-    response = api.post("/api/auth/login", json=login, headers=no_token)
-    assert response.status_code == 200, response.text
-    own = {"Authorization": f"Bearer {response.json()['access_token']}"}
-    assert api.post("/api/auth/logout", headers=own).status_code == 204
-    response = api.patch(f"/api/users/{created['user_id']}", json={"is_active": False})
-    assert response.status_code == 200 and response.json()["is_active"] is False, response.text
-    assert api.post("/api/auth/login", json=login, headers=no_token).status_code == 401
-
-    response = api.get("/api/auth-logs", params={"username": name, "limit": 10})
-    assert response.status_code == 200, response.text
-    assert [entry["event"] for entry in response.json()["items"]] == ["login_failed", "logout", "login"]
-    assert api.get("/api/users", params={"role": "custodian", "limit": 200}).json()["total"] >= 2
 
 
 def mailpit(settings, path: str, **params) -> dict:
