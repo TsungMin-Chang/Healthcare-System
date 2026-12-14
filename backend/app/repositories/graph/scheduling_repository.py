@@ -3,7 +3,7 @@
 Starting point: the GFR-010 sketch at the end of `design/graph_schema.cypher`.
 All queries run in READ transactions (`app.core.graph.read_session`).
 
-GFR-007 (FR v3): every request needs a slot in the setting of its modality (`home_visit` for home
+GFR-007 (FR v4): every request needs a slot in the setting of its modality (`home_visit` for home
 visits, `hospital` for remote diagnosis; slots without a setting are v2 data and fit both). Only a
 home visit also needs a doctor who practises in the patient's area.
 """
@@ -14,6 +14,7 @@ from typing import Any
 from neo4j import Driver
 
 from app.core.graph import read_session
+from app.schemas.enums import slot_setting
 
 
 DOCTOR_SLOT_SCOPE = """
@@ -119,11 +120,6 @@ WHERE schedule.coverage_type = 'routine' AND schedule.day_of_week = $weekday
   })
 RETURN DISTINCT schedule.patrol_schedule_id AS schedule_id
 """
-
-
-def slot_setting(home_visit: bool) -> str:
-    """The `TimeSlot.setting` a request needs (ADM-002)."""
-    return "home_visit" if home_visit else "hospital"
 
 
 class SchedulingGraphRepository:

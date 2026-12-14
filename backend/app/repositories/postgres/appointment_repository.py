@@ -14,6 +14,7 @@ from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
 from app.repositories.postgres.sql import fetch_page, update_row
+from app.schemas.enums import Modality
 
 # One appointment with its doctor, car and location (flat; the service nests them).
 APPOINTMENT_SELECT = """
@@ -188,7 +189,7 @@ class AppointmentRepository(PostgresRepository):
             {"car": patrol_car_id, "s": day_start, "e": day_end},
         ).scalars())
 
-    def home_visits_in_area(self, area_id: int, start: datetime, end: datetime, modality: str) -> list[Row]:
+    def home_visits_in_area(self, area_id: int, start: datetime, end: datetime) -> list[Row]:
         """Active home visits whose place lies in the area and whose time overlaps [start, end) (SD-006)."""
         return list(
             self.session.execute(
@@ -201,24 +202,6 @@ class AppointmentRepository(PostgresRepository):
                     "   AND tstzrange(a.scheduled_start, a.scheduled_end) && tstzrange(:s, :e) "
                     " ORDER BY a.scheduled_start"
                 ),
-                {"area": area_id, "s": start, "e": end, "modality": modality},
-            ).all()
-        )
-
-    def pickups_in_area(self, area_id: int, start: datetime, end: datetime) -> list[Row]:
-        """v3: hospital appointments whose pickup starts in the area during [start, end) (SD-006)."""
-        return list(
-            self.session.execute(
-                text(
-                    "SELECT a.appointment_id, a.patient_id, a.doctor_id, a.patrol_car_id, a.location_id, a.modality, "
-                    "       a.scheduled_start, a.scheduled_end, a.status "
-                    "  FROM trip t JOIN appointment a ON a.appointment_id = t.appointment_id "
-                    "  JOIN location l ON l.location_id = t.pickup_location_id "
-                    "  JOIN area ar ON ar.area_id = :area AND ST_Covers(ar.geom, l.geom) "
-                    " WHERE t.status IN ('requested', 'scheduled') "
-                    "   AND tstzrange(t.planned_pickup_at, t.planned_arrival_at) && tstzrange(:s, :e) "
-                    " ORDER BY t.planned_pickup_at"
-                ),
-                {"area": area_id, "s": start, "e": end},
+                {"area": area_id, "s": start, "e": end, "modality": Modality.offline.value},
             ).all()
         )

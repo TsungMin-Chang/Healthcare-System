@@ -6,6 +6,7 @@ from json import dumps
 from sqlalchemy import text
 
 from app.repositories.postgres.base import PostgresRepository
+from app.schemas.enums import slot_setting
 from app.workers.outbox_sync import NODE_LINKS, PROJECTION, RELATIONSHIP_ENDPOINTS
 
 
@@ -172,7 +173,7 @@ class GraphScopeRepository(PostgresRepository):
     ) -> set[str]:
         keys = self.session.execute(DOCTOR_SCOPE, {
             "patient_id": patient_id, "location_id": location_id, "specialty": specialty,
-            "home_visit": home_visit, "setting": "home_visit" if home_visit else "hospital",
+            "home_visit": home_visit, "setting": slot_setting(home_visit),
             "starts_at": starts_at, "ends_at": ends_at, "slot_id": slot_id, "appointment_id": appointment_id,
         }).scalars()
         return {key for key in keys if key is not None}

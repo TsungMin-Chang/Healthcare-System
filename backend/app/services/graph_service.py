@@ -213,7 +213,7 @@ class GraphService:
             for difference in relationships:
                 difference.wrong_endpoints_in_graph = sorted(shape_errors[difference.type])[:LIST_LIMIT]
 
-            projection = {**PROJECTION, "trip": ("node", "Trip", "trip_id")}   # trip: v3 preview only
+            projection = PROJECTION
             node_keys = {label: key for kind, label, key in projection.values() if kind == "node"}
             for table, (kind, name, key) in projection.items():
                 if body.labels and name not in body.labels:
@@ -254,7 +254,7 @@ class GraphService:
                 missing = sorted(pg_ids - graph_ids, key=_id_order)
                 orphaned = sorted(graph_ids - pg_ids, key=_id_order)
                 duplicated = sorted((k for k, count in counts.items() if count > 1), key=_id_order)
-                if body.requeue and table != "trip":
+                if body.requeue:
                     requeued += outbox.enqueue(REPAIR_INVALID_KEY, [dumps([table, id_]) for id_ in invalid], "delete")
                     duplicates = set(duplicated) & pg_ids
                     if kind == "node":

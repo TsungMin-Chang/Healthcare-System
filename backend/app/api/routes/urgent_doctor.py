@@ -5,10 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from neo4j import Driver
 
-from app.api.deps import CONFLICT, NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, P, allow
+from app.api.deps import CONFLICT, NOT_FOUND, PROTECTED_RESPONSES, A, allow
 from app.api.session import AppSettings, CurrentUser, DbSession
 from app.core.graph import get_graph_driver
-from app.schemas.common import Page, PathId
+from app.schemas.common import PathId
 from app.schemas.urgent_doctor import DoctorAssignmentCreate, DoctorAssignmentRead, UrgentDoctorCandidateList, UrgentDoctorQuery
 from app.services.urgent_doctor_service import UrgentDoctorService
 

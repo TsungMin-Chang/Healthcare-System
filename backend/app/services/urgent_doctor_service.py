@@ -1,6 +1,6 @@
 """Urgent doctor for an emergency (GFR-013).
 
-FR v3: an emergency (RT-005) brings a patrol car and a doctor to the patient.
+FR v4: an emergency (RT-005) brings a patrol car and a doctor to the patient.
 
 * The administrator picks the car to send (RT-006 proposes cars by travel time).
 * If a doctor rides in that car now (it is out on home visits: a home-visit slot names the car),
@@ -37,11 +37,11 @@ from app.repositories.postgres.doctor_repository import DoctorRepository
 from app.repositories.postgres.notification_repository import NotificationRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.repositories.postgres.plan_change_repository import PlanChangeRepository
-from app.repositories.postgres.schema_version import home_visit_modality
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import DoctorBrief
+from app.schemas.enums import Modality
 from app.schemas.scheduling import AlternativesQuery
-from app.schemas.trips import (
+from app.schemas.urgent_doctor import (
     DoctorAssignmentCreate,
     DoctorAssignmentRead,
     MovedBooking,
@@ -194,7 +194,7 @@ class UrgentDoctorService:
 
             urgent_id = self._appointments.insert(dict(
                 patient_id=alert.patient_id, doctor_id=body.doctor_id, patrol_car_id=body.patrol_car_id,
-                location_id=alert.location_id, modality=home_visit_modality(self._session),
+                location_id=alert.location_id, modality=Modality.offline.value,
                 scheduled_start=start, scheduled_end=end, triage_level=alert.urgency_level, status="confirmed",
             ))
             self._alerts.assign_doctor(alert_id, body.doctor_id, urgent_id)

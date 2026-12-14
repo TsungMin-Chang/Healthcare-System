@@ -14,6 +14,7 @@ from sqlalchemy import Row, text
 
 from app.repositories.postgres.base import PostgresRepository
 from app.repositories.postgres.sql import delete_row, fetch_page, get_row, insert_row, update_row
+from app.schemas.enums import slot_setting
 
 DOCTOR_COLUMNS = (
     "doctor_id, full_name, license_no, specialty_code, phone, email, clinic_id, practice_area_id, updated_at"
@@ -165,7 +166,7 @@ class DoctorRepository(PostgresRepository):
             FOR SHARE OF {locked}
         """), {"slot": slot_id, "doctor": doctor_id, "location": location_id,
                  "starts_from": starts_from, "ends_before": ends_before,
-                 "setting": "home_visit" if home_visit else "hospital"}).one_or_none()
+                 "setting": slot_setting(home_visit)}).one_or_none()
 
     def free_regular_slots_for_request(
         self, slot_ids: list[int], patient_id: int, *, excluded_appointment_id: int | None = None,

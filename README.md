@@ -8,13 +8,14 @@ with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
   It is kept in sync by an outbox worker.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
 
-**Status: skeleton.** The API contract is complete (147 operations, see `docs/openapi.json`).
-Every endpoint except `GET /health` returns `501 Not Implemented` with the requirement IDs
-it serves. Business logic comes next.
+**Status.** The API contract is complete (151 operations, see `docs/openapi.json`). Spatial
+routing (SD), graph scheduling and booking (GFR, PAT, ADM), real-time traffic, dispatch and
+notifications (RT) and login (SY-002) are built. The diagnosis records (RD, 18 endpoints) and data
+management (DM, 19 endpoints) still return `501 Not Implemented` with the requirement IDs they serve.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md),
-[`design/database_design.md`](design/database_design.md).
+[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (final; v2 and v3 are kept
+for their change history), [`design/database_design.md`](design/database_design.md).
 
 ## Quick start
 
@@ -140,21 +141,25 @@ Open Swagger UI at http://127.0.0.1:8001/docs. Use the admin endpoint
 the same Aura instance. Use one Neo4j destination per shared PostgreSQL outbox because
 workers consume the same queue.
 
-### FR v3 booking and emergency rules
+### FR v4 booking and emergency rules
 
-Agreed 2026-12-08 ([`docs/functional_requirements_v3.md`](docs/functional_requirements_v3.md); the
+Agreed 2026-12-08 in FR v3 and kept in the final [`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md) (the
 confirmed rules and proposed wording are in [`docs/functional_requirement_diff.md`](docs/functional_requirement_diff.md)).
 For an existing v2 database, apply [the migration](db/migrations/v2_fr_v3_rules.sql) once; new volumes
 get the columns from the schema. Both migrations are applied on the shared Supabase database (2026-12-10).
 A third one, [`v2_video_link_evidence_retention.sql`](db/migrations/v2_video_link_evidence_retention.sql),
 adds `appointment.video_link` (PAT-002, GFR-011), the `evidence_retention` trigger (DM-001, DM-002) and
 `ON DELETE CASCADE` on `evidence_file.diagnosis_id` (DM-004). Restart the backend after applying it.
-The final requirements are in [`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md).
 
-Where this branch differs from the v3 document's "v3 schema changes", on purpose or not yet done:
+As FR v4 says:
 
-- Home visits keep the v2 value `Offline` (the document renames it `HomeVisit`), so existing data and
-  code keep working; `Hospital` is added alongside it.
+- Home visits keep the v2 value `Offline` (FR v3 had renamed it `HomeVisit`; v4 dropped that), so
+  existing data and code keep working; `Hospital` is added alongside it. The API accepts only
+  `Hospital`, `Offline` and `Remote`; an emergency is an urgent `Offline` appointment (GFR-013).
+  Whether a visit is a home visit is decided in one place, `is_home_visit()` in
+  `backend/app/schemas/enums.py` (it needs a car, a `home_visit` slot and the doctor's area).
+- There are no patrol-car pickups to the hospital: FR v4 has no such requirement, so the v3 `trip`
+  table and its endpoints are not built.
 - A booked remote diagnosis gets a video-call link (`video_link`, stored and shown only; the system
   does not run video calls). The seed has one hospital row in `clinic`.
 
@@ -229,9 +234,12 @@ Where this branch differs from the v3 document's "v3 schema changes", on purpose
 - **Report a blocked road** (RT-002): `POST /api/traffic-events` with `event_type`, `is_blocked`, an
   optional `cost_factor` and `ends_at`, and a GeoJSON point (saved as the nearest road segment), line or
   polygon. `PATCH /api/traffic-events/{id}` with `ends_at` = now clears it.
-- **Re-routing** (RT-003): after each report, change and TDX refresh, today's active routes that use a
-  blocked road, or that became >= 5 minutes (or 20 %) slower, get a new version (`reason: traffic`) from the
-  car's GPS position, same visit order. Patients whose arrival moved by >= 15 minutes are notified.
+- **Re-routing** (RT-003): today's active routes that use a blocked road, or that became >= 5 minutes
+  (or 20 %) slower, get a new version (`reason: traffic`) from the car's GPS position, same visit order.
+  After a report or change (RT-002) only the routes on that event's roads are checked, in the background
+  after the API has answered: watch `GET /api/plan-changes` or `/api/traffic-impacts` for the result.
+  After each TDX refresh every active route is checked. Patients whose arrival moved by >= 15 minutes
+  are notified.
   The crew or the administrator can also run `POST /api/routes/{id}/recalculations`.
 - **Map of disruptions** (RT-004): `GET /api/traffic-impacts`: active events with the routes, cars and
   visits they affect today.
@@ -255,7 +263,7 @@ Where this branch differs from the v3 document's "v3 schema changes", on purpose
   `POST /api/appointments`. For an existing active appointment, call
   `GET /api/appointments/{id}/alternatives`, then PATCH the appointment with
   `{"slot_id": 123, "doctor_id": 4}` using the real IDs from the choice. Only the administrator may add
-  `patrol_car_id`; otherwise the system assigns the car (see the FR v3 rules below). Omit the car for
+  `patrol_car_id`; otherwise the system assigns the car (see "FR v4 booking and emergency rules"). Omit the car for
   remote visits. An omitted doctor defaults to the existing one.
   The replacement receives a new appointment ID. PostgreSQL marks the original as rescheduled and
   writes the plan change in the same transaction. A conflict returns 409 and preserves the original.
@@ -413,7 +421,7 @@ Paths are relative to `/api`, except `/health`.
 | SD-002 | Return the service areas covering the visit location and the patrol cars ... | `/coverages` GET |
 | SD-003 | Calculate a visit order and driving route using total road distance as the ... | `/routes` GET, POST<br>`/routes/{route_id}` GET |
 | SD-004 | Display coverage query results and planned routes on a map, with the relevant ... | `/areas` GET<br>`/areas/{area_id}` GET<br>`/coverage-gaps` GET<br>`/coverages` GET<br>`/patrol-car-positions` GET<br>`/routes` GET<br>`/routes/{route_id}` GET<br>`/traffic-impacts` GET |
-| SD-005 | Return the road route with the shortest estimated travel time and report that ... | `/appointments/{appointment_id}/pickup-proposal` GET<br>`/emergency-alerts/{alert_id}/dispatches` POST<br>`/travel-estimates` GET |
+| SD-005 | Return the road route with the shortest estimated travel time and report that ... | `/emergency-alerts/{alert_id}/dispatches` POST<br>`/travel-estimates` GET |
 | SD-006 | Compare required coverage with patrol car assignments and operating schedules ... | `/areas/{area_id}` PATCH<br>`/coverage-gaps` GET |
 | GFR-001 | Create uniquely identified graph nodes for Patient, Doctor, Specialty, Clinic ... | **none** (see below) |
 | GFR-002 | Represent the ER model's links as typed relationships, including: patient ... | **none** (see below) |
@@ -421,14 +429,15 @@ Paths are relative to `/api`, except `/health`.
 | GFR-004 | Update graph nodes and relationships only from committed relational records ... | `/graph/sync-events` GET<br>`/graph/sync-status` GET |
 | GFR-005 | Keep the change for retry and shall not report the failed part of the graph as ... | `/care-requests/{request_id}/doctor-candidates` GET<br>`/care-requests/{request_id}/options` GET<br>`/graph/sync-events` GET<br>`/graph/sync-events/{event_id}/retries` POST<br>`/graph/sync-status` GET |
 | GFR-006 | The administrator shall be able to run a reconciliation that identifies ... | `/graph/reconciliations` POST |
-| GFR-007 | Traverse the graph to return doctors who have the required specialty, practice ... | `/care-requests/{request_id}/doctor-candidates` GET<br>`/care-requests/{request_id}/options` GET<br>`/doctors/{doctor_id}/slots` GET<br>`/specialties` GET |
-| GFR-008 | Identify patrol cars eligible for each candidate slot based on status ... | `/appointments/{appointment_id}/pickup-proposal` GET<br>`/care-requests/{request_id}/options` GET<br>`/care-requests/{request_id}/patrol-car-candidates` GET<br>`/patrol-cars/{patrol_car_id}/equipment` GET |
+| GFR-007 | Traverse the graph to return doctors who have the chosen specialty and a free ... | `/care-requests/{request_id}/doctor-candidates` GET<br>`/care-requests/{request_id}/options` GET<br>`/doctors/{doctor_id}/slots` GET<br>`/specialties` GET |
+| GFR-008 | Check that this car is eligible based on status, schedule, assigned area, and ... | `/care-requests/{request_id}/options` GET<br>`/care-requests/{request_id}/patrol-car-candidates` GET<br>`/patrol-cars/{patrol_car_id}/equipment` GET |
 | GFR-009 | Detect when a proposed doctor, time slot, patrol car, crew member, or required ... | `/care-requests/{request_id}/doctor-candidates` GET<br>`/care-requests/{request_id}/options` GET<br>`/care-requests/{request_id}/patrol-car-candidates` GET |
 | GFR-010 | Show all feasible options, each a combination of doctor, time slot, and (for ... | `/appointments/{appointment_id}/alternatives` GET<br>`/care-requests/{request_id}/options` GET |
 | GFR-011 | Book it as an appointment in PostgreSQL in one transaction, re-checking for ... | `/appointments` POST<br>`/appointments/{appointment_id}` PATCH |
 | GFR-012 | An authorized user shall be able to view the relationships of a selected ... | `/graph/neighborhoods` GET<br>`/graph/queries` POST |
-| RD-001 | List all of the patient's diagnoses (remote diagnoses first, filterable by ... | `/diagnoses/{diagnosis_id}` GET<br>`/diagnoses/{diagnosis_id}/evidence-files` GET<br>`/evidence-files/{evidence_id}` GET<br>`/patients/{patient_id}/diagnoses` GET |
-| RD-002 | Provide a page for the doctor to record a remote diagnosis linked to an ... | `/diagnoses` POST<br>`/diagnoses/{diagnosis_id}` PATCH |
+| GFR-013 | Propose available doctors (on duty, not unavailable, right specialty when one ... | `/emergency-alerts/{alert_id}/doctor-assignment` POST<br>`/emergency-alerts/{alert_id}/doctor-candidates` GET |
+| RD-001 | List all of the patient's diagnoses (filterable by service: hospital, home ... | `/diagnoses/{diagnosis_id}` GET<br>`/diagnoses/{diagnosis_id}/evidence-files` GET<br>`/evidence-files/{evidence_id}` GET<br>`/patients/{patient_id}/diagnoses` GET |
+| RD-002 | Provide a page for the doctor to record a diagnosis (hospital, home care visit ... | `/diagnoses` POST<br>`/diagnoses/{diagnosis_id}` PATCH |
 | RD-003 | Allow the doctor to upload evidence files (images or videos) and link them to ... | `/diagnoses/{diagnosis_id}/evidence-files` GET, POST |
 | RD-004 | Require the doctor to confirm the patient's identity and record the method used ... | `/diagnoses` POST |
 | RD-005 | Allow the doctor to update a diagnosis status (current → past) and shall keep a ... | `/diagnoses/{diagnosis_id}/status-changes` GET, POST |
@@ -452,19 +461,19 @@ Paths are relative to `/api`, except `/health`.
 | RT-002 | The crew or the administrator shall be able to mark a road segment as blocked ... | `/traffic-events` GET, POST<br>`/traffic-events/{traffic_event_id}` GET, PATCH |
 | RT-003 | Recalculate the remaining route and show the new route and arrival times on the ... | `/routes/{route_id}/recalculations` POST<br>`/traffic-events` POST<br>`/traffic-events/{traffic_event_id}` PATCH |
 | RT-004 | Display all active traffic disruptions on the map and highlight the routes ... | `/traffic-events` GET<br>`/traffic-impacts` GET |
-| RT-005 | A patient (or guardian), doctor, or administrator shall be able to raise an ... | `/emergency-alerts` GET, POST<br>`/emergency-alerts/{alert_id}` GET, PATCH<br>`/emergency-contact` GET |
+| RT-005 | A doctor or the administrator shall be able to raise an emergency alert (the ... | `/emergency-alerts` GET, POST<br>`/emergency-alerts/{alert_id}` GET, PATCH<br>`/emergency-contact` GET |
 | RT-006 | Find the available patrol cars with the shortest road travel time (not ... | `/dispatches/{dispatch_id}` GET, PATCH<br>`/emergency-alerts` GET<br>`/emergency-alerts/{alert_id}/dispatches` GET, POST |
 | RT-007 | Reorder the remaining visits by urgency, then distance, show which existing ... | `/dispatches/{dispatch_id}` PATCH<br>`/routes/{route_id}` GET |
 | RT-008 | List the affected appointments, propose alternatives from GFR-010, and notify ... | `/appointments/{appointment_id}/alternatives` GET<br>`/doctors/{doctor_id}/slots` GET<br>`/resource-unavailabilities` GET, POST<br>`/resource-unavailabilities/{unavailability_id}` DELETE |
 | RT-009 | The administrator shall be able to mark a patrol car unavailable for a time ... | `/resource-unavailabilities` GET, POST<br>`/resource-unavailabilities/{unavailability_id}` DELETE |
 | RT-010 | Propose reassigning its remaining visits to other patrol cars covering the same ... | `/reassignment-proposals` GET<br>`/reassignments` POST |
-| RT-011 | Notify a patient when their appointment time or the patrol car's ETA changes by ... | `/notifications` GET<br>`/notifications/{notification_id}` PATCH<br>`/trips` POST<br>`/trips/{trip_id}` PATCH |
-| RT-012 | Notify a patient when the doctor becomes unavailable for their appointment and ... | `/appointments/{appointment_id}` PATCH<br>`/appointments/{appointment_id}/alternatives` GET<br>`/notifications` GET<br>`/notifications/{notification_id}` PATCH |
+| RT-011 | Notify a patient when their appointment time or the patrol car's ETA changes by ... | `/notifications` GET<br>`/notifications/{notification_id}` PATCH |
+| RT-012 | Notify a patient when their appointment cannot be kept, because the doctor ... | `/appointments/{appointment_id}` PATCH<br>`/appointments/{appointment_id}/alternatives` GET<br>`/notifications` GET<br>`/notifications/{notification_id}` PATCH |
 | RT-013 | The administrator shall be able to view each patrol car's live position and ... | `/patrol-car-positions` GET<br>`/patrol-cars/{patrol_car_id}/position` PUT |
 | PAT-001 | Register a new patient or update an existing one, with contact details ... | `/locations` POST<br>`/patients` GET, POST<br>`/patients/{patient_id}` GET, PATCH<br>`/patients/{patient_id}/locations` GET, POST |
 | PAT-002 | A patient (or the administrator on their behalf) shall be able to submit a care ... | `/care-requests` GET, POST<br>`/care-requests/{request_id}` GET, PATCH |
-| ADM-001 | The administrator shall be able to review the visits of a day and the patrol ... | `/appointments` GET<br>`/appointments/{appointment_id}` GET<br>`/crew-assignments` GET<br>`/trips` GET |
-| ADM-002 | The administrator shall be able to manage doctors, clinics, patrol cars, crew ... | `/clinics` GET, POST<br>`/clinics/{clinic_id}` GET, PATCH<br>`/crew-assignments` GET, POST<br>`/crew-assignments/{assignment_id}` DELETE<br>`/crew-members` GET, POST<br>`/crew-members/{crew_member_id}` GET, PATCH<br>`/doctors` GET, POST<br>`/doctors/{doctor_id}` GET, PATCH<br>`/doctors/{doctor_id}/availabilities` GET, POST<br>`/doctors/{doctor_id}/availabilities/{availability_id}` DELETE<br>`/equipment` GET, POST<br>`/equipment/{equipment_id}` GET, PATCH<br>`/patrol-cars` GET, POST<br>`/patrol-cars/{patrol_car_id}` GET, PATCH<br>`/patrol-cars/{patrol_car_id}/equipment` GET, POST<br>`/patrol-cars/{patrol_car_id}/equipment/{car_equipment_id}` PATCH, DELETE<br>`/specialties` GET, POST |
+| ADM-001 | The administrator shall be able to review the visits of a day and the patrol ... | `/appointments` GET<br>`/appointments/{appointment_id}` GET<br>`/crew-assignments` GET |
+| ADM-002 | The administrator shall be able to manage doctors, the hospital, patrol cars ... | `/clinics` GET, POST<br>`/clinics/{clinic_id}` GET, PATCH<br>`/crew-assignments` GET, POST<br>`/crew-assignments/{assignment_id}` DELETE<br>`/crew-members` GET, POST<br>`/crew-members/{crew_member_id}` GET, PATCH<br>`/doctors` GET, POST<br>`/doctors/{doctor_id}` GET, PATCH<br>`/doctors/{doctor_id}/availabilities` GET, POST<br>`/doctors/{doctor_id}/availabilities/{availability_id}` DELETE<br>`/equipment` GET, POST<br>`/equipment/{equipment_id}` GET, PATCH<br>`/patrol-cars` GET, POST<br>`/patrol-cars/{patrol_car_id}` GET, PATCH<br>`/patrol-cars/{patrol_car_id}/equipment` GET, POST<br>`/patrol-cars/{patrol_car_id}/equipment/{car_equipment_id}` PATCH, DELETE<br>`/specialties` GET, POST |
 | SY-001 | Log every real-time plan change: the trigger, the old plan, the new plan, who ... | `/appointments/{appointment_id}` PATCH<br>`/dispatches/{dispatch_id}` PATCH<br>`/emergency-alerts/{alert_id}/doctor-assignment` POST<br>`/plan-changes` GET<br>`/plan-changes/{change_id}` GET<br>`/reassignments` POST<br>`/routes/{route_id}/recalculations` POST |
 | SY-002 | Every user shall authenticate before using the system, and access shall follow ... | `/appointments/{appointment_id}` GET<br>`/auth-logs` GET<br>`/auth/login` POST<br>`/auth/logout` POST<br>`/auth/me` GET<br>`/patients/{patient_id}/diagnoses` GET<br>`/users` GET, POST<br>`/users/{user_id}` GET, PATCH |
 | SY-003 | All transmission of medical records, evidence files, and credentials between ... | `/evidence-files/{evidence_id}/content` GET |
@@ -489,7 +498,7 @@ Paths are relative to `/api`, except `/health`.
 The schema gaps found while loading schema v2 (evidence that can never be deleted, append-only logs that aren't enforced, the superuser connection, ...) are listed in
 [`design/database_design.md`, section 5](design/database_design.md#5-open-points-for-the-team).
 Their effect on each requirement is summarised in the "Design status" section of
-[`docs/functional_requirements_v2.md`](docs/functional_requirements_v2.md#design-status-checked-2026-11-27).
+[`docs/functional_requirements_v4.md`](docs/functional_requirements_v4.md#design-status-checked-2026-11-27).
 
 ## Notes
 

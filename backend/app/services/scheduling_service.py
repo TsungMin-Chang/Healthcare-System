@@ -26,7 +26,7 @@ from app.repositories.postgres.graph_scope_repository import GraphScopeRepositor
 from app.repositories.postgres.outbox_repository import OutboxRepository
 from app.repositories.postgres.patrol_car_repository import PatrolCarRepository
 from app.schemas.briefs import PatrolCarBrief
-from app.schemas.enums import AppointmentStatus, Modality, Role
+from app.schemas.enums import AppointmentStatus, Modality, Role, is_home_visit
 from app.schemas.scheduling import (
     OPTION_SEARCH_DAYS,
     AlternativesQuery,
@@ -40,7 +40,7 @@ from app.schemas.scheduling import (
     PatrolCarCandidate,
     PatrolCarCandidateList,
 )
-from app.services.booking_service import BookingService, is_home_visit
+from app.services.booking_service import BookingService
 
 ACTIVE_APPOINTMENTS = {AppointmentStatus.requested, AppointmentStatus.confirmed}
 FLEET_GRAPH_ENTITIES = (

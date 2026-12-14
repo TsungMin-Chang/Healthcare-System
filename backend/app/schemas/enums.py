@@ -22,17 +22,11 @@ class AuthEvent(StrEnum):  # auth_log.event
 
 
 class Modality(StrEnum):  # appointment / care_request / diagnosis .modality
-    """One list for both schema versions; the database CHECK accepts only its own values.
+    """The three services of FR v4 (PAT-002); the database CHECK accepts exactly these."""
 
-    v2: Offline (home visit by a patrol car), Remote.
-    v3: Hospital, HomeVisit (the doctor rides in the patrol car), Remote; diagnoses also Emergency.
-    """
-
-    offline = "Offline"
-    hospital = "Hospital"
-    home_visit = "HomeVisit"
-    remote = "Remote"
-    emergency = "Emergency"
+    hospital = "Hospital"  # at the hospital; no patrol car
+    offline = "Offline"    # home care visit: the doctor rides in the patrol car (an emergency is an urgent one, GFR-013)
+    remote = "Remote"      # video call; the appointment carries the hospital system's video_link
 
 
 class AreaType(StrEnum):
@@ -81,6 +75,18 @@ class SlotSetting(StrEnum):  # doctor_availability / doctor_slot .setting (ADM-0
 
     hospital = "hospital"      # hospital appointments and remote diagnosis
     home_visit = "home_visit"  # the doctor rides in a patrol car
+
+
+# The one place that decides what a home visit is; every service and repository uses these two.
+def is_home_visit(modality: Modality | str) -> bool:
+    """A home care visit (`Offline`): it needs a patrol car, a `home_visit` slot and a patient in the
+    doctor's area. `Hospital` and `Remote` need none of these."""
+    return modality == Modality.offline
+
+
+def slot_setting(home_visit: bool) -> str:
+    """The doctor slot setting a visit needs (GFR-007, ADM-002); slots without a setting fit both."""
+    return (SlotSetting.home_visit if home_visit else SlotSetting.hospital).value
 
 
 class AlertSource(StrEnum):  # emergency_alert.source (RT-005)
@@ -281,30 +287,3 @@ class GraphEntityType(StrEnum):  # GFR-012 starting points
     patient = "patient"
     appointment = "appointment"
     patrol_car = "patrol_car"
-
-
-# ---------------------------------------------------------------- v3 only: trips and urgent doctors
-class AlertType(StrEnum):  # emergency_alert.alert_type
-    to_er = "to_er"
-    urgent_doctor = "urgent_doctor"
-
-
-class TripKind(StrEnum):  # trip.kind
-    appointment_pickup = "appointment_pickup"
-    emergency_to_er = "emergency_to_er"
-
-
-class TripStatus(StrEnum):  # trip.status
-    requested = "requested"
-    scheduled = "scheduled"
-    en_route = "en_route"
-    picked_up = "picked_up"
-    arrived = "arrived"
-    cancelled = "cancelled"
-    no_show = "no_show"
-
-
-class MobilityNeed(StrEnum):  # trip.mobility_need
-    none = "none"
-    wheelchair = "wheelchair"
-    stretcher = "stretcher"

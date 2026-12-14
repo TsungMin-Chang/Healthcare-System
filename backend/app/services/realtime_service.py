@@ -43,7 +43,7 @@ from app.repositories.postgres.route_repository import RouteRepository
 from app.repositories.postgres.unavailability_repository import UnavailabilityRepository
 from app.schemas.briefs import AppointmentBrief, PatrolCarBrief
 from app.schemas.common import Page
-from app.schemas.enums import AppointmentStatus, NotificationResponse, ResourceType, Role
+from app.schemas.enums import AppointmentStatus, NotificationResponse, ResourceType, Role, is_home_visit
 from app.schemas.realtime import (
     NotificationFilter,
     NotificationRead,
@@ -61,7 +61,7 @@ from app.schemas.realtime import (
     ResourceUnavailabilityRead,
 )
 from app.schemas.scheduling import AlternativesQuery, AppointmentUpdate, BookingOption
-from app.services.booking_service import BookingService, is_home_visit
+from app.services.booking_service import BookingService
 from app.services.paging import to_page
 
 CITY_SPEED_KMH = 30.0   # RT-010 estimate of the extra driving time from the extra distance
