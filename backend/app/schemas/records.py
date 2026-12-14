@@ -27,6 +27,7 @@ class ExpiringRecord(ApiModel):
     record_type: RecordType
     record_id: int
     patient_id: int
+    patient_name: str
     file_type: EvidenceFileType | None = None
     retention_until: date
     days_left: int
