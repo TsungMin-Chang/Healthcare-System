@@ -1,11 +1,11 @@
 # ADB final project: mobile healthcare system.
 #   docker compose up -d --build                     # backend (HTTPS on :8000)
-#   docker compose --profile workers up -d           # + outbox sync worker and scheduled jobs
+#   docker compose --profile workers up -d           # + outbox sync, email worker + Mailpit, scheduled jobs, GPS simulator
 #   docker compose --profile seed run --rm seed      # load the synthetic demo data (SY-005)
 #   docker compose --profile test run --rm tests     # pytest against a throwaway test database
 # The databases are online: PostgreSQL on Supabase (POSTGRES_URI) and Neo4j on Neo4j Aura
 # (NEO4J_URI / NEO4J_USER / NEO4J_PASSWORD), set in .env; no database runs here except the
-# test one. All connections use TLS (SY-003): the API serves HTTPS with a development certificate
+# throwaway test ones (test-db, test-neo4j). All connections use TLS (SY-003): the API serves HTTPS with a development certificate
 # made by the one-shot `certs` service. All image versions are pinned. Copy .env.example to .env first.
 
 name: adb-healthcare
@@ -18,6 +18,7 @@ x-backend-env: &backend-env
   # verify-full), Aura over neo4j+s://.
   POSTGRES_URI: ${POSTGRES_URI:?set POSTGRES_URI in .env}
   NEO4J_URI: ${NEO4J_URI:?set NEO4J_URI in .env}
+  NEO4J_QUERY_API_URL: ${NEO4J_QUERY_API_URL:-}
   NEO4J_USER: ${NEO4J_USER:?set NEO4J_USER in .env}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
   NEO4J_DATABASE: ${NEO4J_DATABASE:-}
@@ -28,8 +29,18 @@ x-backend-env: &backend-env
   EVIDENCE_DIR: /data/evidence
   EVIDENCE_ENCRYPTION_KEY: ${EVIDENCE_ENCRYPTION_KEY:?set EVIDENCE_ENCRYPTION_KEY in .env}
   BACKUP_DIR: /data/backups
+  EMERGENCY_PHONE: ${EMERGENCY_PHONE:-03-5326151}               # RT-005
+  ETA_CHANGE_NOTIFY_MINUTES: ${ETA_CHANGE_NOTIFY_MINUTES:-15}   # RT-011
   TDX_CLIENT_ID: ${TDX_CLIENT_ID:-}
   TDX_CLIENT_SECRET: ${TDX_CLIENT_SECRET:-}
+  # Email (RT-008). Default: the local Mailpit test inbox, so nothing is sent to real addresses.
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+  EMAIL_FROM: ${EMAIL_FROM:-Mobile Healthcare <no-reply@healthcare.example>}
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
 
 services:
   # One-shot: the API's development TLS certificate (SY-003) in the `certs` volume, made by
@@ -90,7 +101,7 @@ services:
       retries: 5
       start_period: 15s
 
-  # ---- optional: background workers (placeholders until implemented)
+  # ---- optional: background workers
   outbox-worker:
     image: adb-healthcare-backend:0.1.0
     profiles: ["workers"]
@@ -99,6 +110,27 @@ services:
     environment: *backend-env
     volumes:
       - ./backend:/app
+
+  # Sends the emails queued in email_outbox (RT-008).
+  email-worker:
+    image: adb-healthcare-backend:0.1.0
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers", "email"]
+    environment: *backend-env
+    volumes:
+      - ./backend:/app
+    depends_on:
+      mailpit:
+        condition: service_started
+
+  # Local test inbox: catches every email the system sends (web UI http://localhost:8025).
+  mailpit:
+    image: axllent/mailpit:v1.29.6
+    profiles: ["workers", "mail"]
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_HOST_PORT:-8025}:8025"
 
   scheduler:
     image: adb-healthcare-backend:0.1.0
@@ -110,6 +142,16 @@ services:
       - ./backend:/app
       - evidence_data:/data/evidence
       - backup_data:/data/backups
+
+  # RT-013 GPS simulator: moves the cars along their routes for the live map
+  gps-simulator:
+    image: adb-healthcare-backend:0.1.0
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers", "gps"]
+    environment: *backend-env
+    volumes:
+      - ./backend:/app
 
   # ---- synthetic demo data (SY-005): docker compose --profile seed run --rm seed [--seed 42]
   # Needs the database owner in POSTGRES_URI, because historic records need historic timestamps
@@ -128,8 +170,8 @@ services:
 
   # ---- tests: docker compose --profile test run --rm tests [pytest arguments]
   # A throwaway PostgreSQL with this branch's schema, kept in memory (tmpfs): every start is a
-  # fresh database. Reachable only inside the Compose network and holding only test rows, so it
-  # is the one connection without TLS. The tests never see the online databases' settings.
+  # fresh database. Reachable only inside the Compose network and holding only test rows, so it and
+  # test-neo4j are the only connections without TLS. The tests never see the online databases' settings.
   test-db:
     image: pgrouting/pgrouting:16-3.5-3.8.0
     profiles: ["test"]
@@ -158,6 +200,28 @@ services:
       timeout: 5s
       retries: 40
       start_period: 10s
+
+  # A throwaway Neo4j for the GFR suite only (backend/tests/run_gfr_integration.ps1 starts it and
+  # applies graph_schema.cypher), kept in memory like test-db and reachable only inside the network.
+  test-neo4j:
+    image: neo4j:5.26.32-community
+    profiles: ["test"]
+    restart: "no"
+    environment:
+      NEO4J_AUTH: neo4j/test-only-neo4j
+      NEO4J_db_temporal_timezone: ${APP_TIMEZONE:-Asia/Taipei}
+      NEO4J_server_memory_heap_max__size: 512M
+      NEO4J_server_memory_pagecache_size: 256M
+    tmpfs:
+      - /data
+    volumes:
+      - ./design/graph_schema.cypher:/init/graph_schema.cypher:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
 
   tests:
     image: adb-healthcare-backend:0.1.0

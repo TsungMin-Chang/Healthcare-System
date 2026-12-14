@@ -4,7 +4,7 @@ from fastapi import APIRouter
 
 from app.api.annotations import annotate_routes
 from app.api.health import router as health_router
-from app.api.routes import admin, auth, diagnosis, graph, patients, realtime, records, scheduling, spatial
+from app.api.routes import admin, auth, diagnosis, graph, patients, realtime, records, scheduling, spatial, urgent_doctor
 
 MODULE_ROUTERS: tuple[APIRouter, ...] = (
     auth.router,
@@ -17,6 +17,7 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     records.public,
     realtime.router,
     admin.router,
+    urgent_doctor.router,  # GFR-013
 )
 
 # Must run before the routers are included (see app.api.annotations).

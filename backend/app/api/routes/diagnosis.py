@@ -88,7 +88,7 @@ def get_patient_diagnoses(
 ) -> DiagnosisTimeline:
     """A patient's diagnoses in time order with doctor, treatment, medication, evidence and viewers. (RD-001, RD-007, RD-009, SY-002)
 
-    All three services, or one with `modality` (`Hospital`, `HomeVisit`, `Remote`); `Remote` is the
+    All three services, or one with `modality` (`Hospital`, `Offline` = home care visit, `Remote`); `Remote` is the
     course spec query "all remote diagnoses in time order". Remote diagnoses carry their
     appointment's `video_link`. Reads through the logged `SECURITY DEFINER` function so each
     record read is logged.

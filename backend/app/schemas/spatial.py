@@ -167,7 +167,7 @@ class RoutePlanCreate(ApiRequest):
     patrol_car_id: Id
     departure: Point | None = Field(default=None, description="Defaults to the car's depot location.")
     appointment_ids: list[Id] | None = Field(
-        default=None, description="Stops to visit. Default: the car's home visit appointments in the area that day."
+        default=None, description="Stops to visit. Default: the car's offline appointments in the area that day."
     )
     optimize_for: Literal["distance"] = Field(default="distance", description="SD-003 optimizes total road distance.")
 
@@ -177,8 +177,8 @@ class RouteStopRead(ApiModel):
     stop_seq: int
     location_id: int
     point: Point
-    appointment_id: int | None = None
-    alert_id: int | None = None
+    appointment_id: int | None = Field(default=None, description="A home visit; with alert_id also NULL, the depot.")
+    alert_id: int | None = Field(default=None, description="An emergency stop (RT-007).")
     eta: AwareDatetime | None = None
     delay_minutes: float | None = None
     arrived_at: AwareDatetime | None = None

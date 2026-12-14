@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     neo4j_password: SecretStr
     # Unset = the server's home database (Neo4j Aura names it after the instance).
     neo4j_database: str | None = None
+    neo4j_query_api_url: str | None = None
 
     # --- auth (SY-002)
     jwt_secret: SecretStr = Field(min_length=32)
@@ -57,6 +58,25 @@ class Settings(BaseSettings):
     evidence_encryption_key: SecretStr | None = None
     evidence_key_id: str = "k1"
 
+    # --- emergencies (RT-005): patients phone this number; the administrator enters the alert
+    emergency_phone: str = "03-5326151"
+
+    # --- real-time notifications (RT-011): tell the patient when the ETA moves by at least this much
+    eta_change_notify_minutes: int = Field(default=15, ge=1)
+
+    # --- email (RT-008): a patient whose doctor becomes unavailable also gets an email.
+    # Emails are queued in `email_outbox` with the notification; `python -m app.workers email` sends them.
+    # SMTP_HOST empty: emails stay queued (nothing is sent).
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=1025, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_starttls: bool = False
+    email_from: str = "Mobile Healthcare <no-reply@healthcare.example>"
+    app_public_url: str = "http://localhost:3000"   # the link in the email (the patient app)
+    email_poll_seconds: float = 5.0
+    email_batch_size: int = 20
+
     # --- connectivity
     db_connect_timeout_seconds: int = Field(default=3, ge=1)
 
@@ -68,7 +88,7 @@ class Settings(BaseSettings):
     tdx_client_secret: SecretStr | None = None
     backup_hour: int = Field(default=2, ge=0, le=23)
 
-    @field_validator("neo4j_database", mode="before")
+    @field_validator("neo4j_database", "neo4j_query_api_url", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         """Docker Compose passes unset variables as empty strings."""

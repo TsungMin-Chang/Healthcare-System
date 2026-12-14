@@ -54,6 +54,11 @@ def get_engine(request: Request) -> Engine:
     return request.app.state.db_engine
 
 
+def get_session_factory(request: Request) -> sessionmaker[Session]:
+    """For work that runs after the response (BackgroundTasks) and needs its own session."""
+    return request.app.state.db_session_factory
+
+
 def get_db_session(request: Request) -> Iterator[Session]:
     """One session per request. The service layer decides when to commit."""
     session_factory: sessionmaker[Session] = request.app.state.db_session_factory

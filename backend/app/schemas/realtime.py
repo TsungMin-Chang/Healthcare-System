@@ -8,7 +8,9 @@ from pydantic import AwareDatetime, Field, model_validator
 from app.schemas.briefs import AppointmentBrief, PatrolCarBrief
 from app.schemas.common import ApiModel, ApiRequest, Id, PageQuery, Point, TimeWindowRequest, TrafficGeometry
 from app.schemas.enums import (
+    AlertSource,
     AlertStatus,
+    CallerRelationship,
     DispatchStatus,
     NotificationKind,
     NotificationResponse,
@@ -113,18 +115,29 @@ class RouteRecalculationRead(ApiModel):
 
 # ---------------------------------------------------------------- alerts and dispatch (RT-005 ... RT-007)
 class EmergencyAlertCreate(ApiRequest):
-    """Give `location_id` or a new `location` (the patient's current position)."""
+    """Give `location_id` or a new `location` (the patient's current position).
+
+    Patients report emergencies by phone; the administrator enters them with `source: phone` and
+    the caller. A doctor's alert has `source: doctor` and no caller.
+    """
 
     patient_id: Id
     urgency_level: UrgencyLevel = Field(description="1 critical, 2 urgent, 3 normal.")
     description: str = Field(min_length=3, max_length=2000)
     location_id: Id | None = None
     location: LocationCreate | None = None
+    source: AlertSource | None = Field(
+        default=None, description="Default: `doctor` for a doctor's alert, `phone` when the administrator enters it.",
+    )
+    caller_name: str | None = Field(default=None, min_length=1, max_length=200, description="Required for phone reports.")
+    caller_relationship: CallerRelationship | None = Field(default=None, description="Required for phone reports.")
 
     @model_validator(mode="after")
     def _one_location(self):
         if (self.location_id is None) == (self.location is None):
             raise ValueError("give exactly one of location_id or location")
+        if self.source == AlertSource.doctor and (self.caller_name or self.caller_relationship):
+            raise ValueError("caller_name and caller_relationship are only recorded for phone reports")
         return self
 
 
@@ -142,8 +155,20 @@ class EmergencyAlertRead(ApiModel):
     raised_by: int
     reported_at: AwareDatetime
     status: AlertStatus
-    appointment_id: int | None = None
+    source: AlertSource
+    caller_name: str | None = None
+    caller_relationship: CallerRelationship | None = None
+    appointment_id: int | None = Field(default=None, description="GFR-013: the urgent home-visit appointment.")
+    assigned_doctor_id: int | None = Field(default=None, description="GFR-013: the doctor who attends.")
+    doctor_assigned_at: AwareDatetime | None = None
     updated_at: AwareDatetime
+
+
+class EmergencyContactRead(ApiModel):
+    """What the patient view shows instead of an alert form (RT-005)."""
+
+    phone: str = Field(examples=["03-5326151"])
+    instructions: str
 
 
 class EmergencyAlertFilter(PageQuery):
@@ -161,6 +186,8 @@ class DispatchRead(ApiModel):
     patrol_car: PatrolCarBrief
     proposal_rank: int
     est_minutes: float = Field(description="Road travel time from SD-005, not straight-line distance.")
+    doctor_id: int | None = Field(default=None, description="The doctor riding in the car now (GFR-013); "
+                                                            "cars with a doctor are proposed first.")
     status: DispatchStatus
     proposed_at: AwareDatetime
     confirmed_by: int | None = None
@@ -240,6 +267,8 @@ class ReassignmentCandidate(ApiModel):
     patrol_car: PatrolCarBrief
     added_distance_km: float
     added_minutes: float
+    doctor_id: int | None = Field(default=None, description="RT-007: the doctor riding in that car who would take "
+                                                            "the delayed visit (same specialty).")
 
 
 class ReassignmentProposal(ApiModel):
@@ -258,9 +287,12 @@ class ReassignmentCreate(ApiRequest):
 
 class ReassignmentRead(ApiModel):
     appointment: AppointmentBrief
-    from_route_id: int | None = None
-    to_route: RouteRead
+    from_patrol_car_id: int
+    from_route_id: int | None = Field(default=None, description="The old car's active route that day, if one was planned.")
+    to_route: RouteRead | None = Field(default=None, description="New SD-003 route version of the receiving car, when it could be planned.")
+    route_note: str | None = Field(default=None, description="Why no new route was planned (e.g. no road network loaded).")
     plan_change_id: int
+    notifications_sent: int
 
 
 # ---------------------------------------------------------------- notifications (RT-011, RT-012)

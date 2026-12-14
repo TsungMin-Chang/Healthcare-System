@@ -8,18 +8,24 @@ application role (RD-009):
 Compose starts the `test-db` service for them; it keeps nothing on disk. Each test runs in one
 database transaction that is rolled back at the end (the services' commits become savepoints),
 so nothing is left behind. Without TEST_POSTGRES_URI the database tests are skipped.
+
+The GFR suite (test_gfr_integration.py) also needs the synthetic seed and a graph; its runner,
+backend/tests/run_gfr_integration.ps1, starts its own copies of `test-db` and `test-neo4j`.
 """
 
 import os
 
-# Tests write rows, so they use only TEST_POSTGRES_URI, never the online databases named in the
-# environment or in .env (variables set here win over .env). Neo4j is never contacted.
+# Tests write rows, so they use only TEST_POSTGRES_URI and TEST_NEO4J_URI, never the online
+# databases named in the environment or in .env (variables set here win over .env). Without
+# TEST_NEO4J_URI (only the GFR runner sets it) Neo4j is never contacted.
 TEST_POSTGRES_URI = os.environ.get("TEST_POSTGRES_URI", "")
+TEST_NEO4J_URI = os.environ.get("TEST_NEO4J_URI", "")
 os.environ["POSTGRES_URI"] = TEST_POSTGRES_URI or "postgresql://nobody@test-db.invalid/none"
-os.environ["NEO4J_URI"] = "neo4j+s://neo4j.invalid:7687"
+os.environ["NEO4J_URI"] = TEST_NEO4J_URI or "neo4j+s://neo4j.invalid:7687"
 os.environ["NEO4J_USER"] = "neo4j"
-os.environ["NEO4J_PASSWORD"] = "test-only"
-os.environ["NEO4J_DATABASE"] = ""
+os.environ["NEO4J_PASSWORD"] = os.environ.get("TEST_NEO4J_PASSWORD", "test-only")
+os.environ["NEO4J_DATABASE"] = "neo4j" if TEST_NEO4J_URI else ""
+os.environ["NEO4J_QUERY_API_URL"] = ""   # derived from NEO4J_URI
 os.environ.setdefault("JWT_SECRET", "test-only-secret-0123456789abcdef0123")
 
 from collections.abc import Iterator  # noqa: E402

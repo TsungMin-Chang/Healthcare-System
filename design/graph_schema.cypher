@@ -21,6 +21,7 @@ CREATE CONSTRAINT trafficevent_key IF NOT EXISTS FOR (n:TrafficEvent) REQUIRE n.
 
 CREATE INDEX timeslot_start IF NOT EXISTS FOR (s:TimeSlot) ON (s.starts_at);
 CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled_start);
+CREATE CONSTRAINT patrol_schedule_edge_key IF NOT EXISTS FOR ()-[r:COVERS]->() REQUIRE r.patrol_schedule_id IS UNIQUE;
 
 // ---- node and relationship catalogue (for reference; the sync worker creates them)
 // (:Patient {patient_id, birth_year})   <- patient
@@ -32,7 +33,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:PatrolCar {patrol_car_id, plate_number, status})   <- patrol_car
 // (:CrewMember {crew_member_id, role, status})   <- crew_member
 // (:Equipment {equipment_id, name, equipment_type})   <- equipment
-// (:TimeSlot {slot_id, starts_at, ends_at, slot_type})   <- doctor_slot
+// (:TimeSlot {slot_id, starts_at, ends_at, slot_type, setting})   <- doctor_slot
 // (:Unavailability {unavailability_id, starts_at, ends_at})   <- resource_unavailability
 // (:Appointment {appointment_id, scheduled_start, scheduled_end, modality, status, triage_level})   <- appointment
 // (:EmergencyAlert {alert_id, urgency_level, status, reported_at})   <- emergency_alert
@@ -45,7 +46,8 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:Doctor)-[:HAS_SPECIALTY]->(:Specialty)   <- doctor.specialty_code
 // (:Doctor)-[:PRACTICES_IN]->(:Area)   <- doctor.practice_area_id
 // (:Doctor)-[:HAS_SLOT]->(:TimeSlot)   <- doctor_slot.doctor_id
-// (:Doctor)-[:TREATED {first_at, last_at, count}]->(:Patient)   <- diagnosis (aggregated: ids and dates only)
+// (:TimeSlot)-[:IN_CAR]->(:PatrolCar)   <- doctor_slot.patrol_car_id
+// (:Doctor)-[:TREATED {first_at, last_at, count, diagnosis_ids}]->(:Patient)   <- diagnosis (aggregated: ids and dates only)
 // (:Doctor)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.doctor_id
 // (:PatrolCar)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.patrol_car_id
 // (:CrewMember)-[:HAS_UNAVAILABILITY]->(:Unavailability)   <- resource_unavailability.crew_member_id
@@ -60,6 +62,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 // (:Appointment)-[:AT]->(:Location)   <- appointment.location_id
 // (:EmergencyAlert)-[:FOR]->(:Patient)   <- emergency_alert.patient_id
 // (:EmergencyAlert)-[:AT]->(:Location)   <- emergency_alert.location_id
+// (:EmergencyAlert)-[:ASSIGNED_TO]->(:Doctor)   <- emergency_alert.assigned_doctor_id
 // (:EmergencyAlert)-[:DISPATCHED {dispatch_id, status, est_minutes}]->(:PatrolCar)   <- dispatch
 // (:Route)-[:DRIVEN_BY]->(:PatrolCar)   <- route.patrol_car_id
 // (:Route)-[:STOP {route_stop_id, stop_seq, eta}]->(:Appointment)   <- route_stop
@@ -82,7 +85,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 //   AND NOT EXISTS { MATCH (s)<-[:USES]-(x:Appointment) WHERE x.status IN ['requested','confirmed'] }
 //   AND NOT EXISTS { MATCH (d)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
 // OPTIONAL MATCH (car:PatrolCar)-[cv:COVERS]->(a)
-// WHERE $modality = 'HomeVisit' AND cv.day_of_week = s.starts_at.dayOfWeek % 7
+// WHERE $modality = 'Offline' AND cv.day_of_week = s.starts_at.dayOfWeek % 7
 //   AND cv.start_time <= time(s.starts_at) AND cv.end_time >= time(s.ends_at)
 //   AND (sp.required_equipment_type IS NULL
 //        OR EXISTS { MATCH (car)-[:CARRIES]->(:Equipment {equipment_type: sp.required_equipment_type}) })
@@ -91,7 +94,7 @@ CREATE INDEX appointment_start IF NOT EXISTS FOR (a:Appointment) ON (a.scheduled
 //                    AND x.scheduled_start < s.ends_at AND x.scheduled_end > s.starts_at }
 //   AND NOT EXISTS { MATCH (car)-[:HAS_UNAVAILABILITY]->(u) WHERE u.starts_at < s.ends_at AND u.ends_at > s.starts_at }
 // WITH p, d, s, car, (s.starts_at >= $from AND s.ends_at <= $to) AS as_requested
-// WHERE $modality IN ['Hospital', 'Remote'] OR car IS NOT NULL
+// WHERE $modality = 'Remote' OR car IS NOT NULL
 // RETURN d.doctor_id, d.full_name, s.slot_id, s.starts_at, car.patrol_car_id,
 //        CASE WHEN as_requested THEN 'as requested' ELSE 'alternative' END AS option_kind,
 //        EXISTS { (d)-[:TREATED]->(p) } AS previous_doctor

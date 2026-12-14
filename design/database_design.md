@@ -1,20 +1,20 @@
 # Database design v2: PostgreSQL/PostGIS + Neo4j
 
-This design implements [`docs/functional_requirements_v3.md`](../docs/functional_requirements_v3.md) (FR v3; v2 before 2026-12-08). All files are generated from `model.py`. To change the model:
+This design implements [`docs/functional_requirements_v4.md`](../docs/functional_requirements_v4.md) (FR v4, final, 2026-12-13; v3 from 2026-12-08, v2 before). All files are generated from `model.py`. To change the model:
 
 1. Edit `model.py`.
 2. In `design/`, run `python model.py .`.
 3. Write a migration in `db/migrations` that makes the same change for the online database (e.g.
-   `v3_services_video_link.sql`) and apply it once (see the README). The throwaway test database
+   `v2_video_link_evidence_retention.sql`) and apply it once (see the README). The throwaway test database
    loads `schema_tables.sql` on every start.
 
 | File | What it is |
 | --- | --- |
-| `schema_tables.sql` | PostgreSQL DDL: 44 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). It is loaded into an empty database; the Compose `test-db` service does so on every start (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
+| `schema_tables.sql` | PostgreSQL DDL: 45 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). It is loaded into an empty database; the Compose `test-db` service does so on every start (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
 | `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. Apply it once to Neo4j Aura (15 uniqueness constraints, 2 indexes, all `IF NOT EXISTS`). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
-The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-11).
+The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-15).
 
 ## 1. Which database holds what
 
@@ -143,10 +143,11 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
   - Within one transaction, a user's repeat of the same action on the same record is logged once.
   - `has_consent(patient, appointment, type)` returns the active consent covering a scope (DM-007).
 - **Consent:** new column `proof` (the signature, the acknowledged text, or a reference to the recording or scan, RD-006).
-- **FR v3 services (added 2026-12-11, migration `db/migrations/v3_services_video_link.sql`):**
-  - `care_request`, `appointment` and `diagnosis`: `modality` is `Hospital`, `HomeVisit` or `Remote` (was `Offline` / `Remote`; existing home visits become `HomeVisit`).
-  - `appointment.video_link`: the hospital system's video-call link. A CHECK allows it only on `Remote` appointments and only as an `https://` link (PAT-002, RD-002).
-  - `read_diagnoses` returns diagnoses in plain time order; it used to put remote ones first (RD-001).
+- **FR v4 services (migrations `db/migrations/v2_hospital_modality.sql` and `v2_video_link_evidence_retention.sql`):**
+  - `care_request`, `appointment` and `diagnosis`: `modality` is `Hospital`, `Offline` (home care visit) or `Remote`. FR v4 keeps `Offline`; the FR v3 rename to `HomeVisit` was dropped.
+  - `appointment.video_link`: the hospital system's video-call link. Two CHECKs allow it only on `Remote` appointments and only as an `https://` link (PAT-002, GFR-011, RD-002).
+  - `evidence_file.retention_until` is set by the `evidence_retention` trigger (image/video rule, counted from `stored_at`), and destroying a diagnosis removes its evidence rows (`ON DELETE CASCADE`, DM-004).
+  - `read_diagnoses` returns diagnoses in plain time order (RD-001).
 - **Constraints and checks:**
   - EXCLUDE constraints stop double-booking a doctor or a car, and putting one crew member on two cars at the same time.
   - New role `custodian`, and a CHECK that a user's role matches its linked doctor, crew member or patient.
@@ -184,13 +185,13 @@ Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagno
 These come from `docker-compose.yml` and `.env`:
 
 - **The databases are online** (since 2026-12-11): PostgreSQL on Supabase (`POSTGRES_URI`, PostgreSQL 17 with PostGIS 3.3 and pgRouting 3.4) and Neo4j on Neo4j Aura (`NEO4J_URI`, Neo4j 5.27). The shared Supabase database still has the teammates' schema, without this branch's RD/SY additions (see the README).
-- **Schema loading.** Into an empty database, as the owner: `schema_tables.sql`, then `db/init/20_reference_data.sql` (retention rules, processing purposes), then `db/init/30_app_role.sql` (the API's role and grants); commands in the README. The two `db/init` files are idempotent, so they can also be applied to an existing database. `graph_schema.cypher` uses `IF NOT EXISTS` throughout and is applied to Aura by hand. The Compose `test-db` service (tests only, kept in memory) loads the three SQL files on every start.
+- **Schema loading.** Into an empty database, as the owner: `schema_tables.sql`, then `db/init/20_reference_data.sql` (retention rules, processing purposes), then `db/init/30_app_role.sql` (the API's role and grants); commands in the README. The two `db/init` files are idempotent, so they can also be applied to an existing database. `graph_schema.cypher` uses `IF NOT EXISTS` throughout and is applied to Aura by hand. The Compose `test-db` service (tests only, kept in memory) loads the three SQL files on every start; for the GFR suite, `backend/tests/run_gfr_integration.ps1` applies `graph_schema.cypher` to `test-neo4j` the same way.
 - **Time zone (SY-004).** Supabase runs in Asia/Taipei and `test-db` in `APP_TIMEZONE` (default `Asia/Taipei`); Neo4j Aura runs in UTC and cannot be changed. Columns are TIMESTAMPTZ, so stored instants don't depend on it.
 - **Database accounts (RD-009).** The API should use the application role `healthcare_app`; the outbox worker, the scheduler, the seed (`seed` service) and schema changes use the owner. Online, everything uses the user in `POSTGRES_URI` until the role exists there; the tests connect to `test-db` as the role.
 - **TLS (SY-003).**
   - The one-shot `certs` service (`backend/scripts/dev_certs.py`) puts a development CA and the API's server certificate in the `certs` volume. It discards the CA's key after signing.
   - Supabase: `sslmode=require` by default, or `verify-full` with Supabase's CA in `POSTGRES_URI`.
   - Neo4j Aura: `neo4j+s://`, the certificate checked against the system's trusted roots.
-  - `test-db` is the one plain connection: test rows only, reachable only inside the Compose network.
+  - `test-db` and `test-neo4j` are the only plain connections: test rows only, reachable only inside the Compose network.
 - **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`). Evidence files are encrypted with AES-256-GCM using `EVIDENCE_ENCRYPTION_KEY` (64 hex characters); `evidence_file.encryption_key_id` records which key (`EVIDENCE_KEY_ID`, default `k1`).
 - **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` (`test-db`) and the backend's `python:3.12.15-slim-bookworm`.

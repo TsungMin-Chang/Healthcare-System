@@ -29,9 +29,8 @@ diagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based sc
   its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).
 * **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.
 * **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).
-* **Status:** implemented: `/health` (SY-004), login, logout and accounts (SY-002), the plan change
-  log (SY-001) and the remote diagnosis endpoints (RD-001 ... RD-009). Every other endpoint
-  returns `501 Not Implemented`.
+* **Status:** the OpenAPI contract covers both active endpoints and modules still under development;
+  endpoints not built yet return `501 Not Implemented`.
 """
 
 TAGS: list[dict[str, Any]] = [
@@ -88,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
+
     app.openapi = lambda: _openapi(app)  # type: ignore[method-assign]
     return app
 

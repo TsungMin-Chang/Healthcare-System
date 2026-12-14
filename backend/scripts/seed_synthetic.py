@@ -30,7 +30,7 @@ What the data covers (SY-005 and the demo queries); `--check` verifies each item
   crew shifts and equipment (one broken, one expired);
 * overlapping patrol schedules (East, 12:00-16:00), uncovered areas and times on the demo day
   (SD-006), and unavailable doctor, car and nurse windows that conflict with bookings (GFR-009);
-* the three services (FR v3): home visits on the demo day in every patrol area (SD-003 routing),
+* the three services (FR v4): home visits on the demo day in every patrol area (SD-003 routing),
   hospital appointments, and remote appointments, each with a video-call link (PAT-002); open care
   requests whose preferred doctor, car or area is not available (GFR-007 ... GFR-010);
 * diagnoses of all three services (RD-001) with medications and status history, some about 7 years old so DM-002 lists records
@@ -96,7 +96,7 @@ PRACTICE_AREAS: dict[str, tuple[str, tuple[float, float, float, float], set[str]
     "east_side": ("East side practice (East, Science Park)", (120.975, 24.765, 121.030, 24.815), {"east", "science_park"}),
     "west_side": ("West side practice (North, Xiangshan)", (120.915, 24.745, 120.975, 24.840), {"north", "xiangshan"}),
 }
-# FR v3: one hospital; every doctor works there. Hospital appointments take place at it (no car).
+# FR v4: one hospital; every doctor works there. Hospital appointments take place at it (no car).
 HOSPITAL = ("east", "新竹居家醫療醫院 Hsinchu Home Care Hospital")
 DEPOTS = {"east": "東區車輛基地", "north": "西區車輛基地"}
 
@@ -126,10 +126,10 @@ DOCTORS: list[tuple[str, str, list[tuple[tuple[int, ...], str, str, str]]]] = [
     ("PED", "east_side", [(WEEKDAYS, "09:00", "12:00", "regular")]),
     ("GER", "citywide", [(WEEKDAYS, "13:00", "17:00", "regular")]),
 ]
-# RD-004 (FR v3): in person at the hospital or the home visit; an ID document on the video call.
+# RD-004 (FR v4): in person at the hospital or the home visit; an ID document on the video call.
 IDENTITY_CHECKS = {
     "Hospital": "NHI card checked in person at the hospital",
-    "HomeVisit": "NHI card checked in person at the home visit",
+    "Offline": "NHI card checked in person at the home visit",
     "Remote": "ID document shown on the video call",
 }
 # plate, depot, equipment {type: status}
@@ -643,7 +643,7 @@ class Seeder:
                     continue
                 car_id = self._covering_car(area, start)
                 # No car covers the place at that time: the visit stays "requested" and SD-006 lists it.
-                self._book(patient, doctor, start, "HomeVisit", car_id, "confirmed" if car_id else "requested")
+                self._book(patient, doctor, start, "Offline", car_id, "confirmed" if car_id else "requested")
 
         for clock_time in ("10:30", "11:30", "14:30"):
             patient = next(remote_patients)
@@ -656,15 +656,15 @@ class Seeder:
         minor = next(p for p in self.patients[:-1] if p.guardian)
         open_requests = [
             (by_area["east"][-1], "Remote", "09:00", "10:00", "FM", east_fm["doctor_id"], "Wants the same family doctor as last time."),
-            (by_area["north"][-1], "HomeVisit", "15:00", "17:00", "GER", None, "Afternoon home visit; North has no car then on Mon/Wed/Fri."),
-            (by_area["east"][-2], "HomeVisit", "12:00", "14:00", "CARD", None, "Needs an ECG: one East car's ECG is broken."),
-            (by_area["xiangshan"][-2], "HomeVisit", "16:00", "18:00", "PED", None, "Xiangshan's car is in maintenance from 16:00."),
-            (by_area["science_park"][-1], "HomeVisit", "13:00", "15:00", "FM", None, "Science Park has no car in the afternoon."),
+            (by_area["north"][-1], "Offline", "15:00", "17:00", "GER", None, "Afternoon home visit; North has no car then on Mon/Wed/Fri."),
+            (by_area["east"][-2], "Offline", "12:00", "14:00", "CARD", None, "Needs an ECG: one East car's ECG is broken."),
+            (by_area["xiangshan"][-2], "Offline", "16:00", "18:00", "PED", None, "Xiangshan's car is in maintenance from 16:00."),
+            (by_area["science_park"][-1], "Offline", "13:00", "15:00", "FM", None, "Science Park has no car in the afternoon."),
             (minor, "Remote", "10:00", "12:00", "PED", None, "Guardian requests a video consultation."),
             (by_area["north"][-2], "Hospital", "09:00", "10:00", "CARD", None, "Comes to the hospital for an ECG; cardiology is busy then."),
         ]
 
-        # Hospital appointments (FR v3): at the hospital, no patrol car, any doctor with a free slot.
+        # Hospital appointments (FR v4): at the hospital, no patrol car, any doctor with a free slot.
         waiting = {patient.patient_id for patient, *_ in open_requests}
         for clock_time in ("09:00", "10:30", "14:00", "15:30"):
             patient = next(p for p in self.patients[:-1] if p.patient_id not in self.demo_patients | waiting)
@@ -676,7 +676,7 @@ class Seeder:
         # A cancelled and a rescheduled booking (no longer block their slots).
         spare = by_area["xiangshan"][-1]
         doctor = self._pick_doctor("xiangshan", at(day, "11:00", self.tz)) or self.doctors[3]
-        self._book(spare, doctor, at(day, "11:00", self.tz), "HomeVisit", None, "cancelled", "cancelled")
+        self._book(spare, doctor, at(day, "11:00", self.tz), "Offline", None, "cancelled", "cancelled")
         self._book(spare, doctor, at(day, "11:30", self.tz), "Remote", None, "rescheduled", "cancelled")
 
         for patient, modality, start, end, specialty, preferred, notes in open_requests:
@@ -776,7 +776,7 @@ class Seeder:
             patient = adults[index % len(adults)]
             doctor = self.rng.choice(self.doctors)
             start = at(seven_years_ago + timedelta(days=days_left), "10:00", self.tz)
-            diagnosis_id, _ = self._diagnosis(patient, doctor, start, ("Hospital", "HomeVisit")[index % 2], status="past")
+            diagnosis_id, _ = self._diagnosis(patient, doctor, start, ("Hospital", "Offline")[index % 2], status="past")
             if index in (0, 3):  # evidence stored on the day: expires with the record (image retention rule)
                 self._consent(patient, None, "recording", start - timedelta(minutes=15))
                 self._evidence("image", doctor["user_id"], diagnosis_id, None, start, start + timedelta(minutes=40))
@@ -795,7 +795,7 @@ class Seeder:
                 if start < patient.registered_at:
                     start = patient.registered_at + timedelta(days=2)
                     start = start.replace(hour=10, minute=0, second=0, microsecond=0)
-                modality = self.rng.choices(("Hospital", "HomeVisit", "Remote"), weights=(4, 3, 3))[0]
+                modality = self.rng.choices(("Hospital", "Offline", "Remote"), weights=(4, 3, 3))[0]
                 diagnosis_id, _ = self._diagnosis(patient, doctor, start, modality)
                 if (self.today - day).days > 60 and self.rng.random() < 0.5:
                     self.act_as(doctor["user_id"], note="Resolved at the follow-up visit.")
@@ -887,7 +887,7 @@ def check(session: Session, tz: ZoneInfo) -> bool:
     q = lambda sql, **params: session.execute(text(sql), params).scalar_one()  # noqa: E731
     demo = session.execute(text(
         "SELECT (scheduled_start AT TIME ZONE current_setting('TimeZone'))::date FROM appointment"
-        " WHERE modality = 'HomeVisit' AND status IN ('requested', 'confirmed') AND scheduled_start > now()"
+        " WHERE modality = 'Offline' AND status IN ('requested', 'confirmed') AND scheduled_start > now()"
         " GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1")).scalar_one_or_none()
     per_area = session.execute(text(
         "SELECT a.area_name, count(DISTINCT pl.patient_id) AS n FROM area a"
@@ -898,7 +898,7 @@ def check(session: Session, tz: ZoneInfo) -> bool:
     visits = session.execute(text(
         "SELECT a.area_name, count(*) AS n FROM appointment ap JOIN location l ON l.location_id = ap.location_id"
         " JOIN area a ON a.area_type = 'patrol' AND ST_Covers(a.geom, l.geom)"
-        " WHERE ap.modality = 'HomeVisit' AND ap.status IN ('requested', 'confirmed')"
+        " WHERE ap.modality = 'Offline' AND ap.status IN ('requested', 'confirmed')"
         " AND (ap.scheduled_start AT TIME ZONE current_setting('TimeZone'))::date = :d"
         " GROUP BY a.area_id, a.area_name ORDER BY a.area_id"), {"d": demo}).all() if demo else []
     services = session.execute(text(

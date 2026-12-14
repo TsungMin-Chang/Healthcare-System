@@ -1,6 +1,6 @@
 """Diagnosis records end to end against PostgreSQL (RD-001 ... RD-009, DM-007, DM-010, DM-011).
 
-Hospital, home visit and remote diagnoses (FR v3); the telemedicine rules apply to remote ones only.
+Hospital, home visit and remote diagnoses (FR v4); the telemedicine rules apply to remote ones only.
 
 Runs inside the backend container against PostgreSQL; see conftest.py. Because each test is one
 transaction, now() does not move: the log keeps one row per user, record and action within a test.
@@ -75,7 +75,7 @@ def world(db: Session, settings: Settings) -> World:
         p=w.ids["patient1"], d=w.ids["doctor1"], l=location,
     )
     db.execute(text("UPDATE appointment SET video_link = :v WHERE appointment_id = :a"), {"v": VIDEO_LINK, "a": w.ids["appointment"]})
-    for name, modality, days in (("home_visit_appointment", "HomeVisit", 3), ("hospital_appointment", "Hospital", 2)):
+    for name, modality, days in (("home_visit_appointment", "Offline", 3), ("hospital_appointment", "Hospital", 2)):
         w.ids[name] = run(
             "INSERT INTO appointment (patient_id, doctor_id, location_id, modality, scheduled_start, scheduled_end, status)"
             " VALUES (:p, :d, :l, :m, now() - make_interval(days => :days), now() - make_interval(days => :days)"
@@ -186,8 +186,8 @@ def test_create_diagnosis_needs_consent_and_stores_the_record(client: TestClient
 
 
 def test_in_person_diagnoses_need_no_telemedicine_consent(client: TestClient, world: World) -> None:
-    """FR v3: hospital and home visits rely on the hospital's normal consent; the service comes from the appointment."""
-    for appointment, modality in (("hospital_appointment", "Hospital"), ("home_visit_appointment", "HomeVisit")):
+    """FR v4: hospital and home visits rely on the hospital's normal consent; the service comes from the appointment."""
+    for appointment, modality in (("hospital_appointment", "Hospital"), ("home_visit_appointment", "Offline")):
         created = create_diagnosis(client, world, appointment, identity_check_method="NHI card checked in person")
         assert created["modality"] == modality and created["video_link"] is None
         assert created["identity_check_method"] == "NHI card checked in person"
@@ -233,15 +233,15 @@ def test_timeline_is_in_time_order_and_shows_who_viewed_each_file(client: TestCl
             db, diagnosis_id=diagnosis["diagnosis_id"]
         )
 
-    for service, expected in (("Remote", remote), ("HomeVisit", home_visit), ("Hospital", hospital)):
+    for service, expected in (("Remote", remote), ("Offline", home_visit), ("Hospital", hospital)):
         only = client.get(
             f"/api/patients/{world.ids['patient1']}/diagnoses", params={"modality": service}, headers=world.auth("doctor1")
         )
         assert [d["diagnosis_id"] for d in only.json()["diagnoses"]] == [expected["diagnosis_id"]], service
     retired = client.get(
-        f"/api/patients/{world.ids['patient1']}/diagnoses", params={"modality": "Offline"}, headers=world.auth("doctor1")
+        f"/api/patients/{world.ids['patient1']}/diagnoses", params={"modality": "HomeVisit"}, headers=world.auth("doctor1")
     )
-    assert retired.status_code == 422  # v2's home visit value is gone
+    assert retired.status_code == 422  # FR v3's name for a home visit; FR v4 keeps `Offline`
 
 
 def test_denied_reads_are_refused_and_logged(client: TestClient, world: World, db: Session) -> None:
@@ -430,11 +430,11 @@ def test_the_application_role_cannot_bypass_the_log(db: Session, statement: str)
     [
         "UPDATE appointment SET video_link = 'https://meet.hospital.example.org/x' WHERE appointment_id = :hospital",
         "UPDATE appointment SET video_link = 'http://meet.hospital.example.org/x' WHERE appointment_id = :remote",
-        "UPDATE appointment SET modality = 'Offline', video_link = NULL WHERE appointment_id = :remote",
+        "UPDATE appointment SET modality = 'HomeVisit', video_link = NULL WHERE appointment_id = :remote",
     ],
 )
 def test_services_and_video_links_are_checked_by_the_database(world: World, db: Session, statement: str) -> None:
-    """FR v3: Hospital / HomeVisit / Remote only; an https video link only on remote appointments."""
+    """FR v4: Hospital / Offline / Remote only; an https video link only on remote appointments."""
     with pytest.raises(DBAPIError) as raised, db.begin_nested():
         db.execute(text(statement), {"hospital": world.ids["hospital_appointment"], "remote": world.ids["appointment"]})
     assert raised.value.orig.sqlstate == "23514"  # check_violation

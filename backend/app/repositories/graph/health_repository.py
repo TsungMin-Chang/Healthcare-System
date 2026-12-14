@@ -27,9 +27,9 @@ class GraphHealthRepository:
         with read_session(self._driver, self._database) as session:
             # First query also opens the connection; the timed one below is a single round trip.
             component = session.run(
-                # Neo4j Aura also lists a "Cypher" component; the kernel is the server version.
-                "CALL dbms.components() YIELD name, versions, edition WHERE name = 'Neo4j Kernel' "
-                "RETURN name, versions[0] AS version, edition"
+                "CALL dbms.components() YIELD name, versions, edition "
+                "RETURN name, versions[0] AS version, edition "
+                "ORDER BY CASE name WHEN 'Neo4j Kernel' THEN 0 ELSE 1 END, name LIMIT 1"
             ).single(strict=True)
             sent_at = utc_now()
             record = session.run("RETURN datetime() AS now, datetime().timezone AS tz").single(strict=True)

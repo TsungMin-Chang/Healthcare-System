@@ -46,7 +46,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO :"
 -- ---------------------------------------------------------------- clinical tables
 REVOKE ALL ON diagnosis, diagnosis_medication, diagnosis_update, evidence_file FROM :"app_user";
 
-GRANT SELECT (diagnosis_id, patient_id, doctor_id, appointment_id, modality, signed_at) ON diagnosis TO :"app_user";
+-- diagnosed_at: the graph sync's TREATED dates (outbox_sync.py), which Neo4j holds anyway; no clinical content.
+GRANT SELECT (diagnosis_id, patient_id, doctor_id, appointment_id, modality, diagnosed_at, signed_at) ON diagnosis TO :"app_user";
 GRANT INSERT (patient_id, doctor_id, appointment_id, modality, diagnosed_at, symptoms, icd10_code, disease_name,
               summary, treatment, identity_check_method, is_human_trial) ON diagnosis TO :"app_user";
 GRANT UPDATE (symptoms, icd10_code, disease_name, summary, treatment, status, record_hash, signature_type,

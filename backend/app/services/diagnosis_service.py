@@ -2,7 +2,7 @@
 
 Hospital, home visit and remote diagnoses share the record, retention, signature and logging
 rules. The telemedicine rules apply to remote diagnoses only: they need the patient's explicit
-consent before the call, and their appointment carries the video-call link (FR v3).
+consent before the call, and their appointment carries the video-call link (FR v4).
 
 The database does the logging: clinical reads go through logged functions and writes are logged
 by triggers, so this layer decides only who may do what. Every method that touches a clinical
@@ -136,7 +136,7 @@ class DiagnosisService:
         if self._diagnoses.exists_for_appointment(appointment.appointment_id):
             raise Conflict("diagnosis_exists", f"Appointment {appointment.appointment_id} already has a diagnosis; edit that one.")
         # Telemedicine rule (remote only): explicit consent, given before the call. Hospital and home
-        # visits rely on the hospital's normal consent (FR v3, "Which diagnosis rules apply").
+        # visits rely on the hospital's normal consent (FR v4, "Which diagnosis rules apply").
         if modality == Modality.remote and self._consents.active_consent_given_by(
             body.patient_id, ConsentType.diagnosis, appointment.appointment_id, body.diagnosed_at
         ) is None:
