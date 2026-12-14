@@ -6,7 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from neo4j import Driver
 
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, C, D, P, allow
-from app.api.session import AppSettings, CurrentUser, DbSession
+from app.api.session import AppSettings, CurrentUser, DbSession, SessionFactory
 from app.core.errors import problem_responses
 from app.core.graph import get_graph_driver
 from app.schemas.common import Page, PathId
@@ -51,7 +51,7 @@ from app.services.dispatch_service import DispatchService
 from app.services.emergency_service import EmergencyService
 from app.services.fleet_service import FleetService
 from app.services.realtime_service import RealtimeService
-from app.services.traffic_service import TrafficService
+from app.services.traffic_service import TrafficService, reroute_after_event
 from app.workers.jobs import tdx_fetch
 
 router = APIRouter(tags=["Real-time"], responses=PROTECTED_RESPONSES)
@@ -71,14 +71,18 @@ def list_traffic_events(
 @router.post("/traffic-events", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, C)])
 def report_traffic_event(
     body: TrafficEventCreate, user: CurrentUser, db: DbSession, settings: AppSettings,
+    sessions: SessionFactory, background: BackgroundTasks,
 ) -> TrafficEventRead:
     """Mark a road segment blocked or slow, with a reason and expected end. (RT-002, RT-003)
 
-    Saves a `traffic_event` (source `manual`; a point becomes its nearest road segment) and
-    re-plans today's active routes that use the road: always when it is blocked, otherwise when
-    they become >= 5 minutes or 20 % slower (RT-003).
+    Saves a `traffic_event` (source `manual`; a point becomes its nearest road segment) and answers.
+    Then, in the background, today's active routes that use the road are re-planned: always when it
+    is blocked, otherwise when they become >= 5 minutes or 20 % slower (RT-003). The new versions
+    show in `/routes`, `/plan-changes` and `/traffic-impacts`.
     """
-    return TrafficService(db, settings).report_event(body, user)
+    event = TrafficService(db, settings).report_event(body, user)
+    background.add_task(reroute_after_event, sessions, settings, event.traffic_event_id)
+    return event
 
 
 @router.get("/traffic-events/{traffic_event_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
@@ -90,9 +94,16 @@ def get_traffic_event(traffic_event_id: PathId, db: DbSession, settings: AppSett
 @router.patch("/traffic-events/{traffic_event_id}", dependencies=[allow(A, C)], responses=NOT_FOUND)
 def update_traffic_event(
     traffic_event_id: PathId, body: TrafficEventUpdate, db: DbSession, settings: AppSettings,
+    sessions: SessionFactory, background: BackgroundTasks,
 ) -> TrafficEventRead:
-    """Update or clear a traffic event (set `ends_at`). (RT-002, RT-003)"""
-    return TrafficService(db, settings).update_event(traffic_event_id, body)
+    """Update or clear a traffic event (set `ends_at`). (RT-002, RT-003)
+
+    Routes on the event's roads are re-checked in the background, as after a report.
+    """
+    event = TrafficService(db, settings).update_event(traffic_event_id, body)
+    if body.model_fields_set:
+        background.add_task(reroute_after_event, sessions, settings, traffic_event_id)
+    return event
 
 
 @router.get("/traffic-impacts", dependencies=[allow(A, C)])

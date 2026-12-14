@@ -5,10 +5,12 @@
 * RT-001: live speeds from TDX (`app/workers/jobs/tdx_fetch.py`) go to `live_edge_speed`. Routing
   (SD-003, SD-005) reads every edge through the live costs: recent speeds, blocked roads removed,
   slow roads multiplied by `cost_factor` (see RoutingRepository). No live data: static costs.
-* RT-003: after each event change and each TDX refresh, every active route of today that the
-  traffic touches gets a new version (reason `traffic`) when a blocked road is on it, or when its
-  remaining arrival times grow by at least RECALC_MINUTES or 20 %. Patients whose arrival moved
-  by >= ETA_CHANGE_NOTIFY_MINUTES are notified (RT-011). Each new version is logged (SY-001).
+* RT-003: an active route of today gets a new version (reason `traffic`) when a blocked road is on
+  it, or when its remaining arrival times grow by at least RECALC_MINUTES or 20 %. After a
+  reported event (RT-002) only the routes on that event's roads are checked, after the API has
+  answered (`reroute_after_event`, run as a background task); after a TDX refresh (RT-001) every
+  active route is, since speeds can change anywhere. Patients whose arrival moved by
+  >= ETA_CHANGE_NOTIFY_MINUTES are notified (RT-011). Each new version is logged (SY-001).
   The crew or the administrator can also recalculate a route by hand.
 * RT-004: active events with the routes, cars and visits they affect, as GeoJSON for the map.
 """
@@ -17,7 +19,7 @@ import json
 import logging
 
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.core.db_errors import database_errors
@@ -92,7 +94,6 @@ class TrafficService:
                 self._geojson(body.geometry),
             )
             self._session.commit()
-        self.reroute_affected(f"traffic_event:{event_id}", traffic_event_id=event_id)
         return self.get_event(event_id)
 
     def update_event(self, traffic_event_id: int, body: TrafficEventUpdate) -> TrafficEventRead:
@@ -103,7 +104,6 @@ class TrafficService:
             with database_errors(self._session):
                 self._traffic.update(traffic_event_id, changes)
                 self._session.commit()
-            self.reroute_affected(f"traffic_event:{traffic_event_id}")
         return self.get_event(traffic_event_id)
 
     # ------------------------------------------------------------ RT-004 map layer
@@ -135,16 +135,24 @@ class TrafficService:
     def reroute_affected(self, trigger_ref: str, traffic_event_id: int | None = None) -> list[int]:
         """New versions for today's active routes the traffic slows down or blocks. Returns new route ids.
 
-        Each route is handled in its own transaction, so one failure does not undo the others."""
+        With `traffic_event_id` (RT-002) only the routes on that event's roads are checked: a route
+        whose path does not use them cannot be slower because of it. Without it (TDX refresh) every
+        active route is checked. Each route is handled in its own transaction, so one failure does
+        not undo the others."""
         if not self._routing.has_road_network():
             return []
         today = self._today()
+        touched: set[int] = set()
         blocked: set[int] = set()
         for row in self._traffic.impacts(today, True, traffic_event_id):
+            touched |= set(row.route_ids)
             if row.is_blocked:
                 blocked |= set(row.route_ids)
+        routes = self._routes.active_on(today)
+        if traffic_event_id is not None:
+            routes = [route for route in routes if route.route_id in touched]
         new_ids = []
-        for route in self._routes.active_on(today):
+        for route in routes:
             try:
                 result = self._recalculate(route, trigger_ref, None, force=route.route_id in blocked,
                                            min_slower=RECALC_MINUTES)
@@ -199,3 +207,15 @@ class TrafficService:
         return RouteRecalculationRead(previous_route_id=route_id, route=spatial.get_route(new_id, None),
                                       eta_change_minutes=slower, plan_change_id=change_id)
 
+
+def reroute_after_event(session_factory: sessionmaker[Session], settings: Settings, traffic_event_id: int) -> None:
+    """RT-003 after an RT-002 report or change. Runs after the API has answered (BackgroundTasks),
+    in its own session; the new route versions show in `/routes`, `/plan-changes` and `/traffic-impacts`."""
+    with session_factory() as session:
+        try:
+            new_ids = TrafficService(session, settings).reroute_affected(
+                f"traffic_event:{traffic_event_id}", traffic_event_id=traffic_event_id)
+            log.info("RT-003: traffic event %s re-planned routes %s", traffic_event_id, new_ids)
+        except Exception:   # nobody waits for this answer: log it instead of losing it
+            session.rollback()
+            log.exception("RT-003: re-planning after traffic event %s failed", traffic_event_id)
