@@ -59,7 +59,7 @@ from app.schemas.spatial import LocationRead
 log = logging.getLogger(__name__)
 CITY_SPEED_KMH = 30.0     # fallback without the road map
 URGENT_MINUTES = 40       # expected length of an emergency visit (GFR-013 default)
-CROSS_CHECK = 8           # cars whose road time is computed (nearest by straight line)
+CROSS_CHECK = 10           # cars whose road time is computed (nearest by straight line)
 ADMIN_STEPS = {DispatchStatus.confirmed, DispatchStatus.rejected}
 CREW_STEPS = {DispatchStatus.acknowledged, DispatchStatus.completed}
 NEXT = {   # allowed status changes
