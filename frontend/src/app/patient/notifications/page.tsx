@@ -1,5 +1,6 @@
-import { ComingSoon } from "@/components/coming-soon";
+// Notifications (RT-011, RT-012): see components/notifications-list.tsx
+import { NotificationsList } from "@/components/notifications-list";
 
 export default function Page() {
-  return <ComingSoon title="Notifications" requirements="RT-011, RT-012" endpoints={["GET /notifications", "PATCH /notifications/{id}", "GET /appointments/{id}/alternatives"]} notes="Tier 2." />;
+  return <NotificationsList />;
 }

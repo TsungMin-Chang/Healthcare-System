@@ -1,6 +1,6 @@
 # Frontend handoff: Ignis & Terra Health (ADB final project, group 5)
 
-Paste this file into a new chat to continue. Last updated 2026-12-15.
+Paste this file into a new chat to continue. Last updated 2026-12-15 (afternoon).
 
 ## Who / what
 - Sandra (張宗旻) owns the **frontend / UI & UX** of the group's healthcare system. Teammates: Sylvie (spatial + Neo4j), Tria (Supabase / demo data, wrote FR v3), 鍾昀恩 (repo owner; remote diagnosis + system reqs), Juan (compliance / DM; colour palette + logo).
@@ -9,7 +9,7 @@ Paste this file into a new chat to continue. Last updated 2026-12-15.
 
 ## Where the code is
 - Repo: `github.com/yun206000/Healthcare-System`, local copy `~/Downloads/ADB/Final Project/code/Healthcare-System`.
-- Sandra's branch: **`sandra/frontend`** (everything pushed; last commit 302d7fa). Frontend lives in `frontend/`.
+- Sandra's branch: **`sandra/frontend`** (pushed up to 666664b). **12/15: Real-Time pages added but not committed yet** (see below). Frontend lives in `frontend/`.
 - **Do not merge `main` into her branch yet**; she wants to read teammates' changes first (`git fetch origin`, then `git show origin/<branch>:<path>`).
 - Backend is **not merged into main** (main = Dec 2 skeleton). Backend lives in 3 branches:
   - `feat/fr-v3-booking-rules` (Sylvie/Tria, newest; includes `database-postgresql-v2`): spatial, graph, booking, login, v3 rules, Hospital modality, emergency doctor. Its `docs/openapi.json` is what the frontend types are generated from.
@@ -43,19 +43,28 @@ Paste this file into a new chat to continue. Last updated 2026-12-15.
 | patient | My records: records, my consents (give/withdraw), send photos to my doctor (blocked without recording consent) | RD-006..008 |
 | crew | My route: next stop + road travel time, blocks with addresses only | SD-003, SD-005 |
 | custodian | Expiring records: filters, search by record ID / patient ID / name, request destruction (per record or all of one patient), approve (locked before retention date), destruction log | DM-002..004 |
+| admin | Dispatch & reassign (12/15): phone alert form (home or map point), nearest cars by road with "doctor on board", send car → new route + delayed visits (+notify), move delayed visits, doctor for the emergency (rides in car / free / bookings to move), resolve; car unavailable + move its visits; change log old vs new | RT-005..007, RT-009, RT-010, GFR-013, SY-001 |
+| doctor | My schedule (12/15): half-hour slots per day, per-slot "Unavailable" / "Make available", whole-period form, affected patients; raise an emergency | RT-008, RT-005 |
+| patient / doctor / crew | Notifications (12/15): ETA changes, doctor unavailable / no car → accept proposed time, choose another, cancel; crew acknowledge dispatch | RT-011, RT-012, RT-006 |
 
-Placeholders still: **Dispatch & reassign, Notifications, My schedule** (Real-Time, to do after the basics).
+No placeholders left. Real-Time mocks: `src/mocks/realtime.ts` (demo clock = demo day 09:40; HC-1201 carries Dr. Wang). New helpers: `src/lib/time.ts`, `src/components/realtime-bits.tsx`, `src/components/notifications-list.tsx`.
+- Not done for RT: crew marking a road blocked (RT-002), live car positions moving (RT-013 simulator), unread badge in the menu.
+- Mock quirk: Dr. Wang has two 15:00 bookings (#107 home visit, #110 video) in the old mock data.
+
+### 12/15 changes, uncommitted
+Checked: tsc + eslint clean, `next build` OK, headless click-through of the whole emergency → doctor → crew → patient flow (22/24 checks, the 2 misses were wrong test expectations). Files: `src/mocks/realtime.ts`, `src/lib/{api,types,time,roles}.ts`, `src/mocks/handlers.ts` (listRoutes honours active_only), `src/app/admin/dispatch`, `src/app/doctor/schedule`, `src/app/{patient,doctor,crew}/notifications`, `src/components/{realtime-bits,notifications-list}.tsx`, admin map + crew route (emergency stop label), TEST_CHECKLIST (Batch 5), this file.
 
 ## Testing
-- `frontend/TEST_CHECKLIST.md`: 61 checks. Sandra will test all of them in one go **once the frontend is connected to the online backend**.
+- `frontend/TEST_CHECKLIST.md`: 86 checks (Batch 5 = Real-Time, do in order without refreshing). Sandra will test all of them in one go **once the frontend is connected to the online backend**.
 
 ## Waiting on the team
 1. **Hosted backend URL** (message sent asking for Render/Railway hosting from the final merged branch).
 2. Juan: add `patient_name` to `/expiring-records` (custodian page already reads it).
 3. Merge the 3 backend branches into `main`.
+4. Backend: put `dispatch_id` in the crew's `dispatch` notification payload (urgent_doctor_service.py), so crew can acknowledge from Notifications. The mock already does this.
 
 ## Next steps
 1. When the URL arrives: point the `next.config.ts` rewrite at it, set `NEXT_PUBLIC_USE_MOCK=false`, regenerate `api-types.ts` from the merged `docs/openapi.json`, fix any type errors, then go page by page against real data.
-2. Then Sandra runs the 61 checks.
-3. Real-Time pages (emergency panel / dispatch, notifications, doctor schedule).
+2. Then Sandra runs the 86 checks.
+3. Real-Time pages: done 12/15 on mock data (commit them). Optional extras: RT-002 mark road blocked, RT-013 moving cars, unread badge.
 4. Help with demo script, 4-minute video, poster.

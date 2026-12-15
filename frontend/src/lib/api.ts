@@ -3,6 +3,7 @@
 // Set NEXT_PUBLIC_USE_MOCK=false in .env.local to call the real FastAPI backend
 // (Next.js forwards /api/* to http://localhost:8000, see next.config.ts).
 import * as mock from "@/mocks/handlers";
+import * as rt from "@/mocks/realtime";
 import { readSession, type Session } from "./session";
 import type {
   AppointmentCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
@@ -12,6 +13,10 @@ import type {
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead, TrafficImpactCollection, TrafficFeedStatus,
   PatientCreate, PrivacyNoticeRead, NoticeAckRead, CrewAppointmentRead, CrewAssignmentRead, CrewMemberRead, PatrolCarRead, DoctorRead,
   SyncStatusSummary, SyncEventRead, ReconciliationReport, BackupRead, TravelEstimate,
+  AlertStatus, EmergencyAlertRead, EmergencyAlertCreate, DispatchRead, DispatchUpdateRead, CrewDispatchRead, UrgencyLevel,
+  UrgentDoctorCandidateList, DoctorAssignmentCreate, DoctorAssignmentRead, ResourceType, ResourceUnavailabilityCreate,
+  ResourceUnavailabilityRead, ResourceUnavailabilityCreated, ReassignmentProposal, ReassignmentRead, NotificationRead,
+  NotificationUpdate, PlanChangeRead, SlotRead,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -252,3 +257,50 @@ export const runReconciliation = (requeue: boolean) =>
   call<ReconciliationReport>("/graph/reconciliations", { method: "POST", body: { requeue }, mock: () => mock.runReconciliation(requeue) });
 export const listBackups = () => call<Page<BackupRead>>("/backups", { query: { limit: 20 }, mock: mock.listBackups });
 export const startBackup = () => call<BackupRead>("/backups", { method: "POST", mock: mock.startBackup });
+
+// ---------- Real-time (RT-005..RT-013, GFR-013, SY-001) ----------
+// Emergencies: admin enters phone calls, doctors raise their own. Patients call the hospital (no form).
+export const listAlerts = (q: { status?: AlertStatus; urgency_level?: UrgencyLevel } = {}) =>
+  call<Page<EmergencyAlertRead>>("/emergency-alerts", { query: { ...q, limit: 50 }, mock: () => rt.listAlerts(q) });
+export const createAlert = (body: EmergencyAlertCreate) =>
+  call<EmergencyAlertRead>("/emergency-alerts", { method: "POST", body, mock: () => rt.createAlert(body) });
+export const updateAlert = (alert_id: number, body: { status?: "resolved" | "cancelled"; urgency_level?: UrgencyLevel }) =>
+  call<EmergencyAlertRead>(`/emergency-alerts/${alert_id}`, { method: "PATCH", body, mock: () => rt.updateAlert(alert_id, body) });
+export const proposeDispatches = (alert_id: number, max_candidates = 3) =>
+  call<DispatchRead[]>(`/emergency-alerts/${alert_id}/dispatches`, { method: "POST", body: { max_candidates }, mock: () => rt.proposeDispatches(alert_id, max_candidates) });
+export const listDispatches = (alert_id: number) =>
+  call<DispatchRead[]>(`/emergency-alerts/${alert_id}/dispatches`, { mock: () => rt.listDispatches(alert_id) });
+/** Admin: confirmed / rejected. Crew: acknowledged / completed. */
+export const updateDispatch = (dispatch_id: number, status: "confirmed" | "rejected" | "acknowledged" | "completed") =>
+  call<DispatchUpdateRead>(`/dispatches/${dispatch_id}`, { method: "PATCH", body: { status }, mock: () => rt.updateDispatch(dispatch_id, status) });
+export const getCrewDispatch = (dispatch_id: number) =>
+  call<CrewDispatchRead>(`/dispatches/${dispatch_id}`, { mock: () => rt.getCrewDispatch(dispatch_id) });
+export const listUrgentDoctors = (alert_id: number, patrol_car_id?: number, duration_minutes = 60) =>
+  call<UrgentDoctorCandidateList>(`/emergency-alerts/${alert_id}/doctor-candidates`, {
+    query: { patrol_car_id, duration_minutes }, mock: () => rt.listUrgentDoctors(alert_id, { patrol_car_id, duration_minutes }),
+  });
+export const assignUrgentDoctor = (alert_id: number, body: DoctorAssignmentCreate) =>
+  call<DoctorAssignmentRead>(`/emergency-alerts/${alert_id}/doctor-assignment`, { method: "POST", body, mock: () => rt.assignUrgentDoctor(alert_id, body) });
+
+// Doctor or car unavailable (RT-008, RT-009) and moving visits to another car (RT-010)
+export const markUnavailable = (body: ResourceUnavailabilityCreate) =>
+  call<ResourceUnavailabilityCreated>("/resource-unavailabilities", { method: "POST", body, mock: () => rt.markUnavailable(body) });
+export const listUnavailabilities = (q: { resource_type?: ResourceType; resource_id?: number } = {}) =>
+  call<Page<ResourceUnavailabilityRead>>("/resource-unavailabilities", { query: { ...q, limit: 100 }, mock: () => rt.listUnavailabilities(q) });
+export const cancelUnavailability = (unavailability_id: number) =>
+  call<void>(`/resource-unavailabilities/${unavailability_id}`, { method: "DELETE", mock: () => rt.cancelUnavailability(unavailability_id) });
+export const listReassignmentProposals = (q: { patrol_car_id?: number; route_id?: number }) =>
+  call<ReassignmentProposal[]>("/reassignment-proposals", { query: q, mock: () => rt.listReassignmentProposals(q) });
+export const reassignVisit = (appointment_id: number, to_patrol_car_id: number) =>
+  call<ReassignmentRead>("/reassignments", { method: "POST", body: { appointment_id, to_patrol_car_id }, mock: () => rt.reassignVisit(appointment_id, to_patrol_car_id) });
+export const listDoctorSlots = (doctor_id: number, starts_from: string, starts_before: string) =>
+  call<SlotRead[]>(`/doctors/${doctor_id}/slots`, { query: { starts_from, starts_before }, mock: () => rt.listDoctorSlots(doctor_id, { starts_from, starts_before }) });
+
+// Notifications (RT-011, RT-012) and the plan change log (SY-001)
+export const listNotifications = (unread_only = false) =>
+  call<Page<NotificationRead>>("/notifications", { query: { unread_only, limit: 50 }, mock: () => rt.listNotifications(unread_only) });
+export const updateNotification = (notification_id: number, body: NotificationUpdate) =>
+  call<NotificationRead>(`/notifications/${notification_id}`, { method: "PATCH", body, mock: () => rt.updateNotification(notification_id, body) });
+export const getAppointmentAlternatives = (appointment_id: number) =>
+  call<BookingOptionList>(`/appointments/${appointment_id}/alternatives`, { mock: () => rt.getAppointmentAlternatives(appointment_id) });
+export const listPlanChanges = () => call<Page<PlanChangeRead>>("/plan-changes", { query: { limit: 50 }, mock: rt.listPlanChanges });

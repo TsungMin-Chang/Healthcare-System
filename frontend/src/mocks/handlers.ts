@@ -55,10 +55,11 @@ export function getCoverage(q: { patient_id?: number; location_id?: number; at: 
   };
 }
 
-export function listRoutes(q: { patrol_car_id?: number }): Page<RouteSummary> {
+export function listRoutes(q: { patrol_car_id?: number; active_only?: boolean }): Page<RouteSummary> {
   return page(
     routes
-      .filter((r) => !q.patrol_car_id || r.patrol_car_id === q.patrol_car_id)
+      .filter((r) => (!q.patrol_car_id || r.patrol_car_id === q.patrol_car_id) && (!q.active_only || r.is_active))
+      .sort((a, b) => b.version - a.version) // newest version first (an emergency or reassignment makes a new one)
       .map((r) => ({
         route_id: r.route_id, patrol_car_id: r.patrol_car_id, route_date: r.route_date, version: r.version,
         is_active: r.is_active, reason: r.reason, supersedes_route_id: r.supersedes_route_id,

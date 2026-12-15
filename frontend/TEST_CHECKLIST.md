@@ -78,4 +78,36 @@ Start: `cd frontend && npm run dev`, open http://localhost:3000. Mock data; refr
 | 60 | E. Lists | Doctors / Patrol cars / Crew & shifts tabs | 3 doctors; 4 cars with status; 5 crew, 4 on shift, 1 inactive "off" |
 | 61 | E. Backups | Backups tab → Back up now | New row #4 on top, status ok |
 
+## Batch 5: Real-Time pages, built 12/15 (not yet tested)
+
+Do these **in order without refreshing** (mock data lives in the page; a refresh resets it). Switch users with Log out.
+
+| # | Feature | Steps | Pass if |
+|---|---|---|---|
+| 62 | Alerts list | `admin` → Dispatch & reassign | 🚨 Emergencies tab; #301 Chang Kuo-hsiung "1 · critical" open, selected; #300 resolved below |
+| 63 | Phone alert form | "＋ New alert (phone call)" → fill nothing | "Still needed: patient, what is happening"; Save disabled. Pick "Somewhere else" → map picker appears |
+| 64 | Nearest cars | #301 → "Find nearest cars" | HC-1201 (13 min, 🩺 yes) ranked 1 above HC-1202 (11 min); HC-1204 (broken) not listed |
+| 65 | Send car | "Send this car" on HC-1201 → OK | Status "dispatched"; HC-1202 "rejected"; map shows new route with the emergency as stop 2 |
+| 66 | Delayed visits | Same, step 2 | Route "Version 2 (emergency)"; #101 Lin Mei-hua 10:06 → 10:34, red "+28 min", "patient notified" |
+| 67 | Move delayed visit | "Find another car for delayed visits" | #101: red "No other patrol car covers East District (NTHU) at 10:00", offered other times; #106/#107 can go to HC-1202 |
+| 68 | Doctor for emergency | Step 3 | Dr. Wang "🩺 already in this car" first, Dr. Lee "free now", Dr. Hsu "1 booking(s) to move" |
+| 69 | Assign doctor | Assign Dr. Wang | Green box: urgent home visit #1001, 09:53–10:53, triage 1, notifications sent |
+| 70 | Resolve | "✓ Mark resolved" → OK | #301 greys out as resolved |
+| 71 | Change log | 📜 Change log tab | Newest first: 🩺 Doctor to emergency, 🚨 Emergency, 🐢 Traffic, 🔧 Car unavailable; click one → Before / After side by side |
+| 72 | Car unavailable | 🔧 Car unavailable → HC-1201, 13:00–18:00, Breakdown → Mark unavailable | "2 visit(s) in this window"; HC-1201 appears under "Unavailable now and later" |
+| 73 | Reassign | Right side, visits of HC-1201 → click "HC-1202 · +… km" on #106 | Toast "moved … notifications sent"; #106 disappears from the list |
+| 74 | Bad window | Set To before From | Red "The end must be after the start."; button disabled |
+| 75 | Patient ETA notice | Log out → `pt01` → Notifications | "🕑 Arrival time changed": 10:06 crossed out → 10:34; plus the video-call reminder; "N new" badge |
+| 76 | Mark read | "Mark as read" on the reminder | Blue dot and border go away; badge count drops |
+| 77 | Crew dispatch | `crew01` → Notifications | "🚨 Emergency dispatch", critical, No. 31 Zhonghua Rd. address; no medical details |
+| 78 | Crew acknowledge | "Acknowledge, on our way" | Shows "✓ acknowledged" |
+| 79 | Crew route | `crew01` → My route | A "🚨 Emergency" stop in the list |
+| 80 | Doctor schedule | `dr01` → My schedule | Morning/Afternoon half-hour slots: 🚑 home visits / 🏥 hospital, "booked" or "free" |
+| 81 | Slot unavailable | Click "Unavailable" on 15:00 | Slot crossed out "⛔ unavailable"; amber box lists the booked patients (#110 Lin Mei-hua; mock also has #107 at 15:00); "Make available" undoes it |
+| 82 | Doctor alert | Right panel: patient Chen Wen-li, 2 · urgent, a description → Send alert → OK | "Alert #302 sent"; it appears under "Alerts I raised" as open; admin sees #302 in Dispatch |
+| 83 | Doctor notice | `dr01` → Notifications | "🚨 Emergency dispatch" from #69 |
+| 84 | Patient chooses | `pt01` → Notifications | "🩺 Your doctor can't make it" with Accept Dr. Lee Po-wen / Choose another time / Cancel |
+| 85 | Choose another | "Choose another time" → Pick the 16:30 option | "✓ Booked: Dr. Wang Chia-hao at … 16:30"; buttons gone |
+| 86 | Cancel visit | (another doctor-unavailable notice) → Cancel the visit → OK | "✗ You cancelled this visit." |
+
 ## Batch 4: waiting on the team (real backend URL, HomeVisit value, patient name)

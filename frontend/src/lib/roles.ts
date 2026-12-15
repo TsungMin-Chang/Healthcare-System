@@ -28,13 +28,17 @@ export const NAV: Record<Role, NavItem[]> = {
     { href: "/doctor/patients", label: "Medical records" },
     { href: "/doctor/diagnose", label: "New diagnosis" },
     { href: "/doctor/schedule", label: "My schedule" },
+    { href: "/doctor/notifications", label: "Notifications" },
   ],
   patient: [
     { href: "/request", label: "Request care" },
     { href: "/patient/records", label: "My records" },
     { href: "/patient/notifications", label: "Notifications" },
   ],
-  crew: [{ href: "/crew/route", label: "My route" }],
+  crew: [
+    { href: "/crew/route", label: "My route" },
+    { href: "/crew/notifications", label: "Notifications" },
+  ],
   custodian: [{ href: "/custodian/expiring", label: "Expiring records" }],
 };
 

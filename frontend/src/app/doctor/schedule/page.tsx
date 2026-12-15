@@ -1,5 +1,195 @@
-import { ComingSoon } from "@/components/coming-soon";
+"use client";
+// Doctor: My schedule. RT-008 (mark myself unavailable per slot or for a period; patients get alternatives)
+// and RT-005 (a doctor raises an emergency alert for a patient).
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { useAuth } from "@/components/layout/role-provider";
+import { URGENCY, UrgencyBadge } from "@/components/realtime-bits";
+import { StatusBadge } from "@/components/status-badge";
+import { Button } from "@/components/ui/button";
+import * as api from "@/lib/api";
+import { careLabel } from "@/lib/modality";
+import { fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
+import type { AppointmentBrief, EmergencyAlertRead, PatientRead, ResourceUnavailabilityRead, SlotRead, UrgencyLevel } from "@/lib/types";
+import { BOOKING_HORIZON_END, DEMO_DATE, addDays, ymd } from "@/mocks/data";
 
-export default function Page() {
-  return <ComingSoon title="My schedule" requirements="RT-008, RT-005" endpoints={["GET /doctors/{id}/slots", "POST /resource-unavailabilities", "POST /emergency-alerts"]} notes="Tier 2." />;
+const input = "w-full rounded-md border px-2 py-1.5 text-sm";
+const err = (e: unknown) => toast.error((e as Error).message);
+const nextDay = (d: string) => ymd(addDays(new Date(`${d}T12:00:00`), 1));
+const ms = (iso: string) => new Date(iso).getTime();
+
+export default function SchedulePage() {
+  const { user } = useAuth();
+  const doctorId = user?.doctor_id ?? 1;
+  const [date, setDate] = useState(DEMO_DATE);
+  const [slots, setSlots] = useState<SlotRead[]>([]);
+  const [windows, setWindows] = useState<ResourceUnavailabilityRead[]>([]);
+  const [reason, setReason] = useState("Called to a meeting");
+  const [from, setFrom] = useState("10:00");
+  const [to, setTo] = useState("11:00");
+  const [affected, setAffected] = useState<AppointmentBrief[] | null>(null);
+  const [patients, setPatients] = useState<PatientRead[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setSlots(await api.listDoctorSlots(doctorId, tpeIso(date, "00:00"), tpeIso(nextDay(date), "00:00")));
+      setWindows((await api.listUnavailabilities({ resource_type: "doctor", resource_id: doctorId })).items);
+    } catch (e) { err(e); }
+  }, [doctorId, date]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- reload when the date changes
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { api.listPatients().then((p) => setPatients(p.items)).catch(() => {}); }, []);
+  const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
+
+  const windowOf = (s: SlotRead) => windows.find((w) => ms(w.starts_at) < ms(s.ends_at) && ms(s.starts_at) < ms(w.ends_at));
+
+  async function markOff(starts_at: string, ends_at: string) {
+    if (!reason.trim()) return toast.error("Give a reason first.");
+    setBusy(true);
+    try {
+      const r = await api.markUnavailable({ resource_type: "doctor", resource_id: doctorId, starts_at, ends_at, reason: reason.trim() });
+      setAffected(r.affected_appointments);
+      toast.success(r.affected_appointments.length ? `Saved · ${r.affected_appointments.length} patient(s) asked to pick a new time` : "Saved · no patients affected");
+      await load();
+    } catch (e) { err(e); } finally { setBusy(false); }
+  }
+  async function markOn(w: ResourceUnavailabilityRead) {
+    setBusy(true);
+    try { await api.cancelUnavailability(w.unavailability_id); toast.success("Available again"); await load(); } catch (e) { err(e); } finally { setBusy(false); }
+  }
+
+  const blocks = [
+    { title: "☀️ Morning", rows: slots.filter((s) => fmtTime(s.starts_at) < "12:00") },
+    { title: "🌇 Afternoon", rows: slots.filter((s) => fmtTime(s.starts_at) >= "12:00") },
+  ];
+
+  return (
+    <div className="grid max-w-6xl grid-cols-[1fr_360px] gap-6">
+      <div className="space-y-4">
+        <div>
+          <h1 className="text-2xl font-semibold">My schedule</h1>
+          <p className="text-sm text-muted-foreground">Can&apos;t make a slot? Mark it unavailable. Booked patients are offered another time and choose.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3 text-sm">
+          <label className="space-y-1"><div className="font-medium">Day</div>
+            <input type="date" min={DEMO_DATE} max={BOOKING_HORIZON_END} className="rounded-md border px-2 py-1.5" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          </label>
+          <label className="min-w-64 flex-1 space-y-1"><div className="font-medium">Reason (used for every change below) *</div>
+            <input className={input} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          {blocks.map((b) => (
+            <section key={b.title} className="space-y-1.5">
+              <div className="text-xs font-semibold">{b.title}</div>
+              {b.rows.map((s) => {
+                const w = windowOf(s);
+                const exact = w && ms(w.starts_at) === ms(s.starts_at) && ms(w.ends_at) === ms(s.ends_at);
+                return (
+                  <div key={s.slot_id} className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm ${w ? "bg-neutral-100" : ""}`}>
+                    <div>
+                      <b className={w ? "line-through" : ""}>{fmtTime(s.starts_at)}</b>{" "}
+                      <span className="text-xs text-muted-foreground">{s.setting === "home_visit" ? `🚑 home visits${s.patrol_car_id ? ` · car #${s.patrol_car_id}` : ""}` : "🏥 hospital / video"}</span>
+                      <div className="text-xs">
+                        {w ? <span className="text-[var(--danger)]">⛔ unavailable · {w.reason}</span>
+                          : s.is_free ? <span className="text-[var(--success)]">free</span> : <span className="font-medium">booked</span>}
+                      </div>
+                    </div>
+                    {w ? (
+                      exact ? <Button size="sm" variant="outline" disabled={busy} onClick={() => markOn(w)}>Make available</Button>
+                        : <span className="text-xs text-muted-foreground">part of a period</span>
+                    ) : (
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => markOff(s.starts_at, s.ends_at)}>Unavailable</Button>
+                    )}
+                  </div>
+                );
+              })}
+            </section>
+          ))}
+        </div>
+
+        <section className="flex flex-wrap items-end gap-2 rounded-lg border p-3 text-sm">
+          <div className="w-full font-semibold">Or a whole period on {date}</div>
+          <label className="space-y-1"><span>From</span><input type="time" className={input} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label className="space-y-1"><span>To</span><input type="time" className={input} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+          <Button disabled={busy || to <= from} onClick={() => markOff(tpeIso(date, from), tpeIso(date, to))}>Mark unavailable</Button>
+          {to <= from && <span className="text-xs text-[var(--danger)]">The end must be after the start.</span>}
+        </section>
+
+        {affected && (
+          <section className="space-y-1 rounded-lg border border-[var(--warning)] bg-[var(--warning-bg)] p-3 text-sm">
+            <div className="font-semibold">{affected.length === 0 ? "No booked patients in that time." : `${affected.length} booked patient(s) were notified`}</div>
+            {affected.map((a) => (
+              <div key={a.appointment_id}>#{a.appointment_id} · {fmtTime(a.scheduled_start)} · {careLabel(a.modality)} · {name(a.patient_id)} <StatusBadge value="pending" label="choosing a new time" /></div>
+            ))}
+          </section>
+        )}
+
+        <section className="space-y-1 text-sm">
+          <div className="font-semibold">My unavailable times</div>
+          {windows.length === 0 && <p className="text-muted-foreground">None.</p>}
+          {windows.map((w) => (
+            <div key={w.unavailability_id} className="flex items-center justify-between border-b py-1">
+              <span>{fmtDateTime(w.starts_at)}–{fmtTime(w.ends_at)} · <span className="text-muted-foreground">{w.reason}</span></span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => markOn(w)}>Cancel</Button>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      <DoctorAlert patients={patients} name={name} />
+    </div>
+  );
+}
+
+/** RT-005: a doctor raises an emergency for one of their patients (e.g. during a video call). */
+function DoctorAlert({ patients, name }: { patients: PatientRead[]; name: (id: number) => string }) {
+  const [mine, setMine] = useState<EmergencyAlertRead[]>([]);
+  const [patientId, setPatientId] = useState<number | "">("");
+  const [urgency, setUrgency] = useState<UrgencyLevel>(2);
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => api.listAlerts().then((p) => setMine(p.items)).catch(err);
+  useEffect(() => { load(); }, []);
+
+  async function send() {
+    if (!window.confirm(`Raise a ${URGENCY[urgency]} emergency for ${name(Number(patientId))}? The dispatcher sends a patrol car to the patient's home.`)) return;
+    setBusy(true);
+    try {
+      const a = await api.createAlert({ patient_id: Number(patientId), urgency_level: urgency, description: description.trim(), source: "doctor" });
+      toast.success(`Alert #${a.alert_id} sent to the dispatcher`);
+      setDescription(""); setPatientId("");
+      await load();
+    } catch (e) { err(e); } finally { setBusy(false); }
+  }
+
+  return (
+    <aside className="space-y-3">
+      <section className="space-y-3 rounded-lg border border-[var(--danger)] p-4 text-sm">
+        <h2 className="font-semibold text-[var(--danger)]">🚨 Raise an emergency</h2>
+        <p className="text-xs text-muted-foreground">For a patient who needs a doctor at home now. The dispatcher sends the nearest car.</p>
+        <select className={input} value={patientId} onChange={(e) => setPatientId(e.target.value ? Number(e.target.value) : "")}>
+          <option value="">Patient…</option>
+          {patients.map((p) => <option key={p.patient_id} value={p.patient_id}>#{p.patient_id} {p.full_name}</option>)}
+        </select>
+        <div className="flex gap-1">
+          {([1, 2, 3] as UrgencyLevel[]).map((u) => <Button key={u} size="sm" variant={urgency === u ? "default" : "outline"} onClick={() => setUrgency(u)}>{URGENCY[u]}</Button>)}
+        </div>
+        <textarea className={input} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Oxygen saturation 88% during the video call" />
+        <Button className="w-full" variant="destructive" disabled={busy || !patientId || !description.trim()} onClick={send}>Send alert</Button>
+      </section>
+      <section className="space-y-1 text-sm">
+        <div className="font-semibold">Alerts I raised</div>
+        {mine.length === 0 && <p className="text-muted-foreground">None.</p>}
+        {mine.map((a) => (
+          <div key={a.alert_id} className="flex items-center justify-between gap-2 border-b py-1">
+            <span>#{a.alert_id} · {name(a.patient_id)} <UrgencyBadge level={a.urgency_level} /></span>
+            <StatusBadge value={a.status === "open" ? "pending" : a.status === "dispatched" ? "en_route" : "done"} label={a.status} />
+          </div>
+        ))}
+      </section>
+    </aside>
+  );
 }

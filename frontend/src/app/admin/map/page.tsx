@@ -114,7 +114,7 @@ export default function AdminMapPage() {
           {route && (
             <div className="text-sm">
               <div className="mb-2 text-muted-foreground">{route.distance_km} km · ~{route.est_minutes} min · v{route.version} ({route.reason})</div>
-              <RouteBlocks route={route} trafficAppts={trafficApptIds} label={(s) => { const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return patients.find((p) => p.patient_id === a?.patient_id)?.full_name ?? `Appointment #${s.appointment_id}`; }} bookedAt={(s) => routeAppts.find((x) => x.appointment_id === s.appointment_id)?.scheduled_start.slice(11, 16) ?? null} />
+              <RouteBlocks route={route} trafficAppts={trafficApptIds} label={(s) => { if (s.alert_id) return `🚨 Emergency (alert #${s.alert_id})`; const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return patients.find((p) => p.patient_id === a?.patient_id)?.full_name ?? `Appointment #${s.appointment_id}`; }} bookedAt={(s) => routeAppts.find((x) => x.appointment_id === s.appointment_id)?.scheduled_start.slice(11, 16) ?? null} />
             </div>
           )}
         </section>
