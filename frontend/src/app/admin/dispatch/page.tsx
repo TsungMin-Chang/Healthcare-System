@@ -12,7 +12,7 @@ import * as api from "@/lib/api";
 import { fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
 import type {
   CallerRelationship, DispatchRead, DoctorRead, DispatchUpdateRead, DoctorAssignmentRead, EmergencyAlertRead, PatientRead, PatrolCarPositionCollection,
-  PatrolCarRead, PlanChangeRead, ReassignmentProposal, ResourceUnavailabilityCreated, ResourceUnavailabilityRead, RouteRead, UrgencyLevel,
+  PatrolCarRead, PlanChangeRead, PlanTrigger, ReassignmentProposal, ResourceUnavailabilityCreated, ResourceUnavailabilityRead, RouteRead, UrgencyLevel,
   UrgentDoctorCandidateList,
 } from "@/lib/types";
 import { DEMO_DATE } from "@/mocks/data";
@@ -25,6 +25,7 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 const err = (e: unknown) => toast.error((e as Error).message);
+const nextDay = (d: string) => new Date(new Date(`${d}T12:00:00+08:00`).getTime() + 86_400_000).toISOString().slice(0, 10);
 
 export default function DispatchPage() {
   const [tab, setTab] = useState<Tab>("alerts");
@@ -545,10 +546,30 @@ const TRIGGER: Record<string, string> = {
 
 function ChangeLog() {
   const [rows, setRows] = useState<PlanChangeRead[]>([]);
-  useEffect(() => { api.listPlanChanges().then((p) => setRows(p.items)).catch(err); }, []);
+  const [trigger, setTrigger] = useState<PlanTrigger | "">("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  useEffect(() => {
+    api.listPlanChanges({
+      trigger_type: trigger || undefined,
+      changed_from: from ? tpeIso(from, "00:00") : undefined,
+      changed_before: to ? tpeIso(nextDay(to), "00:00") : undefined,
+    }).then((p) => setRows(p.items)).catch(err);
+  }, [trigger, from, to]);
   return (
     <div className="max-w-5xl space-y-2">
-      <p className="text-sm text-muted-foreground">Newest first. Click a row to compare the old and new plan.</p>
+      <div className="flex flex-wrap items-end gap-3 text-sm">
+        <label className="space-y-1"><div className="font-medium">What changed</div>
+          <select className="rounded-md border px-2 py-1.5" value={trigger} onChange={(e) => setTrigger(e.target.value as PlanTrigger | "")}>
+            <option value="">Everything</option>
+            {Object.entries(TRIGGER).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1"><div className="font-medium">From</div><input type="date" className="rounded-md border px-2 py-1.5" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="space-y-1"><div className="font-medium">To</div><input type="date" className="rounded-md border px-2 py-1.5" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        {(trigger || from || to) && <Button size="sm" variant="ghost" onClick={() => { setTrigger(""); setFrom(""); setTo(""); }}>Clear</Button>}
+      </div>
+      <p className="text-sm text-muted-foreground">{rows.length} change(s), newest first. Click a row to compare the old and new plan.</p>
       {rows.map((c) => (
         <details key={c.change_id} className="rounded-lg border text-sm">
           <summary className="flex cursor-pointer flex-wrap items-center gap-3 px-3 py-2">

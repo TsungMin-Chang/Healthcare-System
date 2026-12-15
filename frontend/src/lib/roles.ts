@@ -33,6 +33,7 @@ export const NAV: Record<Role, NavItem[]> = {
   patient: [
     { href: "/request", label: "Request care" },
     { href: "/patient/records", label: "My records" },
+    { href: "/patient/details", label: "My details" },
     { href: "/patient/notifications", label: "Notifications" },
   ],
   crew: [

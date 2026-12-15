@@ -5,6 +5,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MapView } from "@/components/map";
+import { ShowGraph } from "@/components/graph/show-graph";
+import { RoadReport } from "@/components/realtime-bits";
 import { RouteBlocks } from "@/components/route-blocks";
 import { StatusBadge } from "@/components/status-badge";
 import * as api from "@/lib/api";
@@ -86,6 +88,8 @@ export default function CrewRoutePage() {
             />
           </section>
         )}
+        <RoadReport onSaved={() => api.getTrafficImpacts().then(setTraffic).catch(() => {})} />
+        {car && <ShowGraph type="patrol_car" id={car.patrol_car_id} label="Show my car in the graph" height={360} />}
         <p className="text-xs text-muted-foreground">You see addresses and times only. Medical details stay with the doctor.</p>
       </div>
 

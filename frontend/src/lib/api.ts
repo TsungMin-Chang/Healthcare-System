@@ -4,6 +4,7 @@
 // (Next.js forwards /api/* to http://localhost:8000, see next.config.ts).
 import * as mock from "@/mocks/handlers";
 import * as rt from "@/mocks/realtime";
+import * as setup from "@/mocks/setup";
 import { readSession, type Session } from "./session";
 import type {
   AppointmentCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
@@ -16,7 +17,10 @@ import type {
   AlertStatus, EmergencyAlertRead, EmergencyAlertCreate, DispatchRead, DispatchUpdateRead, CrewDispatchRead, UrgencyLevel,
   UrgentDoctorCandidateList, DoctorAssignmentCreate, DoctorAssignmentRead, ResourceType, ResourceUnavailabilityCreate,
   ResourceUnavailabilityRead, ResourceUnavailabilityCreated, ReassignmentProposal, ReassignmentRead, NotificationRead,
-  NotificationUpdate, PlanChangeRead, SlotRead,
+  NotificationUpdate, PlanChangeRead, SlotRead, PlanTrigger,
+  PatientUpdate, PatientLocationCreate, PatientLocationRead, DoctorAvailabilityCreate, DoctorAvailabilityRead, PatrolCarCreate,
+  PatrolScheduleCreate, PatrolScheduleRead, EquipmentRead, CarEquipmentCreate, CarEquipmentRead, CrewAssignmentCreate,
+  UnsignedDiagnosis, TrafficEventCreate, TrafficEventRead,
 } from "./types";
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
@@ -241,10 +245,10 @@ export const getTravelEstimate = (patrol_car_id: number, location_id: number) =>
   call<TravelEstimate>("/travel-estimates", { query: { patrol_car_id, location_id }, mock: () => mock.getTravelEstimate(patrol_car_id, location_id) });
 
 // ---------- Administration (ADM-001, ADM-002) ----------
-export const listDayVisits = (date: string) =>
-  call<Page<AppointmentRead>>("/appointments", { query: { date, limit: 200 }, mock: () => mock.listDayVisits(date) });
+export const listDayVisits = (date: string, area_id?: number) =>
+  call<Page<AppointmentRead>>("/appointments", { query: { date, area_id, limit: 200 }, mock: () => mock.listDayVisits(date, area_id) });
 export const listCrewAssignments = (date: string) =>
-  call<Page<CrewAssignmentRead>>("/crew-assignments", { query: { date, limit: 200 }, mock: mock.listCrewAssignments });
+  call<Page<CrewAssignmentRead>>("/crew-assignments", { query: { date, limit: 200 }, mock: () => setup.listShifts(date) });
 export const listCrewMembers = () => call<Page<CrewMemberRead>>("/crew-members", { query: { limit: 200 }, mock: mock.listCrewMembers });
 export const listPatrolCars = () => call<Page<PatrolCarRead>>("/patrol-cars", { query: { limit: 200 }, mock: mock.listPatrolCars });
 export const listDoctors = () => call<Page<DoctorRead>>("/doctors", { query: { limit: 200 }, mock: mock.listDoctors });
@@ -303,4 +307,43 @@ export const updateNotification = (notification_id: number, body: NotificationUp
   call<NotificationRead>(`/notifications/${notification_id}`, { method: "PATCH", body, mock: () => rt.updateNotification(notification_id, body) });
 export const getAppointmentAlternatives = (appointment_id: number) =>
   call<BookingOptionList>(`/appointments/${appointment_id}/alternatives`, { mock: () => rt.getAppointmentAlternatives(appointment_id) });
-export const listPlanChanges = () => call<Page<PlanChangeRead>>("/plan-changes", { query: { limit: 50 }, mock: rt.listPlanChanges });
+export const listPlanChanges = (q: { trigger_type?: PlanTrigger; changed_from?: string; changed_before?: string } = {}) =>
+  call<Page<PlanChangeRead>>("/plan-changes", { query: { ...q, limit: 100 }, mock: () => rt.listPlanChanges(q) });
+
+// ---------- Patient's own details (PAT-001) ----------
+export const getPatient = (patient_id: number) => call<PatientRead>(`/patients/${patient_id}`, { mock: () => setup.getPatient(patient_id) });
+export const updatePatient = (patient_id: number, body: PatientUpdate) =>
+  call<PatientRead>(`/patients/${patient_id}`, { method: "PATCH", body, mock: () => setup.updatePatient(patient_id, body) });
+/** A new primary location ends the previous one (kept as history). */
+export const addPatientLocation = (patient_id: number, body: PatientLocationCreate) =>
+  call<PatientLocationRead>(`/patients/${patient_id}/locations`, { method: "POST", body, mock: () => setup.addPatientLocation(patient_id, body) });
+
+// ---------- Setup forms (ADM-002, SD-001) ----------
+export const listAvailabilities = (doctor_id: number) =>
+  call<DoctorAvailabilityRead[]>(`/doctors/${doctor_id}/availabilities`, { mock: () => setup.listAvailabilities(doctor_id) });
+export const addAvailability = (doctor_id: number, body: DoctorAvailabilityCreate) =>
+  call<DoctorAvailabilityRead>(`/doctors/${doctor_id}/availabilities`, { method: "POST", body, mock: () => setup.addAvailability(doctor_id, body) });
+export const deleteAvailability = (doctor_id: number, availability_id: number) =>
+  call<void>(`/doctors/${doctor_id}/availabilities/${availability_id}`, { method: "DELETE", mock: () => setup.deleteAvailability(doctor_id, availability_id) });
+export const createPatrolCar = (body: PatrolCarCreate) => call<PatrolCarRead>("/patrol-cars", { method: "POST", body, mock: () => setup.createPatrolCar(body) });
+export const listPatrolSchedules = (q: { patrol_car_id?: number } = {}) =>
+  call<Page<PatrolScheduleRead>>("/patrol-schedules", { query: { ...q, limit: 200 }, mock: () => setup.listPatrolSchedules(q) });
+export const createPatrolSchedule = (body: PatrolScheduleCreate) =>
+  call<PatrolScheduleRead>("/patrol-schedules", { method: "POST", body, mock: () => setup.createPatrolSchedule(body) });
+export const deletePatrolSchedule = (id: number) => call<void>(`/patrol-schedules/${id}`, { method: "DELETE", mock: () => setup.deletePatrolSchedule(id) });
+export const listEquipment = () => call<Page<EquipmentRead>>("/equipment", { query: { limit: 200 }, mock: setup.listEquipment });
+export const listCarEquipment = (car: number) => call<CarEquipmentRead[]>(`/patrol-cars/${car}/equipment`, { mock: () => setup.listCarEquipment(car) });
+export const addCarEquipment = (car: number, body: CarEquipmentCreate) =>
+  call<CarEquipmentRead>(`/patrol-cars/${car}/equipment`, { method: "POST", body, mock: () => setup.addCarEquipment(car, body) });
+export const removeCarEquipment = (car: number, id: number) =>
+  call<void>(`/patrol-cars/${car}/equipment/${id}`, { method: "DELETE", mock: () => setup.removeCarEquipment(car, id) });
+/** Overlapping shifts for one crew member return 409 `shift_overlap`. */
+export const createShift = (body: CrewAssignmentCreate) => call<CrewAssignmentRead>("/crew-assignments", { method: "POST", body, mock: () => setup.createShift(body) });
+export const deleteShift = (id: number) => call<void>(`/crew-assignments/${id}`, { method: "DELETE", mock: () => setup.deleteShift(id) });
+
+// ---------- Unsigned records (DM-005) and road reports (RT-002) ----------
+export const listUnsigned = (q: { overdue_only?: boolean; doctor_id?: number } = {}) =>
+  call<UnsignedDiagnosis[]>("/unsigned-diagnoses", { query: q, mock: () => setup.listUnsigned(q) });
+/** Crew or admin: a road is blocked or slow. The backend re-plans routes on it in the background (RT-003). */
+export const reportTrafficEvent = (body: TrafficEventCreate) =>
+  call<TrafficEventRead>("/traffic-events", { method: "POST", body, mock: () => setup.reportTrafficEvent(body) });

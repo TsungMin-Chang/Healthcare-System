@@ -1,18 +1,18 @@
 "use client";
-// E. Admin: resources (ADM-002), graph sync health (GFR-004, GFR-005, GFR-006) and backups (DM-009).
+// E. Admin: resources with their forms (ADM-002, SD-001), unsigned records (DM-005), graph sync health (GFR-004, GFR-005, GFR-006) and backups (DM-009).
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { CarsSetup, CrewSetup, DoctorsSetup, UnsignedList } from "@/components/setup-forms";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
-import type { BackupRead, CrewAssignmentRead, CrewMemberRead, DoctorRead, PatrolCarRead, ReconciliationReport, SyncEventRead, SyncStatusSummary } from "@/lib/types";
-import { DEMO_DATE } from "@/mocks/data";
-import { fmtTime } from "@/lib/time";
+import type { BackupRead, ReconciliationReport, SyncEventRead, SyncStatusSummary } from "@/lib/types";
 
 const TABS = [
   { id: "doctors", label: "Doctors" },
   { id: "cars", label: "Patrol cars" },
   { id: "crew", label: "Crew & shifts" },
+  { id: "unsigned", label: "Unsigned records" },
   { id: "sync", label: "Graph sync" },
   { id: "backups", label: "Backups" },
 ] as const;
@@ -25,70 +25,18 @@ const th = "border-b text-left text-muted-foreground";
 export default function SetupPage() {
   const [tab, setTab] = useState<Tab>("sync");
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="max-w-6xl space-y-5">
       <h1 className="text-2xl font-semibold">Setup &amp; sync status</h1>
       <div className="flex flex-wrap gap-2 border-b pb-2">
         {TABS.map((t) => <Button key={t.id} size="sm" variant={tab === t.id ? "default" : "ghost"} onClick={() => setTab(t.id)}>{t.label}</Button>)}
       </div>
-      {tab === "doctors" && <Doctors />}
-      {tab === "cars" && <Cars />}
-      {tab === "crew" && <Crew />}
+      {tab === "doctors" && <DoctorsSetup />}
+      {tab === "cars" && <CarsSetup />}
+      {tab === "crew" && <CrewSetup />}
+      {tab === "unsigned" && <UnsignedList />}
       {tab === "sync" && <Sync />}
       {tab === "backups" && <Backups />}
     </div>
-  );
-}
-
-function Doctors() {
-  const [rows, setRows] = useState<DoctorRead[]>([]);
-  useEffect(() => { api.listDoctors().then((p) => setRows(p.items)).catch((e) => toast.error(e.message)); }, []);
-  return (
-    <table className="w-full text-sm">
-      <thead className={th}><tr><th className="py-2">#</th><th>Name</th><th>Department</th><th>License</th><th>Area</th><th>Email</th></tr></thead>
-      <tbody>{rows.map((d) => (
-        <tr key={d.doctor_id} className="border-b"><td className="py-2">{d.doctor_id}</td><td>{d.full_name}</td><td>{d.specialty_code}</td><td className="font-mono text-xs">{d.license_no}</td><td>{d.practice_area_id ?? "–"}</td><td>{d.email ?? "–"}</td></tr>
-      ))}</tbody>
-    </table>
-  );
-}
-
-function Cars() {
-  const [rows, setRows] = useState<PatrolCarRead[]>([]);
-  useEffect(() => { api.listPatrolCars().then((p) => setRows(p.items)).catch((e) => toast.error(e.message)); }, []);
-  return (
-    <table className="w-full text-sm">
-      <thead className={th}><tr><th className="py-2">#</th><th>Plate</th><th>Model</th><th>Status</th><th>Last seen</th></tr></thead>
-      <tbody>{rows.map((c) => (
-        <tr key={c.patrol_car_id} className="border-b"><td className="py-2">{c.patrol_car_id}</td><td className="font-medium">{c.plate_number}</td><td>{c.vehicle_model ?? "–"}</td><td><StatusBadge value={c.status} /></td><td>{dt(c.last_seen_at)}</td></tr>
-      ))}</tbody>
-    </table>
-  );
-}
-
-function Crew() {
-  const [members, setMembers] = useState<CrewMemberRead[]>([]);
-  const [shifts, setShifts] = useState<CrewAssignmentRead[]>([]);
-  const [cars, setCars] = useState<PatrolCarRead[]>([]);
-  useEffect(() => {
-    api.listCrewMembers().then((p) => setMembers(p.items)).catch((e) => toast.error(e.message));
-    api.listCrewAssignments(DEMO_DATE).then((p) => setShifts(p.items)).catch(() => {});
-    api.listPatrolCars().then((p) => setCars(p.items)).catch(() => {});
-  }, []);
-  const plate = (id: number) => cars.find((c) => c.patrol_car_id === id)?.plate_number ?? `#${id}`;
-  return (
-    <table className="w-full text-sm">
-      <thead className={th}><tr><th className="py-2">#</th><th>Name</th><th>Role</th><th>Status</th><th>Shift on {DEMO_DATE}</th></tr></thead>
-      <tbody>{members.map((m) => {
-        const s = shifts.filter((x) => x.crew_member_id === m.crew_member_id);
-        return (
-          <tr key={m.crew_member_id} className="border-b">
-            <td className="py-2">{m.crew_member_id}</td><td>{m.full_name}</td><td>{m.role}</td>
-            <td><StatusBadge value={m.status === "active" ? "ok" : "past"} label={m.status} /></td>
-            <td>{s.length ? s.map((x) => <div key={x.assignment_id}>🚑 {plate(x.patrol_car_id)} · {fmtTime(x.shift_start)}–{fmtTime(x.shift_end)}</div>) : <span className="text-muted-foreground">off</span>}</td>
-          </tr>
-        );
-      })}</tbody>
-    </table>
   );
 }
 

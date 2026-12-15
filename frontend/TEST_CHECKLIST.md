@@ -86,10 +86,10 @@ Do these **in order without refreshing** (mock data lives in the page; a refresh
 |---|---|---|---|
 | 62 | Alerts list | `admin` → Dispatch & reassign | 🚨 Emergencies tab; #301 Chang Kuo-hsiung "1 · critical" open, selected; #300 resolved below |
 | 63 | Phone alert form | "＋ New alert (phone call)" → fill nothing | "Still needed: patient, what is happening"; Save disabled. Pick "Somewhere else" → map picker appears |
-| 64 | Nearest cars | #301 → "Find nearest cars" | HC-1201 (13 min, 🩺 yes) ranked 1 above HC-1202 (11 min); HC-1204 (broken) not listed |
+| 64 | Nearest cars | #301 → "Find nearest cars" | HC-1201 (13 min, 🩺 Dr. Wang Chia-hao) ranked 1 above HC-1202 (11 min); HC-1204 (broken) not listed |
 | 65 | Send car | "Send this car" on HC-1201 → OK | Status "dispatched"; HC-1202 "rejected"; map shows new route with the emergency as stop 2 |
 | 66 | Delayed visits | Same, step 2 | Route "Version 2 (emergency)"; #101 Lin Mei-hua 10:06 → 10:34, red "+28 min", "patient notified" |
-| 67 | Move delayed visit | "Find another car for delayed visits" | #101: red "No other patrol car covers East District (NTHU) at 10:00", offered other times; #106/#107 can go to HC-1202 |
+| 67 | Move delayed visit | "Find another car for delayed visits" | #101: red "No other patrol car covers East District (NTHU) at 10:00", offered other times; #106/#107 can go to "HC-1202 · 🩺 Dr. Wang Chia-hao" (the doctor moves with the visit) |
 | 68 | Doctor for emergency | Step 3 | Dr. Wang "🩺 already in this car" first, Dr. Lee "free now", Dr. Hsu "1 booking(s) to move" |
 | 69 | Assign doctor | Assign Dr. Wang | Green box: urgent home visit #1001, 09:53–10:53, triage 1, notifications sent |
 | 70 | Resolve | "✓ Mark resolved" → OK | #301 greys out as resolved |
@@ -109,5 +109,31 @@ Do these **in order without refreshing** (mock data lives in the page; a refresh
 | 84 | Patient chooses | `pt01` → Notifications | "🩺 Your doctor can't make it" with Accept Dr. Lee Po-wen / Choose another time / Cancel |
 | 85 | Choose another | "Choose another time" → Pick the 16:30 option | "✓ Booked: Dr. Wang Chia-hao at … 16:30"; buttons gone |
 | 86 | Cancel visit | (another doctor-unavailable notice) → Cancel the visit → OK | "✗ You cancelled this visit." |
+
+## Batch 6: v4 changes + missing features, built 12/15 (not yet tested)
+
+| # | Feature | Steps | Pass if |
+|---|---|---|---|
+| 87 | Consent proof | `dr01` → New diagnosis → 📹 15:30 → Consent → Record consent | New "Proof" box (e.g. time in the recording); empty uses "… agreed to: …". Saves |
+| 88 | Video link on records | `dr01` → Medical records (patient 1) | Remote records show "📹 video call link" |
+| 89 | My details | `pt01` → My details | Phone/email/emergency contact/guardian fields; change phone → "Save 1 change(s)" → "Details saved" |
+| 90 | Bad email | Same, type "abc" in Email | Red border, "doesn't look right", Save disabled |
+| 91 | Move home | Same, click the map → Save new home → OK | "New home saved. Your old address is kept in your history." |
+| 92 | Doctor hours | `admin` → Setup → Doctors → click Dr. Wang | Weekly hours: mornings "🚑 home visits in HC-1201", afternoons "🏥 hospital / video" |
+| 93 | Hours need a car | Add hours → 🚑 Home visits, no car | Amber "need the car", button disabled; pick HC-1202 → Add → row appears |
+| 94 | One doctor per car | Click Dr. Lee → Add hours: Mon 09:00–12:00, 🚑 Home visits, HC-1201 → Add | Red "That car already carries doctor #1 at that time." (Dr. Wang rides in it) |
+| 95 | Register car | Patrol cars → plate HC-1205 → Add car | HC-1205 in the list, idle |
+| 96 | Area schedule | Click a car → Area + day + times → Assign | New row "Sat 08:00–18:00 · Zhubei"; overlapping time for the same car is refused |
+| 97 | Equipment | Same car → Portable ECG, 1 → Add | "Portable ECG × 1 ok"; adding the same item again is refused |
+| 98 | Crew shift | Crew & shifts → Lai Chun-hung on HC-1202 08:00–17:00 | Red "already has a shift at that time" (he is on HC-1201); Remove works |
+| 99 | Unsigned (admin) | Setup → Unsigned records | 3 records, "2 over 24 h", patient and doctor names; "overdue only" leaves 2 |
+| 100 | Unsigned (doctor) | `dr01` → Medical records | Box at the top: "Not signed yet: 2", "1 over 24 h" |
+| 101 | Day visits by area | `admin` → Day visits → Area = North District | Fewer rows (only North District addresses) |
+| 102 | Change log filter | Dispatch & reassign → 📜 Change log → What changed = 🐢 Traffic; try dates | Only matching rows; "Clear" restores |
+| 103 | Live cars | Live map | "Live car positions" ticked; HC-1201's dot moves along its route every 5 s; untick stops it |
+| 104 | Report road (admin) | Live map → ⛔ Report a road problem → click a road → Blocked → Save | "Road marked blocked…"; red dashed segment on the map; change log has a new 🐢 Traffic row |
+| 105 | Report road (crew) | `crew01` → My route → ⛔ Report a road problem | Same form; segment shows on the crew map |
+| 106 | Crew graph | `crew01` → My route → "🕸 Show my car in the graph" | Graph around HC-1201 |
+| 107 | Unread badge | `pt01` after #75 (before reading) | Red number next to "Notifications" in the menu; drops after "Mark all as read" |
 
 ## Batch 4: waiting on the team (real backend URL, HomeVisit value, patient name)

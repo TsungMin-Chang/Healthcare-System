@@ -10,7 +10,7 @@ import type {
   PatientCreate, PatientRead, PrivacyNoticeRead, NoticeAckRead, CrewAppointmentRead, CrewAssignmentRead, CrewMemberRead, PatrolCarRead, DoctorRead,
   SyncStatusSummary, SyncEventRead, ReconciliationReport, BackupRead, TravelEstimate, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
-import { DEMO_DATE, areas, carBrief, carOneVisits, cars, doctorBrief, doctors, locById, locations, patients, routes, schedules } from "./data";
+import { DEMO_DATE, roadReports, areas, carBrief, carOneVisits, cars, doctorBrief, doctors, locById, locations, patients, routes, schedules } from "./data";
 
 const page = <T,>(items: T[]): Page<T> => ({ items, total: items.length, limit: 100, offset: 0 });
 const now = () => new Date().toISOString();
@@ -24,10 +24,20 @@ export const getCarPositions = (): PatrolCarPositionCollection => ({
   features: cars.map((c) => ({
     type: "Feature",
     id: c.patrol_car_id,
-    geometry: { type: "Point", coordinates: [c.lon, c.lat] },
+    geometry: { type: "Point", coordinates: simulatedGps(c) },
     properties: { patrol_car_id: c.patrol_car_id, plate_number: c.plate_number, status: c.status, last_seen_at: now(), active_route_id: c.active_route_id },
   })),
 });
+
+/** RT-013 demo: an en-route car creeps along its route, one step every 5 seconds. */
+function simulatedGps(c: (typeof cars)[number]): [number, number] {
+  const r = c.status === "en_route" ? routes.find((x) => x.route_id === c.active_route_id) : undefined;
+  const line = (r?.geometry?.coordinates ?? []) as number[][];
+  if (line.length < 2) return [c.lon, c.lat];
+  const steps = 12, tick = Math.floor(Date.now() / 5000) % ((line.length - 1) * steps);
+  const i = Math.floor(tick / steps), f = (tick % steps) / steps;
+  return [line[i][0] + (line[i + 1][0] - line[i][0]) * f, line[i][1] + (line[i + 1][1] - line[i][1]) * f];
+}
 
 const inArea = (lon: number, lat: number, areaId: number) => {
   const ring = areas.find((a) => a.area_id === areaId)!.geometry.coordinates[0][0] as number[][];
@@ -473,7 +483,10 @@ export const getTrafficImpacts = (): TrafficImpactCollection => ({
     type: "Feature", id: 1,
     geometry: { type: "LineString", coordinates: [[120.982, 24.791], [120.990, 24.795]] },
     properties: { traffic_event_id: 1, event_type: "congestion", is_blocked: false, ends_at: `${DEMO_DATE}T11:00:00+08:00`, affected_route_ids: [1], affected_patrol_car_ids: [1], affected_appointment_ids: [101] },
-  }],
+  }, ...roadReports.map((r) => ({
+    type: "Feature", id: r.id, geometry: { type: "LineString", coordinates: r.coords },
+    properties: { traffic_event_id: r.id, event_type: r.type, is_blocked: r.blocked, ends_at: r.ends_at, affected_route_ids: [], affected_patrol_car_ids: [], affected_appointment_ids: [] },
+  }))],
 } as unknown as TrafficImpactCollection);
 
 export const getTrafficFeedStatus = (): TrafficFeedStatus => ({
@@ -565,12 +578,13 @@ export const listDoctors = (): Page<DoctorRead> => page(doctors.map((d) => ({
   ...d, license_no: `SYN-DOC-${String(d.doctor_id).padStart(4, "0")}`, phone: null, email: `dr${String(d.doctor_id).padStart(2, "0")}@ignis-terra.example`, updated_at: now(),
 }) as DoctorRead));
 
-export function listDayVisits(date: string): Page<AppointmentRead> {
+export function listDayVisits(date: string, area_id?: number): Page<AppointmentRead> {
   const crewOf = (car: number) => listCrewAssignments().items.filter((a) => a.patrol_car_id === car)
     .map((a) => { const m = crew.find((c) => c.crew_member_id === a.crew_member_id)!; return { crew_member_id: m.crew_member_id, full_name: m.full_name, role: m.role }; });
   const carVisits = listAppointments({ date, patrol_car_id: 1 }).items.map((a) => ({ ...a, crew: crewOf(1) }));
   const others = listAppointments({ date }).items.filter((a) => !carVisits.some((c) => c.appointment_id === a.appointment_id));
-  return page([...carVisits, ...others].sort((a, b) => a.scheduled_start.localeCompare(b.scheduled_start)));
+  const inThisArea = (a: AppointmentRead) => !area_id || inArea(a.location.geometry.coordinates[0] as number, a.location.geometry.coordinates[1] as number, area_id);
+  return page([...carVisits, ...others].filter(inThisArea).sort((a, b) => a.scheduled_start.localeCompare(b.scheduled_start)));
 }
 
 // ---------- Graph sync + backups (GFR-004..006, DM-009) ----------

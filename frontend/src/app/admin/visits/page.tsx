@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import * as api from "@/lib/api";
 import { CARE_TYPES, careLabel, isHomeVisit } from "@/lib/modality";
-import type { AppointmentRead, Modality, PatientRead } from "@/lib/types";
+import type { AppointmentRead, AreaRead, Modality, PatientRead } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
 import { fmtTime } from "@/lib/time";
 
@@ -16,13 +16,16 @@ export default function DayVisitsPage() {
   const [type, setType] = useState<Modality | "">("");
   const [rows, setRows] = useState<AppointmentRead[]>([]);
   const [patients, setPatients] = useState<PatientRead[]>([]);
+  const [areas, setAreas] = useState<AreaRead[]>([]);
+  const [area, setArea] = useState<number | "">("");
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch(() => {});
   }, []);
   useEffect(() => {
-    api.listDayVisits(date).then((p) => setRows(p.items)).catch((e) => toast.error(e.message));
-  }, [date]);
+    api.listDayVisits(date, area || undefined).then((p) => setRows(p.items)).catch((e) => toast.error(e.message));
+  }, [date, area]);
+  useEffect(() => { api.listAreas().then((p) => setAreas(p.items)).catch(() => {}); }, []);
 
   const shown = rows.filter((r) => !type || r.modality === type || (isHomeVisit(type) && isHomeVisit(r.modality)));
   const count = (m: Modality) => rows.filter((r) => (isHomeVisit(m) ? isHomeVisit(r.modality) : r.modality === m)).length;
@@ -36,6 +39,13 @@ export default function DayVisitsPage() {
         <label className="space-y-1">
           <div className="font-medium">Date</div>
           <input type="date" min={TODAY} max={BOOKING_HORIZON_END} className="rounded-md border px-2 py-1.5" value={date} onChange={(e) => setDate(e.target.value)} />
+        </label>
+        <label className="space-y-1">
+          <div className="font-medium">Area</div>
+          <select className="rounded-md border px-2 py-1.5" value={area} onChange={(e) => setArea(e.target.value ? Number(e.target.value) : "")}>
+            <option value="">All areas</option>
+            {areas.map((a) => <option key={a.area_id} value={a.area_id}>{a.area_name}</option>)}
+          </select>
         </label>
         <label className="space-y-1">
           <div className="font-medium">Type of care</div>

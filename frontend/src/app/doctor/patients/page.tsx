@@ -2,6 +2,8 @@
 // Doctor: a patient's medical records before diagnosing them. (RD-001 + compliance badges)
 // Search by medical record ID or patient ID; each card shows its IDs and the patient's name.
 import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/components/layout/role-provider";
+import { UnsignedList } from "@/components/setup-forms";
 import { toast } from "sonner";
 import { ShowGraph } from "@/components/graph/show-graph";
 import { DiagnosisTimelineView } from "@/components/records/diagnosis-timeline";
@@ -14,6 +16,7 @@ import { fmtDate } from "@/lib/time";
 const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime()) / (365.25 * 24 * 3600 * 1000));
 
 export default function PatientTimelinePage() {
+  const { user } = useAuth();
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [patientId, setPatientId] = useState(1);
   const [modality, setModality] = useState<Modality | "">("");
@@ -65,6 +68,7 @@ export default function PatientTimelinePage() {
   return (
     <div className="max-w-4xl space-y-5">
       <h1 className="text-2xl font-semibold">Medical records</h1>
+      <UnsignedList doctorId={user?.doctor_id ?? 1} compact />
 
       {/* search */}
       <form className="flex flex-wrap items-end gap-2 rounded-lg border bg-[var(--muted)] p-3 text-sm" onSubmit={(e) => { e.preventDefault(); search(); }}>

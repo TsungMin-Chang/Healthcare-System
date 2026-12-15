@@ -1,8 +1,9 @@
 "use client";
 // Admin live map: SD-002 (coverage query), SD-003/SD-004 (route), SD-006 (coverage gaps), RT-013 (car positions).
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MapView } from "@/components/map";
+import { RoadReport } from "@/components/realtime-bits";
 import { RouteBlocks } from "@/components/route-blocks";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,15 @@ export default function AdminMapPage() {
   const [traffic, setTraffic] = useState<TrafficImpactCollection | null>(null);
   const [feed, setFeed] = useState<TrafficFeedStatus | null>(null);
   const [gaps, setGaps] = useState<CoverageGapReport | null>(null);
+  const [live, setLive] = useState(true);
+
+  // RT-013: car positions every 5 seconds (simulated GPS)
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => { api.getCarPositions().then(setCars).catch(() => {}); }, 5000);
+    return () => clearInterval(t);
+  }, [live]);
+  const reloadTraffic = useCallback(() => { api.getTrafficImpacts().then(setTraffic).catch(() => {}); }, []);
 
   useEffect(() => {
     api.listAreas().then((p) => setAreas(p.items));
@@ -104,6 +114,10 @@ export default function AdminMapPage() {
                 traffic: {feed.source === "tdx" ? "live (TDX)" : feed.source}{feed.is_stale ? " · out of date" : ""}
               </span>
             )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live car positions (every 5 s)</label>
+            <RoadReport onSaved={reloadTraffic} />
           </div>
           <div className="flex flex-wrap gap-2">
             {cars?.features.map((f) => f.properties && (

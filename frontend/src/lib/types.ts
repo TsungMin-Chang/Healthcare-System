@@ -94,3 +94,22 @@ export type NotificationUpdate = S["NotificationUpdate"];
 export type NotificationResponse = S["NotificationResponse"];
 export type PlanChangeRead = S["PlanChangeRead"];
 export type SlotRead = S["SlotRead"];
+
+// Setup forms, patient details, unsigned records, road reports (ADM-002, SD-001, PAT-001, DM-005, RT-002)
+export type PatientUpdate = S["PatientUpdate"];
+export type PatientLocationCreate = S["PatientLocationCreate"];
+export type PatientLocationRead = S["PatientLocationRead"];
+export type DoctorAvailabilityCreate = S["DoctorAvailabilityCreate"];
+export type DoctorAvailabilityRead = S["DoctorAvailabilityRead"];
+export type PatrolCarCreate = S["PatrolCarCreate"];
+export type PatrolScheduleCreate = S["PatrolScheduleCreate"];
+export type PatrolScheduleRead = S["PatrolScheduleRead"];
+export type EquipmentRead = S["EquipmentRead"];
+export type CarEquipmentCreate = S["CarEquipmentCreate"];
+export type CarEquipmentRead = S["CarEquipmentRead"];
+export type CrewAssignmentCreate = S["CrewAssignmentCreate"];
+export type UnsignedDiagnosis = S["UnsignedDiagnosis"];
+export type TrafficEventCreate = S["TrafficEventCreate"];
+export type TrafficEventRead = S["TrafficEventRead"];
+export type TrafficEventType = S["TrafficEventType"];
+export type PlanTrigger = S["PlanTrigger"];

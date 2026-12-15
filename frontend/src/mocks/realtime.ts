@@ -14,7 +14,7 @@ import type {
   ResourceUnavailabilityCreate, ResourceUnavailabilityCreated, ResourceUnavailabilityRead, RouteRead, SlotRead,
   UrgencyLevel, UrgentDoctorCandidateList, AlertStatus,
 } from "@/lib/types";
-import { DEMO_DATE, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
+import { DEMO_DATE, roadReports, areas, carBrief, cars, doctorBrief, locById, patients, routes, schedules } from "./data";
 import { listAppointments, listCrewAssignments } from "./handlers";
 
 const page = <T,>(items: T[]): Page<T> => ({ items, total: items.length, limit: 100, offset: 0 });
@@ -78,7 +78,16 @@ function logChange(trigger_type: PlanChangeRead["trigger_type"], trigger_ref: st
   changes.unshift({ change_id, trigger_type, trigger_ref, old_plan, new_plan, approved_by: userId(), changed_at: stamp() });
   return change_id;
 }
-export const listPlanChanges = () => page(changes);
+export const listPlanChanges = (q: { trigger_type?: PlanChangeRead["trigger_type"]; changed_from?: string; changed_before?: string } = {}) =>
+  page(changes.filter((c) => (!q.trigger_type || c.trigger_type === q.trigger_type)
+    && (!q.changed_from || ms(c.changed_at) >= ms(q.changed_from)) && (!q.changed_before || ms(c.changed_at) < ms(q.changed_before))));
+
+/** RT-002: a reported road shows on the maps; the backend then re-plans routes on that road (RT-003). */
+export function logRoadReport(e: { traffic_event_id: number; event_type: string; is_blocked: boolean; ends_at?: string | null; geometry: unknown }) {
+  const [lon, lat] = (e.geometry as { coordinates: number[] }).coordinates;
+  roadReports.push({ id: e.traffic_event_id, coords: [[lon - 0.002, lat - 0.0008], [lon + 0.002, lat + 0.0008]], blocked: e.is_blocked, type: e.event_type, ends_at: e.ends_at ?? null });
+  logChange("traffic", `traffic_event:${e.traffic_event_id}`, null, { event_type: e.event_type, blocked: e.is_blocked, at: [lon, lat], note: "Routes on this road are re-planned" });
+}
 
 // ---------- RT-011, RT-012: notifications ----------
 type Note = NotificationRead & { to: string };

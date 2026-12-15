@@ -118,3 +118,6 @@ export const routes: RouteRead[] = [
     unreachable: [],
   },
 ];
+
+/** Roads reported blocked or slow in this session (RT-002); shown by the traffic-impacts mock. */
+export const roadReports: { id: number; coords: number[][]; blocked: boolean; type: string; ends_at: string | null }[] = [];

@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { HOME, NAV, ROLES } from "@/lib/roles";
+import * as api from "@/lib/api";
 import { USE_MOCK } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const onLogin = pathname === "/login";
+  const [unread, setUnread] = useState(0);
+  const hasInbox = !!user && user.role !== "admin" && user.role !== "custodian";
+
+  // Unread notifications next to the menu item: on every page change and every 30 s.
+  useEffect(() => {
+    if (!hasInbox) return;
+    const check = () => api.listNotifications(true).then((p) => setUnread(p.total)).catch(() => {});
+    check();
+    const t = setInterval(check, 30_000);
+    return () => clearInterval(t);
+  }, [hasInbox, pathname]);
 
   // Not signed in → login page.
   useEffect(() => {
@@ -53,6 +65,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   )}
                 >
                   {item.label}
+                  {item.href.endsWith("/notifications") && hasInbox && unread > 0 && (
+                    <span className="ml-2 rounded-full bg-[var(--danger)] px-1.5 text-xs text-white">{unread}</span>
+                  )}
                 </Link>
               </li>
             ))}
