@@ -67,8 +67,13 @@ Checked: tsc + eslint clean, `next build` OK, headless click-through of the whol
 1. **Backend:** no hosted URL yet. Plan: Sandra runs it locally with Docker Desktop (Apple Silicon) + `.env.v2` from the team (README "Neo4j Aura" section, http://127.0.0.1:8001). Hosting does not need a public repo (owner connects Render/Railway, or `railway up`).
 2. Backend: put `dispatch_id` in the crew's `dispatch` notification payload (urgent_doctor_service.py), so crew can acknowledge from Notifications. The mock already does this.
 
+## Local backend (works since 12/15 night)
+- Docker Desktop (Apple Silicon) on Sandra's Mac. Settings: `Healthcare-System/.env.v2` (not in Git): Supabase `POSTGRES_URI` + Neo4j Aura (`20b7a65d`, owner: the graph teammate; free Aura pauses when unused, ask her to resume it).
+- Start: `docker compose --env-file .env.v2 -f docker-compose.aura.yml up -d --build backend` (auto-restarts with Docker). Check: `curl http://127.0.0.1:8001/health` → both `ok`.
+- Workers (outbox-worker, slot-scheduler) NOT started by Sandra; confirm the graph teammate runs them (only one per database).
+- Frontend: `frontend/.env.local` = `NEXT_PUBLIC_USE_MOCK=false`, `BACKEND_URL=http://127.0.0.1:8001`. Run `npm run dev`, open http://localhost:3000.
+
 ## Next steps
-1. Sandra: `git push`; install Docker Desktop; get `.env.v2`; start the backend (commands in chat).
-2. `.env.local`: `NEXT_PUBLIC_USE_MOCK=false` → go page by page against real data, fix what differs from the mocks (shared database: use test patients).
-3. Sandra runs the 107 checks.
-4. Help with demo script, 4-minute video, poster.
+1. Test with real data in 7 rounds: admin (Live map, Day visits, Setup) → admin (Book with test patient pt40, Show graph) → dr01 (records, new diagnosis, schedule) → pt01 (request, records, details, notifications) → crew01 (route, notifications) → admin (Dispatch & reassign, change log) → custodian (expiring). Screenshot → Claude fixes → recheck. Shared database: use test patients, don't delete.
+2. Then the 107-item checklist.
+3. Report, poster, 4-minute video (12/20); demo 12/21.
