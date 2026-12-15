@@ -1,0 +1,61 @@
+# Frontend handoff: Ignis & Terra Health (ADB final project, group 5)
+
+Paste this file into a new chat to continue. Last updated 2026-12-15.
+
+## Who / what
+- Sandra (張宗旻) owns the **frontend / UI & UX** of the group's healthcare system. Teammates: Sylvie (spatial + Neo4j), Tria (Supabase / demo data, wrote FR v3), 鍾昀恩 (repo owner; remote diagnosis + system reqs), Juan (compliance / DM; colour palette + logo).
+- Sandra prefers concise answers, bullet points, plain language, and click-by-click test steps (what it is / how to use / how to judge / why it matters).
+- Deadlines: 12/14 connect frontend + backend and test (slipped, backend not hosted yet), **12/18 system done**, **12/20 report, poster, video due**, 12/21 demo day.
+
+## Where the code is
+- Repo: `github.com/yun206000/Healthcare-System`, local copy `~/Downloads/ADB/Final Project/code/Healthcare-System`.
+- Sandra's branch: **`sandra/frontend`** (everything pushed; last commit 302d7fa). Frontend lives in `frontend/`.
+- **Do not merge `main` into her branch yet**; she wants to read teammates' changes first (`git fetch origin`, then `git show origin/<branch>:<path>`).
+- Backend is **not merged into main** (main = Dec 2 skeleton). Backend lives in 3 branches:
+  - `feat/fr-v3-booking-rules` (Sylvie/Tria, newest; includes `database-postgresql-v2`): spatial, graph, booking, login, v3 rules, Hospital modality, emergency doctor. Its `docs/openapi.json` is what the frontend types are generated from.
+  - `system-requirements` (鍾昀恩, includes `remote-diagnosis`): RD-001..009 (RD-005 status history done via DB trigger) + SY.
+  - `diagnosis-management` (Juan): DM-001..012.
+- Databases are online (Supabase PostgreSQL + Neo4j Aura). **The backend is only run locally with Docker** (`docker-compose.aura.yml` + private `.env.v2`). Sandra does NOT want to run Docker; she asked the team to **host the backend online** (Render / Railway) and send a URL. Still waiting.
+- Never put database passwords in the frontend or GitHub.
+
+## Frontend stack and structure
+- Next.js 16 (App Router) + TypeScript, Tailwind v4 + shadcn/ui (base-ui variant: `Button` uses `render` + `nativeButton={false}` for links), react-leaflet, react-force-graph-2d, sonner.
+- `next.config.ts`: Tailwind turbopack loader **and** a rewrite `/api/* → http://localhost:8000/api/*` (change the destination to the hosted backend URL).
+- `src/lib/api-types.ts`: generated from the backend's openapi.json (`npx openapi-typescript <openapi.json> -o src/lib/api-types.ts`). `src/lib/types.ts`: short type names.
+- `src/lib/api.ts`: one function per endpoint; `NEXT_PUBLIC_USE_MOCK` (default true) returns mock data from `src/mocks/handlers.ts` + `src/mocks/data.ts` (Hsinchu sample data, demo day = tomorrow). Set `NEXT_PUBLIC_USE_MOCK=false` in `.env.local` for the real backend.
+- Login (`/login`): real mode = `POST /api/auth/login`, token in localStorage (`src/lib/session.ts`); mock accepts the team's demo accounts `admin`, `custodian`, `dr01`-`dr03`, `crew01`, `pt01`-`pt06`, password `demo1234` (real seed has dr01-12, crew01-15, pt01-40).
+- `src/lib/modality.ts`: 3 types of care. **The database uses `Offline` for home visits** (Tria confirmed), plus `Hospital` and `Remote`; override with `NEXT_PUBLIC_HOME_VISIT_VALUE`.
+- Branding: "Ignis & Terra Health", Juan's palette (teal `#0F6B63` primary, ember `#B5442A` brand-only accent, status colours success/warning/danger/info), Figtree font, logo in `components/layout/logo.tsx`; tokens in `src/app/globals.css`.
+- Checks: `node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json` and `node node_modules/eslint/bin/eslint.js src` (both clean).
+
+## Pages built (all on mock data, nothing tested by Sandra yet in this batch)
+| Role | Page | Requirements |
+|---|---|---|
+| all | Login, role-based menus, log out | SY-002 |
+| admin | Live map: coverage query, route in morning/afternoon blocks with booked time vs ETA + traffic delays, coverage gaps, traffic layer + feed badge | SD-002..006, RT-004, RT-013 |
+| admin / patient | Book: 3 care types, 14-day limit, required department, options table + "Show graph", double-booking "just taken", video link for remote, car hidden from patients, emergency phone for patients | PAT-002, GFR-007..011 |
+| admin | Register patient: privacy notice first, map picker for home, guardian required for minors | PAT-001, DM-008 |
+| admin | Graph explorer (admin only) | GFR-012 |
+| admin | Day visits | ADM-001 |
+| admin | Setup & sync status: doctors, cars, crew & shifts, graph sync + reconciliation, backups | ADM-002, GFR-004..006, DM-009 |
+| doctor | Medical records: search by record ID / patient ID, collapsible cards with Record #/Patient #/name, filters, sign, status history, who opened record / video, integrity verify, Show graph | RD-001, RD-005, RD-009, DM-001, DM-005, DM-010 |
+| doctor | New diagnosis wizard for all 3 services (identity in person vs video, telemedicine consent only for remote, recording consent for uploads, ICD-10 check, medication rows must be complete, sign) | RD-002..004, DM-007 |
+| patient | My records: records, my consents (give/withdraw), send photos to my doctor (blocked without recording consent) | RD-006..008 |
+| crew | My route: next stop + road travel time, blocks with addresses only | SD-003, SD-005 |
+| custodian | Expiring records: filters, search by record ID / patient ID / name, request destruction (per record or all of one patient), approve (locked before retention date), destruction log | DM-002..004 |
+
+Placeholders still: **Dispatch & reassign, Notifications, My schedule** (Real-Time, to do after the basics).
+
+## Testing
+- `frontend/TEST_CHECKLIST.md`: 61 checks. Sandra will test all of them in one go **once the frontend is connected to the online backend**.
+
+## Waiting on the team
+1. **Hosted backend URL** (message sent asking for Render/Railway hosting from the final merged branch).
+2. Juan: add `patient_name` to `/expiring-records` (custodian page already reads it).
+3. Merge the 3 backend branches into `main`.
+
+## Next steps
+1. When the URL arrives: point the `next.config.ts` rewrite at it, set `NEXT_PUBLIC_USE_MOCK=false`, regenerate `api-types.ts` from the merged `docs/openapi.json`, fix any type errors, then go page by page against real data.
+2. Then Sandra runs the 61 checks.
+3. Real-Time pages (emergency panel / dispatch, notifications, doctor schedule).
+4. Help with demo script, 4-minute video, poster.
