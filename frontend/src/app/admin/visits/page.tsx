@@ -7,8 +7,9 @@ import * as api from "@/lib/api";
 import { CARE_TYPES, careLabel, isHomeVisit } from "@/lib/modality";
 import type { AppointmentRead, Modality, PatientRead } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
+import { fmtTime } from "@/lib/time";
 
-const hhmm = (iso: string) => iso.slice(11, 16);
+const hhmm = (iso: string) => fmtTime(iso);
 
 export default function DayVisitsPage() {
   const [date, setDate] = useState(DEMO_DATE);

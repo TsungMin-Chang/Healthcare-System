@@ -182,6 +182,7 @@ function entry(p: Partial<DiagnosisTimelineEntry> & Pick<DiagnosisTimelineEntry,
     is_signed: true, signature_type: "doctor", signed_at: p.diagnosed_at, is_human_trial: false,
     retention_until: `${Number(p.diagnosed_at.slice(0, 4)) + 7}${p.diagnosed_at.slice(4, 10)}`,
     created_at: p.diagnosed_at, updated_at: p.diagnosed_at, evidence_files: [], ...p,
+    video_link: (p.modality ?? "Remote") === "Remote" ? `https://meet.google.com/rec-ord-${p.diagnosis_id}` : null,
   };
 }
 
@@ -295,7 +296,7 @@ export function createDiagnosis(body: DiagnosisCreate): DiagnosisRead {
 const todayTaipei = () => new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
 const daysUntil = (date: string) => Math.round((new Date(`${date}T00:00:00`).getTime() - new Date(todayTaipei().toDateString()).getTime()) / 86_400_000);
 
-type Rec = Omit<ExpiringRecord, "days_left" | "pending_destruction_request_id">;
+type Rec = Omit<ExpiringRecord, "days_left" | "pending_destruction_request_id" | "patient_name">;
 const records: Rec[] = [
   { record_type: "evidence", record_id: 5, patient_id: 6, file_type: "image", retention_until: "2026-12-02" }, // already expired
   { record_type: "diagnosis", record_id: 1, patient_id: 1, file_type: null, retention_until: "2026-12-20" },
@@ -314,7 +315,7 @@ export const listExpiringRecords = (within_days = 30, record_type?: "diagnosis" 
   records
     .map((r) => ({
       ...r, days_left: daysUntil(r.retention_until), pending_destruction_request_id: pendingFor(r)?.request_id ?? null,
-      patient_name: patients.find((p) => p.patient_id === r.patient_id)?.full_name ?? null, // asked of the backend team
+      patient_name: patients.find((p) => p.patient_id === r.patient_id)?.full_name ?? `Patient #${r.patient_id}`,
     }))
     .filter((r) => r.days_left <= within_days && (!record_type || r.record_type === record_type))
     .sort((a, b) => a.days_left - b.days_left);
@@ -371,7 +372,7 @@ export function listAppointments(q: { date?: string; doctor_id?: number; patient
   const all = [
     appt(113, 6, "09:30", "10:00", "Hospital"),
     appt(114, 4, "10:30", "11:00", "Offline"),
-    appt(110, 1, "15:00", "15:30"), appt(111, 2, "15:30", "16:00"), appt(112, 3, "16:00", "16:30"),
+    appt(110, 1, "15:30", "16:00"), appt(111, 2, "16:00", "16:30"), appt(112, 3, "16:30", "17:00"), // after his 15:00 home visit
   ];
   return page(all.filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id)));
 }

@@ -84,6 +84,7 @@ function DiagnosisCard({ d, mode, onChanged, patientName, startOpen }: {
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">{dt(d.diagnosed_at)}</span>
         <span className="text-sm">{careLabel(d.modality)}</span>
+        {d.video_link && <a href={d.video_link} target="_blank" rel="noreferrer" className="text-xs text-[var(--info)] underline">📹 video call link</a>}
         <StatusBadge value={d.status} />
         {!d.is_signed && <StatusBadge value={isOverdue(d) ? "mismatch" : "unsigned"} label={isOverdue(d) ? "unsigned · over 24 h" : "unsigned"} />}
         {d.is_signed && d.signature_type === "institutional" && <StatusBadge value="unsigned" label="institutional signature" />}

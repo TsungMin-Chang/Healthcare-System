@@ -13,6 +13,7 @@ import { DEMO_DATE } from "@/mocks/data";
 import { useAuth } from "@/components/layout/role-provider";
 import { careLabel, isRemote } from "@/lib/modality";
 import type { AppointmentRead, ConsentType, DiagnosisRead, EvidenceFileRead, MedicationIn, PatientRead } from "@/lib/types";
+import { fmtTime } from "@/lib/time";
 
 const STEPS = ["Appointment", "Identity", "Consent", "Diagnosis", "Evidence", "Done"];
 const ID_METHODS_VIDEO = ["NHI card shown on video", "National ID card shown on video", "Known patient, confirmed by guardian on video", "Other (describe in summary)"];
@@ -21,7 +22,7 @@ const ID_METHODS_IN_PERSON = ["NHI card checked in person", "National ID card ch
 const ICD10 = /^[A-TV-Z][0-9][0-9AB](\.[0-9A-TV-Z]{1,4})?$/;
 const MAX_MB = 200;
 const PURPOSE: Record<ConsentType, string> = { diagnosis: "clinical_record", recording: "recording", sharing: "sharing" };
-const hhmm = (iso: string) => iso.slice(11, 16);
+const hhmm = (iso: string) => fmtTime(iso);
 const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime()) / (365.25 * 24 * 3600 * 1000));
 const input = "w-full rounded-md border px-2 py-1.5 text-sm";
 
@@ -69,10 +70,10 @@ export default function NewDiagnosisPage() {
     setStep(1);
   };
 
-  const recordConsent = async (type: ConsentType, given_by_name: string, relationship: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned") => {
+  const recordConsent = async (type: ConsentType, given_by_name: string, relationship: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned", proof: string) => {
     if (!appt) return;
     try {
-      await api.giveConsent(appt.patient_id, { consent_type: type, purpose_code: PURPOSE[type], appointment_id: appt.appointment_id, given_by_name, relationship, method });
+      await api.giveConsent(appt.patient_id, { consent_type: type, purpose_code: PURPOSE[type], appointment_id: appt.appointment_id, given_by_name, relationship, method, proof });
       toast.success(`${type} consent recorded`);
       await loadConsent(appt);
     } catch (e) {
@@ -334,7 +335,7 @@ export default function NewDiagnosisPage() {
 
 function ConsentRow({ type, active, patient, onRecord, remote }: {
   type: ConsentType; active: boolean; patient: PatientRead; remote: boolean;
-  onRecord: (t: ConsentType, name: string, rel: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned") => void;
+  onRecord: (t: ConsentType, name: string, rel: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned", proof: string) => void;
 }) {
   const minor = age(patient.birth_date) < 18;
   const [open, setOpen] = useState(false);
@@ -346,6 +347,15 @@ function ConsentRow({ type, active, patient, onRecord, remote }: {
     recording: "Recording video / photos (needed for evidence)",
     sharing: "Sharing with other providers (not used yet)",
   }[type];
+  // RD-006: what was agreed and how; the backend stores it and never returns it.
+  const proofHint = {
+    verbal_recorded: "e.g. the time in the recording when they said yes",
+    checkbox: "the exact text they ticked",
+    e_signature: "the signature reference",
+    paper_scanned: "the scan's file name or number",
+  }[method];
+  const [proof, setProof] = useState("");
+  const proofText = proof.trim() || `${name.trim()} (${rel}) agreed to: ${what}.`;
   // In person, no separate diagnosis consent is needed (v3 rules table).
   if (type === "diagnosis" && !remote && !active)
     return <div className="flex items-center justify-between rounded-md border p-3"><span>{what}</span><StatusBadge value="ok" label="✓ not needed separately" /></div>;
@@ -367,7 +377,8 @@ function ConsentRow({ type, active, patient, onRecord, remote }: {
             <option value="verbal_recorded">Said yes on video</option><option value="checkbox">Ticked a box</option>
             <option value="e_signature">E-signature</option><option value="paper_scanned">Signed paper (scanned)</option>
           </select>
-          <Button size="sm" className="col-span-3" disabled={!name.trim()} onClick={() => { onRecord(type, name, rel, method); setOpen(false); }}>Save consent</Button>
+          <input className={`${input} col-span-3`} value={proof} onChange={(e) => setProof(e.target.value)} placeholder={`Proof: ${proofHint} (empty = "${name.trim()} agreed to: …")`} />
+          <Button size="sm" className="col-span-3" disabled={!name.trim()} onClick={() => { onRecord(type, name, rel, method, proofText); setOpen(false); }}>Save consent</Button>
         </div>
       )}
     </div>

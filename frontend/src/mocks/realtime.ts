@@ -84,7 +84,7 @@ export const listPlanChanges = () => page(changes);
 type Note = NotificationRead & { to: string };
 const notes: Note[] = [
   { notification_id: 1, to: "p1", kind: "other", appointment_id: 110, created_at: tpe(Date.now() - 3_600_000), read_at: null, response: null,
-    payload: { message: `Reminder: your video call with Dr. Wang Chia-hao is on ${DEMO_DATE} at 15:00.` } },
+    payload: { message: `Reminder: your video call with Dr. Wang Chia-hao is on ${DEMO_DATE} at 15:30.` } },
 ];
 function notify(to: string, kind: NotificationRead["kind"], payload: Record<string, unknown>, appointment_id: number | null) {
   const notification_id = Math.max(0, ...notes.map((n) => n.notification_id)) + 1;
@@ -230,6 +230,7 @@ export function proposeDispatches(alert_id: number, max = 3): DispatchRead[] {
   let next = Math.max(400, ...dispatches.map((d) => d.dispatch_id)) + 1;
   const made = ranked.map((r, i): DispatchRead => ({
     dispatch_id: next++, alert_id, patrol_car: carBrief(r.c.patrol_car_id), proposal_rank: i + 1, est_minutes: r.min,
+    doctor_id: r.doctor ? 1 : null, // Dr. Wang rides in HC-1201
     status: "proposed", proposed_at: stamp(), confirmed_by: null, confirmed_at: null, acknowledged_at: null,
   }));
   dispatches.push(...made);
@@ -271,8 +272,8 @@ function insertEmergency(carId: number, a: EmergencyAlertRead, est: number): { r
   const arrive = addMin(DEMO_NOW, est), leave = addMin(arrive, 30); // ~30 minutes with the patient
   const nextId = Math.max(...routes.map((r) => r.route_id)) + 1;
   const emergencyStop = (seq: number): RouteRead["stops"][number] => ({
-    route_stop_id: nextId * 100 + seq, stop_seq: seq, location_id: a.location.location_id, point: a.location.geometry, stop_type: "emergency",
-    appointment_id: null, alert_id: a.alert_id, trip_id: null, eta: arrive, delay_minutes: 0, arrived_at: null, reachable: true,
+    route_stop_id: nextId * 100 + seq, stop_seq: seq, location_id: a.location.location_id, point: a.location.geometry,
+    appointment_id: null, alert_id: a.alert_id, eta: arrive, delay_minutes: 0, arrived_at: null, reachable: true,
   });
   const delayed: DelayedAppointment[] = [];
   let stops: RouteRead["stops"];
@@ -457,7 +458,7 @@ function candidatesFor(v: AppointmentBrief) {
     .filter((c) => !demoVisits().some((o) => o.patrol_car_id === c.patrol_car_id && o.appointment_id !== v.appointment_id && overlaps(o, v.scheduled_start, v.scheduled_end)))
     .map((c) => ({ c, ...road([c.lon, c.lat], spot) }))
     .sort((x, y) => x.km - y.km)
-    .map((x, i) => ({ rank: i + 1, patrol_car: carBrief(x.c.patrol_car_id), added_distance_km: x.km, added_minutes: x.min }));
+    .map((x, i) => ({ rank: i + 1, patrol_car: carBrief(x.c.patrol_car_id), doctor_id: v.doctor_id, added_distance_km: x.km, added_minutes: x.min }));
 }
 
 export function listReassignmentProposals(q: { patrol_car_id?: number; route_id?: number }): ReassignmentProposal[] {

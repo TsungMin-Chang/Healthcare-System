@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
 import type {
-  CallerRelationship, DispatchRead, DispatchUpdateRead, DoctorAssignmentRead, EmergencyAlertRead, PatientRead, PatrolCarPositionCollection,
+  CallerRelationship, DispatchRead, DoctorRead, DispatchUpdateRead, DoctorAssignmentRead, EmergencyAlertRead, PatientRead, PatrolCarPositionCollection,
   PatrolCarRead, PlanChangeRead, ReassignmentProposal, ResourceUnavailabilityCreated, ResourceUnavailabilityRead, RouteRead, UrgencyLevel,
   UrgentDoctorCandidateList,
 } from "@/lib/types";
@@ -29,8 +29,13 @@ const err = (e: unknown) => toast.error((e as Error).message);
 export default function DispatchPage() {
   const [tab, setTab] = useState<Tab>("alerts");
   const [patients, setPatients] = useState<PatientRead[]>([]);
-  useEffect(() => { api.listPatients().then((p) => setPatients(p.items)).catch(() => {}); }, []);
+  const [doctors, setDoctors] = useState<DoctorRead[]>([]);
+  useEffect(() => {
+    api.listPatients().then((p) => setPatients(p.items)).catch(() => {});
+    api.listDoctors().then((p) => setDoctors(p.items)).catch(() => {});
+  }, []);
   const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
+  const doctor = (id: number) => doctors.find((d) => d.doctor_id === id)?.full_name ?? `Doctor #${id}`;
 
   return (
     <div className="space-y-5">
@@ -41,8 +46,8 @@ export default function DispatchPage() {
       <div className="flex gap-1 border-b pb-2">
         {TABS.map((t) => <Button key={t.id} size="sm" variant={tab === t.id ? "default" : "ghost"} onClick={() => setTab(t.id)}>{t.label}</Button>)}
       </div>
-      {tab === "alerts" && <Emergencies patients={patients} name={name} />}
-      {tab === "cars" && <CarsDown name={name} />}
+      {tab === "alerts" && <Emergencies patients={patients} name={name} doctor={doctor} />}
+      {tab === "cars" && <CarsDown name={name} doctor={doctor} />}
       {tab === "log" && <ChangeLog />}
     </div>
   );
@@ -51,7 +56,7 @@ export default function DispatchPage() {
 // =====================================================================================
 // Emergencies
 // =====================================================================================
-function Emergencies({ patients, name }: { patients: PatientRead[]; name: (id: number) => string }) {
+function Emergencies({ patients, name, doctor }: { patients: PatientRead[]; name: (id: number) => string; doctor: (id: number) => string }) {
   const [alerts, setAlerts] = useState<EmergencyAlertRead[]>([]);
   const [sel, setSel] = useState<number | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -93,7 +98,7 @@ function Emergencies({ patients, name }: { patients: PatientRead[]; name: (id: n
         ))}
       </div>
 
-      {alert ? <AlertPanel key={alert.alert_id} alert={alert} name={name} cars={cars} onChange={() => refresh()} />
+      {alert ? <AlertPanel key={alert.alert_id} alert={alert} name={name} doctor={doctor} cars={cars} onChange={() => refresh()} />
         : <p className="text-sm text-muted-foreground">Pick an alert on the left, or enter a new one.</p>}
     </div>
   );
@@ -174,9 +179,8 @@ function AlertForm({ patients, onCreated }: { patients: PatientRead[]; onCreated
 }
 
 /** One alert, step by step: nearest cars → confirm → route and delays → doctor → resolve. */
-function AlertPanel({ alert, name, cars, onChange }: { alert: EmergencyAlertRead; name: (id: number) => string; cars?: PatrolCarPositionCollection; onChange: () => void }) {
+function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyAlertRead; name: (id: number) => string; doctor: (id: number) => string; cars?: PatrolCarPositionCollection; onChange: () => void }) {
   const [proposals, setProposals] = useState<DispatchRead[]>([]);
-  const [doctorOnBoard, setDoctorOnBoard] = useState<Record<number, boolean>>({});
   const [result, setResult] = useState<DispatchUpdateRead | null>(null);
   const [route, setRoute] = useState<RouteRead | null>(null);
   const [moves, setMoves] = useState<ReassignmentProposal[] | null>(null);
@@ -213,13 +217,6 @@ function AlertPanel({ alert, name, cars, onChange }: { alert: EmergencyAlertRead
     try {
       const list = await api.proposeDispatches(alert.alert_id, 3);
       setProposals(list);
-      // GFR-013: does this car already carry a doctor? (rank 1 doctor rides in the car)
-      const onBoard: Record<number, boolean> = {};
-      await Promise.all(list.map(async (d) => {
-        const c = await api.listUrgentDoctors(alert.alert_id, d.patrol_car.patrol_car_id).catch(() => null);
-        onBoard[d.patrol_car.patrol_car_id] = !!c?.candidates[0]?.rides_in_car;
-      }));
-      setDoctorOnBoard(onBoard);
       if (list.length === 0) toast.warning("No patrol car is free right now.");
     } catch (e) { err(e); } finally { setBusy(false); }
   }
@@ -325,7 +322,7 @@ function AlertPanel({ alert, name, cars, onChange }: { alert: EmergencyAlertRead
                     <td className="py-1.5">{d.proposal_rank}</td>
                     <td>🚑 {d.patrol_car.plate_number}</td>
                     <td><b>{Math.round(d.est_minutes)} min</b></td>
-                    <td>{doctorOnBoard[d.patrol_car.patrol_car_id] ? "🩺 yes" : "–"}</td>
+                    <td>{d.doctor_id ? `🩺 ${doctor(d.doctor_id)}` : "–"}</td>
                     <td><StatusBadge value={d.status === "proposed" ? "requested" : d.status === "rejected" ? "cancelled" : "confirmed"} label={d.status} /></td>
                     <td className="text-right">{d.status === "proposed" && <Button size="sm" disabled={busy} onClick={() => confirm(d)}>Send this car</Button>}</td>
                   </tr>
@@ -360,7 +357,7 @@ function AlertPanel({ alert, name, cars, onChange }: { alert: EmergencyAlertRead
                 {delayed.some((x) => x.exceeds_threshold) && !moves && <Button size="sm" variant="outline" onClick={showMoves}>Find another car for delayed visits</Button>}
               </>
             ))}
-            {moves && <ReassignmentTable proposals={moves} name={name} busy={busy} onMove={move} />}
+            {moves && <ReassignmentTable proposals={moves} name={name} doctor={doctor} busy={busy} onMove={move} />}
           </section>
         )}
 
@@ -423,7 +420,7 @@ function AlertPanel({ alert, name, cars, onChange }: { alert: EmergencyAlertRead
 // =====================================================================================
 const REASONS = ["Breakdown", "Accident", "Crew member sick", "Maintenance", "Other"];
 
-function CarsDown({ name }: { name: (id: number) => string }) {
+function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id: number) => string }) {
   const [cars, setCars] = useState<PatrolCarRead[]>([]);
   const [windows, setWindows] = useState<ResourceUnavailabilityRead[]>([]);
   const [carId, setCarId] = useState<number | "">("");
@@ -532,7 +529,7 @@ function CarsDown({ name }: { name: (id: number) => string }) {
           </select>
         </div>
         <p className="text-xs text-muted-foreground">Other cars must cover the same area at that time and be free. The doctor moves with the visit. Ranked by extra driving.</p>
-        <ReassignmentTable proposals={proposals} name={name} busy={busy} onMove={move} />
+        <ReassignmentTable proposals={proposals} name={name} doctor={doctor} busy={busy} onMove={move} />
       </section>
     </div>
   );

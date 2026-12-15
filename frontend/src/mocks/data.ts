@@ -109,11 +109,11 @@ export const routes: RouteRead[] = [
     },
     stops: [
       // morning: on time, then traffic on Guangfu Rd. makes stop 2 six minutes late
-      { route_stop_id: 11, stop_seq: 1, location_id: 2, point: pt(120.975, 24.788), stop_type: "home_visit", appointment_id: 102, alert_id: null, trip_id: null, eta: at("09:00"), delay_minutes: 0, arrived_at: null, reachable: true },
-      { route_stop_id: 12, stop_seq: 2, location_id: 1, point: pt(120.990, 24.795), stop_type: "home_visit", appointment_id: 101, alert_id: null, trip_id: null, eta: at("10:06"), delay_minutes: 6, arrived_at: null, reachable: true },
+      { route_stop_id: 11, stop_seq: 1, location_id: 2, point: pt(120.975, 24.788), appointment_id: 102, alert_id: null, eta: at("09:00"), delay_minutes: 0, arrived_at: null, reachable: true },
+      { route_stop_id: 12, stop_seq: 2, location_id: 1, point: pt(120.990, 24.795), appointment_id: 101, alert_id: null, eta: at("10:06"), delay_minutes: 6, arrived_at: null, reachable: true },
       // afternoon: starts at the first afternoon booking, the next visit follows without waiting
-      { route_stop_id: 13, stop_seq: 3, location_id: 6, point: pt(120.998, 24.783), stop_type: "home_visit", appointment_id: 106, alert_id: null, trip_id: null, eta: at("14:00"), delay_minutes: 0, arrived_at: null, reachable: true },
-      { route_stop_id: 14, stop_seq: 4, location_id: 7, point: pt(120.984, 24.782), stop_type: "home_visit", appointment_id: 107, alert_id: null, trip_id: null, eta: at("14:42"), delay_minutes: 0, arrived_at: null, reachable: true },
+      { route_stop_id: 13, stop_seq: 3, location_id: 6, point: pt(120.998, 24.783), appointment_id: 106, alert_id: null, eta: at("14:00"), delay_minutes: 0, arrived_at: null, reachable: true },
+      { route_stop_id: 14, stop_seq: 4, location_id: 7, point: pt(120.984, 24.782), appointment_id: 107, alert_id: null, eta: at("14:42"), delay_minutes: 0, arrived_at: null, reachable: true },
     ],
     unreachable: [],
   },

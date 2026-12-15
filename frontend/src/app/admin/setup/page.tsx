@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import type { BackupRead, CrewAssignmentRead, CrewMemberRead, DoctorRead, PatrolCarRead, ReconciliationReport, SyncEventRead, SyncStatusSummary } from "@/lib/types";
 import { DEMO_DATE } from "@/mocks/data";
+import { fmtTime } from "@/lib/time";
 
 const TABS = [
   { id: "doctors", label: "Doctors" },
@@ -83,7 +84,7 @@ function Crew() {
           <tr key={m.crew_member_id} className="border-b">
             <td className="py-2">{m.crew_member_id}</td><td>{m.full_name}</td><td>{m.role}</td>
             <td><StatusBadge value={m.status === "active" ? "ok" : "past"} label={m.status} /></td>
-            <td>{s.length ? s.map((x) => <div key={x.assignment_id}>🚑 {plate(x.patrol_car_id)} · {x.shift_start.slice(11, 16)}–{x.shift_end.slice(11, 16)}</div>) : <span className="text-muted-foreground">off</span>}</td>
+            <td>{s.length ? s.map((x) => <div key={x.assignment_id}>🚑 {plate(x.patrol_car_id)} · {fmtTime(x.shift_start)}–{fmtTime(x.shift_end)}</div>) : <span className="text-muted-foreground">off</span>}</td>
           </tr>
         );
       })}</tbody>

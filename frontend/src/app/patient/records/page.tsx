@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { careLabel } from "@/lib/modality";
 import type { AppointmentRead, ConsentRead, ConsentType, DiagnosisTimeline, EvidenceFileRead } from "@/lib/types";
+import { fmtDate, fmtTime } from "@/lib/time";
 
 const TABS = [
   { id: "records", label: "📄 My records" },
@@ -131,6 +132,7 @@ function Consents({ patientId, consents, reload, defaultName }: { patientId: num
                   <Button size="sm" disabled={busy !== null || !name.trim()}
                     onClick={() => act(sc.type, () => api.giveConsent(patientId, {
                       consent_type: sc.type, purpose_code: sc.purpose, appointment_id: null, given_by_name: name.trim(), relationship: rel, method: "checkbox",
+                      proof: `I agree (${sc.title}): ${sc.what}`, // RD-006: the exact text ticked
                     }), "Consent given")}>Give consent</Button>
                 </div>
               )}
@@ -198,7 +200,7 @@ function Upload({ patientId, recordingOk, goToConsents }: { patientId: number; r
         <select className="w-full rounded-md border px-2 py-1.5" value={apptId ?? ""} onChange={(e) => setApptId(Number(e.target.value))}>
           {appts.map((a) => (
             <option key={a.appointment_id} value={a.appointment_id}>
-              {a.scheduled_start.slice(0, 10)} {a.scheduled_start.slice(11, 16)} · {careLabel(a.modality)} · {a.doctor.full_name}
+              {fmtDate(a.scheduled_start)} {fmtTime(a.scheduled_start)} · {careLabel(a.modality)} · {a.doctor.full_name}
             </option>
           ))}
         </select>

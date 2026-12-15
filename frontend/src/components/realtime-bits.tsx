@@ -11,9 +11,10 @@ export const URGENCY: Record<UrgencyLevel, string> = { 1: "1 · critical", 2: "2
 export const UrgencyBadge = ({ level }: { level: UrgencyLevel }) => <StatusBadge value={`urgency-${level}`} label={URGENCY[level]} />;
 
 /** RT-010: visits of a car with the other cars that could take them, best first. */
-export function ReassignmentTable({ proposals, name, busy, onMove }: {
+export function ReassignmentTable({ proposals, name, doctor, busy, onMove }: {
   proposals: ReassignmentProposal[];
   name: (patient_id: number) => string;
+  doctor?: (doctor_id: number) => string;
   busy: boolean;
   onMove: (appointment_id: number, to_patrol_car_id: number, plate: string) => void;
 }) {
@@ -36,7 +37,7 @@ export function ReassignmentTable({ proposals, name, busy, onMove }: {
                 p.candidates.map((c) => (
                   <Button key={c.patrol_car.patrol_car_id} size="sm" variant={c.rank === 1 ? "default" : "outline"} disabled={busy}
                     onClick={() => onMove(p.appointment.appointment_id, c.patrol_car.patrol_car_id, c.patrol_car.plate_number)}>
-                    🚑 {c.patrol_car.plate_number} · +{c.added_distance_km} km · +{Math.round(c.added_minutes)} min
+                    🚑 {c.patrol_car.plate_number}{c.doctor_id && doctor ? ` · 🩺 ${doctor(c.doctor_id)}` : ""} · +{c.added_distance_km} km · +{Math.round(c.added_minutes)} min
                   </Button>
                 ))
               ) : (

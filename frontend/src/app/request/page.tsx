@@ -14,8 +14,9 @@ import type { AppointmentRead, BookingOption, BookingOptionList, CareRequestRead
 import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
 import { CARE_TYPES, HOME_VISIT, HOSPITAL_ADDRESS, careLabel, isHomeVisit, isRemote } from "@/lib/modality";
 import type { Modality } from "@/lib/types";
+import { fmtDate, fmtTime } from "@/lib/time";
 
-const hhmm = (iso: string) => iso.slice(11, 16);
+const hhmm = (iso: string) => fmtTime(iso);
 const REASON: Record<string, string> = {
   other_time_same_doctor: "Same doctor, another time",
   other_doctor_same_time: "Another doctor, same time",
@@ -144,7 +145,7 @@ export default function RequestPage() {
         <div className="space-y-1 rounded-lg border p-4 text-sm">
           <div><b>Appointment</b> #{booked.appointment_id} · <StatusBadge value={booked.status} /></div>
           <div><b>Doctor</b> {booked.doctor.full_name}</div>
-          <div><b>When</b> {booked.scheduled_start.slice(0, 10)} {hhmm(booked.scheduled_start)}–{hhmm(booked.scheduled_end)}</div>
+          <div><b>When</b> {fmtDate(booked.scheduled_start)} {hhmm(booked.scheduled_start)}–{hhmm(booked.scheduled_end)}</div>
           <div><b>Type</b> {careLabel(booked.modality)}</div>
           {booked.patrol_car && !isPatient && <div><b>Patrol car</b> {booked.patrol_car.plate_number}</div>}
           {!isRemote(booked.modality) && <div><b>Where</b> {booked.modality === "Hospital" ? HOSPITAL_ADDRESS : booked.location.address}</div>}

@@ -42,10 +42,10 @@ Start: `cd frontend && npm run dev`, open http://localhost:3000. Mock data; refr
 | 29 | Home visit booking | Home visit → Find options | Patrol car column (admin only) |
 | 30 | Timeline filter | `dr01` → Medical records → Type | 3 choices; "Hospital only" shows the diabetes record (#5) |
 | 31 | Card label + dot colour | Same page | Each card says 🏥/🚑/📹; dots: teal home visit, ember hospital, indigo remote |
-| 32 | Wizard for all 3 services | `dr01` → New diagnosis | 5 appointments: 🏥 09:30 Huang, 🚑 10:30 Chang, 📹 15:00/15:30/16:00 |
+| 32 | Wizard for all 3 services | `dr01` → New diagnosis | 5 appointments: 🏥 09:30 Huang, 🚑 10:30 Chang, 📹 15:30/16:00/16:30 |
 | 33 | In-person identity | Pick 🏥 09:30 → Identity | "Confirm who is in front of you"; methods say "checked in person" |
 | 34 | In-person consent | Next → Consent | Diagnosis consent shows "✓ not needed separately"; Next works without recording consent |
-| 35 | Remote consent | Pick 📹 15:00 → Identity → Consent | "Telemedicine consent (required…)"; Next blocked without it (try 16:00 Wang, the minor) |
+| 35 | Remote consent | Pick 📹 15:30 → Identity → Consent | "Telemedicine consent (required…)"; Next blocked without it (try 16:30 Wang, the minor) |
 | 36 | Menu name | `dr01` menu | "New diagnosis" (was "New remote diagnosis") |
 | 37 | Route blocks | Admin → Live map → Route → HC-1201 | Stops under ☀️ Morning (1–2) and 🌇 Afternoon (3–4); each shows booked time + ETA |
 | 38 | Traffic delay | Same | Stop 2: ETA 10:06, booked 10:00, amber "+6 min · traffic"; an amber dashed segment on the map, tooltip "Slow traffic" |
@@ -67,7 +67,7 @@ Start: `cd frontend && npm run dev`, open http://localhost:3000. Mock data; refr
 | 49 | B. Withdraw | Withdraw Recording → OK | Becomes "not given"; history shows "withdrawn <time>"; confirm text says kept records are not deleted |
 | 50 | B. Upload blocked | Send photos tab (after #49) | Red box "needs your recording consent", link jumps to My consents |
 | 51 | B. Give + upload | Give Recording again → Send photos → drop a photo | Row with size, "sent <time>", integrity ok |
-| 52 | B. Wizard sees it | `dr01` → New diagnosis → 15:00 Lin → Consent | Recording consent status matches what pt01 just did |
+| 52 | B. Wizard sees it | `dr01` → New diagnosis → 15:30 Lin → Consent | Recording consent status matches what pt01 just did |
 | 53 | C. Crew route | `crew01` → My route | Car HC-1201, "Next stop" box with address, booked/planned times, km + minutes by road |
 | 54 | C. Blocks + privacy | Same page | Morning/Afternoon list shows **addresses**, not patient names; note "addresses and times only" |
 | 55 | C. Map | Same page | Route line, only crew's own car, amber slow-traffic segment |
@@ -103,7 +103,7 @@ Do these **in order without refreshing** (mock data lives in the page; a refresh
 | 78 | Crew acknowledge | "Acknowledge, on our way" | Shows "✓ acknowledged" |
 | 79 | Crew route | `crew01` → My route | A "🚨 Emergency" stop in the list |
 | 80 | Doctor schedule | `dr01` → My schedule | Morning/Afternoon half-hour slots: 🚑 home visits / 🏥 hospital, "booked" or "free" |
-| 81 | Slot unavailable | Click "Unavailable" on 15:00 | Slot crossed out "⛔ unavailable"; amber box lists the booked patients (#110 Lin Mei-hua; mock also has #107 at 15:00); "Make available" undoes it |
+| 81 | Slot unavailable | Click "Unavailable" on 15:30 | Slot crossed out "⛔ unavailable"; amber box: 1 patient notified, #110 Lin Mei-hua; "Make available" undoes it (try it on another slot, keep 15:30 off for #84) |
 | 82 | Doctor alert | Right panel: patient Chen Wen-li, 2 · urgent, a description → Send alert → OK | "Alert #302 sent"; it appears under "Alerts I raised" as open; admin sees #302 in Dispatch |
 | 83 | Doctor notice | `dr01` → Notifications | "🚨 Emergency dispatch" from #69 |
 | 84 | Patient chooses | `pt01` → Notifications | "🩺 Your doctor can't make it" with Accept Dr. Lee Po-wen / Choose another time / Cancel |

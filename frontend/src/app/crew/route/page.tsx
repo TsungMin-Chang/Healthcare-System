@@ -10,6 +10,7 @@ import { StatusBadge } from "@/components/status-badge";
 import * as api from "@/lib/api";
 import type { CrewAppointmentRead, PatrolCarPositionCollection, RouteRead, TrafficImpactCollection, TravelEstimate } from "@/lib/types";
 import { DEMO_DATE } from "@/mocks/data";
+import { fmtTime } from "@/lib/time";
 
 export default function CrewRoutePage() {
   const [visits, setVisits] = useState<CrewAppointmentRead[]>([]);
@@ -64,7 +65,7 @@ export default function CrewRoutePage() {
           <section className="space-y-1 rounded-lg border border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] p-4 text-sm">
             <div className="text-xs font-semibold uppercase text-[var(--brand-primary)]">Next stop</div>
             <div className="text-base font-semibold">{nextStop.alert_id ? "🚨 Emergency · " : ""}{visitOf(nextStop.appointment_id)?.location.address ?? `Stop ${nextStop.stop_seq}`}</div>
-            <div>Booked {visitOf(nextStop.appointment_id)?.scheduled_start.slice(11, 16) ?? "–"} · planned arrival {nextStop.eta?.slice(11, 16) ?? "–"}</div>
+            <div>Booked {fmtTime(visitOf(nextStop.appointment_id)?.scheduled_start)} · planned arrival {fmtTime(nextStop.eta)}</div>
             {next && (
               <div className="text-muted-foreground">
                 {next.distance_km} km · about {Math.round(next.travel_minutes)} min by road
@@ -81,7 +82,7 @@ export default function CrewRoutePage() {
               route={route}
               trafficAppts={(traffic?.features ?? []).flatMap((f) => (f.properties as { affected_appointment_ids?: number[] } | null)?.affected_appointment_ids ?? [])}
               label={(s) => (s.alert_id ? "🚨 Emergency · " : "") + (visitOf(s.appointment_id)?.location.address ?? (s.alert_id ? "see Notifications for the address" : `Stop ${s.stop_seq}`))}
-              bookedAt={(s) => visitOf(s.appointment_id)?.scheduled_start.slice(11, 16) ?? null}
+              bookedAt={(s) => { const v = visitOf(s.appointment_id); return v ? fmtTime(v.scheduled_start) : null; }}
             />
           </section>
         )}

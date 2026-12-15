@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import type { AppointmentRead, AreaRead, CoverageGapReport, CoverageResult, PatientRead, PatrolCarPositionCollection, RouteRead, TrafficFeedStatus, TrafficImpactCollection } from "@/lib/types";
 import { DEMO_DATE } from "@/mocks/data";
+import { fmtTime } from "@/lib/time";
 
-const time = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : "–");
+const time = (iso: string | null | undefined) => fmtTime(iso);
 
 export default function AdminMapPage() {
   const [areas, setAreas] = useState<AreaRead[]>([]);
@@ -114,7 +115,7 @@ export default function AdminMapPage() {
           {route && (
             <div className="text-sm">
               <div className="mb-2 text-muted-foreground">{route.distance_km} km · ~{route.est_minutes} min · v{route.version} ({route.reason})</div>
-              <RouteBlocks route={route} trafficAppts={trafficApptIds} label={(s) => { if (s.alert_id) return `🚨 Emergency (alert #${s.alert_id})`; const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return patients.find((p) => p.patient_id === a?.patient_id)?.full_name ?? `Appointment #${s.appointment_id}`; }} bookedAt={(s) => routeAppts.find((x) => x.appointment_id === s.appointment_id)?.scheduled_start.slice(11, 16) ?? null} />
+              <RouteBlocks route={route} trafficAppts={trafficApptIds} label={(s) => { if (s.alert_id) return `🚨 Emergency (alert #${s.alert_id})`; const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return patients.find((p) => p.patient_id === a?.patient_id)?.full_name ?? `Appointment #${s.appointment_id}`; }} bookedAt={(s) => { const a = routeAppts.find((x) => x.appointment_id === s.appointment_id); return a ? fmtTime(a.scheduled_start) : null; }} />
             </div>
           )}
         </section>

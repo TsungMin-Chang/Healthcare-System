@@ -9,9 +9,15 @@ const nextConfig: NextConfig = {
       },
     },
   },
-  // Forward /api/* to the FastAPI backend, so the browser never hits CORS.
+  // Forward /api/* (and /health) to the FastAPI backend, so the browser never hits CORS.
+  // Default: the team's local backend (docker-compose.aura.yml, plain HTTP on 127.0.0.1:8001).
+  // A hosted backend later: set BACKEND_URL=https://... in .env.local and restart `npm run dev`.
   async rewrites() {
-    return [{ source: "/api/:path*", destination: "http://localhost:8000/api/:path*" }];
+    const backend = process.env.BACKEND_URL ?? "http://127.0.0.1:8001";
+    return [
+      { source: "/api/:path*", destination: `${backend}/api/:path*` },
+      { source: "/health", destination: `${backend}/health` },
+    ];
   },
 };
 

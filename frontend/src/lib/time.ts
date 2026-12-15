@@ -11,3 +11,6 @@ export const fmtDateTime = (iso?: string | null) =>
 
 /** A date ("2026-12-16") and a time ("09:40") as an ISO time in Taipei. */
 export const tpeIso = (date: string, hhmm: string) => `${date}T${hhmm}:00+08:00`;
+
+/** "2026-12-16" in Taipei. */
+export const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ }) : "–");

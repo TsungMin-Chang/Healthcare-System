@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { CARE_TYPES } from "@/lib/modality";
 import type { DiagnosisStatus, DiagnosisTimeline, Modality, PatientRead } from "@/lib/types";
+import { fmtDate } from "@/lib/time";
 
 const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime()) / (365.25 * 24 * 3600 * 1000));
 
@@ -111,7 +112,7 @@ export default function PatientTimelinePage() {
           <b>#{p.patient_id} {p.full_name}</b> · age {age(p.birth_date)}
           {age(p.birth_date) < 18 && " (minor: records kept until 7 years after turning 18)"}
           {p.guardian_name && ` · guardian ${p.guardian_name}`}
-          {p.identity_verified_at && ` · identity verified ${p.identity_verified_at.slice(0, 10)}`}
+          {p.identity_verified_at && ` · identity verified ${fmtDate(p.identity_verified_at)}`}
           <div className="mt-2"><ShowGraph type="patient" id={p.patient_id} label="Show this patient in the graph" /></div>
         </div>
       )}
