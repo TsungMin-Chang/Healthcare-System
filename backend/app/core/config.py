@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     # --- evidence file store and backups (RD-003, DM-009, DM-011)
     evidence_dir: Path = Path("/data/evidence")
     backup_dir: Path = Path("/data/backups")
+    # DM-009: pg_dump reads every table, so it needs the database owner. Unset = POSTGRES_URI (online
+    # that is Supabase's `postgres`); set it when the API connects as the restricted role (RD-009).
+    backup_postgres_uri: SecretStr | None = None
     evidence_max_bytes: int = 500 * 1024 * 1024
     # DM-011: AES-256 key (64 hex characters) for evidence files at rest, and the id stored
     # with each file (`evidence_file.encryption_key_id`) so the key can be rotated later.
@@ -88,7 +91,7 @@ class Settings(BaseSettings):
     tdx_client_secret: SecretStr | None = None
     backup_hour: int = Field(default=2, ge=0, le=23)
 
-    @field_validator("neo4j_database", "neo4j_query_api_url", mode="before")
+    @field_validator("neo4j_database", "neo4j_query_api_url", "backup_postgres_uri", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         """Docker Compose passes unset variables as empty strings."""

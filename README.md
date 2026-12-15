@@ -4,7 +4,7 @@ Backend for the 2026 Advanced Database Systems final project: a mobile healthcar
 with patrol cars, remote diagnosis, spatial routing and graph-based scheduling.
 
 * **PostgreSQL + PostGIS + pgRouting** is the system of record, online on **Supabase**. The schema
-  is written for PostgreSQL 16 or newer; the tests use PostgreSQL 16 + PostGIS 3.5 + pgRouting 3.8.
+  is written for PostgreSQL 16 or newer; the tests use PostgreSQL 17 (Supabase's version) + PostGIS 3.5 + pgRouting 3.8.
 * **Neo4j 5**, online on **Neo4j Aura**, is a read-only projection for relationship and
   scheduling queries. It is kept in sync by an outbox worker.
 * **FastAPI** backend (Python 3.12, Pydantic v2, SQLAlchemy 2 + psycopg 3, official neo4j driver).
@@ -22,7 +22,8 @@ Implemented:
   * the synthetic data seed (SY-005).
 
 The teammates' modules are merged in as well: spatial routing (SD), graph scheduling and booking (GFR,
-PAT, ADM), real-time traffic, dispatch and notifications (RT). An endpoint that is not built yet returns
+PAT, ADM), real-time traffic, dispatch and notifications (RT), and diagnosis management (DM: retention,
+destruction, signatures, privacy notices, backups and integrity checks). An endpoint that is not built yet returns
 `501 Not Implemented` with the requirement IDs it serves.
 
 Inputs: [`docs/2026 ADB Final Project Specifications.pdf`](docs/2026%20ADB%20Final%20Project%20Specifications.pdf),
@@ -77,7 +78,7 @@ aura`). `.env` needs:
 
   ```bash
   psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f design/schema_tables.sql       # 45 tables, triggers, logged read functions
-  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/20_reference_data.sql  # retention rules, processing purposes
+  psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/20_reference_data.sql  # retention rules, processing purposes, privacy notice v1
   POSTGRES_APP_PASSWORD=<password> psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/init/30_app_role.sql
   ```
 
@@ -95,6 +96,9 @@ aura`). `.env` needs:
   a separate step. Tested 2026-12-15 on a local copy of `main`'s schema with the demo data: the
   result matches a fresh `schema_tables.sql`, and the RD and SY tests pass on it. The shared
   Supabase already has everything these files add, so they are for other, older databases.
+  Diagnosis management adds `v2_dm_records.sql` (the `sign_diagnosis` and `evidence_storage`
+  functions, DM-004, DM-005, DM-010), then `20_reference_data.sql` again (privacy notice v1).
+  It was applied to the shared Supabase on 2026-12-15; Supabase already had notice v1.
 * **The seed loads only an empty database** and never changes existing data (see "Synthetic data").
 
 ### Road map and demo data
@@ -168,8 +172,8 @@ Optional services (Compose profiles):
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
-| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), TDX fetch every 5 min (RT-001). The backup, integrity and unsigned-record jobs are still placeholders that log a warning. |
-| `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 16 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. |
+| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), TDX fetch every 5 min (RT-001), the daily backup (`BACKUP_HOUR`, DM-009) and the evidence integrity check (03:00, DM-010). The unsigned-record job (DM-005) is still a placeholder that logs a warning; `GET /api/unsigned-diagnoses` lists them. |
+| `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 17 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. Requests run as the restricted API role (RD-009); the DM tests set up their data as the owner, and the backup test also restores a backup into a new database there. |
 | `powershell -File backend/tests/run_gfr_integration.ps1 [-Roads]` | Runs the GFR suite (booking, graph sync, dispatch, traffic, routes) on its own `test-db`, `test-neo4j` (in memory) and Mailpit, with the synthetic seed; removes them afterwards. `-Roads` also loads the road network (build it first with `python db/roads/osm_to_pgrouting.py`). |
 
 ### Neo4j Aura with the v2 Supabase database
@@ -382,7 +386,7 @@ test-db` so the next test run starts from the new schema.
 ├── docker-compose.yml          certs, backend; profiles: workers, seed, test (test-db, test-neo4j, tests)
 ├── .env.example                every setting, no real secrets
 ├── db/
-│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes)
+│   ├── init/20_reference_data.sql  reference data loaded after the schema (retention rules, purposes, privacy notice v1)
 │   ├── init/30_app_role.sql        the API's database role and its grants (RD-009)
 │   └── migrations/                 one-off changes for databases that already exist
 ├── design/                     data model (model.py generates schema_tables.sql + graph_schema.cypher)
@@ -645,7 +649,7 @@ Paths are relative to `/api`, except `/health`.
 | SY-005 | Synthetic data loading is a script. | `backend/scripts/seed_synthetic.py` (Compose service `seed`). |
 | DM-007 (sharing), RD-009 (`copy`) | The requirements never define a sharing/export feature, so no endpoint shares or copies a record. A `sharing` consent can be recorded and checked, but nothing uses it yet. | Needs a requirement first, e.g. `POST /diagnoses/{id}/exports`. |
 | SY-003 | TLS is infrastructure; only the evidence download is an endpoint. | `docker-compose.yml` (`certs` service, uvicorn `--ssl-*`), `scripts/dev_certs.py`, `core/config.py` (`sslmode=require` to Supabase), `neo4j+s://` to Neo4j Aura. Production needs a certificate from a real CA. |
-| DM-009 (restore) | The tested restore procedure is a script plus documentation. | `workers/jobs/backup.py` notes; restore script to be written. |
+| DM-009 (restore) | The tested restore procedure is a script plus documentation. | `backend/scripts/restore_backup.py` (see Notes, Backups), tested end to end by `tests/test_records_management.py`. |
 | RT-001 (incidents) | TDX incident news has no position, so only road speeds are imported; blocked roads come from RT-002 reports. | FR RT-001 allows a simpler feed for the demo. |
 | RT-011, RT-012 (push) | Notifications are pull-only (`GET /notifications`). Push (WebSocket/SSE) is not specified. | Add later if the demo needs it. |
 
@@ -663,5 +667,21 @@ Their effect on each requirement is summarised in the "Design status" section of
 * **Synthetic data only.** Never load real patients, real national IDs, or images or videos
   of real people. Evidence files and backups live in Docker volumes and are git-ignored. The
   only media in the repository are the generated test patterns in `backend/scripts/sample_media`.
-* **Backups:** the backup job will need a PostgreSQL 16 `pg_dump` (Debian's default client
-  is 15). Add the PGDG apt repository to the image, or run the job from the database image.
+* **Backups (DM-009):** the scheduler's daily job (or `POST /api/backups`, which runs it after
+  answering 202) writes one `.tar` to the `backup_data` volume: `pg_dump` of the `public` schema and
+  the extensions' schema, plus the evidence files as stored (still encrypted). `backup_log` gets one
+  row when it ends (append-only), and a PostgreSQL advisory lock keeps two backups from overlapping.
+  The image installs PostgreSQL 17's `pg_dump` from the PGDG repository: it must be at least the
+  server's version (Supabase runs 17). `pg_dump` connects as the owner: `BACKUP_POSTGRES_URI`, or
+  `POSTGRES_URI` when that is empty. Supabase also keeps its own daily backups of the database, but
+  not of the evidence files. To restore into a new database, and copy the evidence files back:
+
+  ```powershell
+  docker compose exec backend python scripts/restore_backup.py --target-uri "postgresql://<user>:<password>@<host>:5432/healthcare_restore"
+  ```
+
+  It checks the file against the checksum in `backup_log`, refuses the live database, creates the
+  named one (the user needs CREATEDB, on PostgreSQL 17 or newer), loads the dump, puts the extensions'
+  schema on its search path (Supabase keeps PostGIS in `extensions`), copies the missing evidence
+  files back and counts rows. Checked 2026-12-15 with a read-only dump of the shared Supabase restored
+  into a local PostgreSQL 17: all 47 tables and their rows matched. `--archive` and `--checksum` restore a file when `backup_log` is gone with the database.

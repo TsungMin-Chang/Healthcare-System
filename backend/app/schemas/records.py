@@ -27,6 +27,7 @@ class ExpiringRecord(ApiModel):
     record_type: RecordType
     record_id: int
     patient_id: int
+    patient_name: str
     file_type: EvidenceFileType | None = None
     retention_until: date
     days_left: int
@@ -155,6 +156,14 @@ class NoticeAckRead(ApiModel):
 
 
 # ---------------------------------------------------------------- backups (DM-009)
+class BackupStarted(ApiModel):
+    """The answer to POST /backups. The backup runs after it; GET /backups lists it once it has finished
+    (backup_log is append-only, so a backup gets its row only when it ends)."""
+
+    status: Literal[BackupStatus.running] = BackupStatus.running
+    requested_at: AwareDatetime
+
+
 class BackupRead(ApiModel):
     backup_id: int
     started_at: AwareDatetime

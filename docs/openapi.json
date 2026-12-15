@@ -7795,7 +7795,7 @@
           "Records management"
         ],
         "summary": "Approve or reject a destruction request; approval destroys the record",
-        "description": "Approval deletes the stored file and the rows and writes `destruction_log` (IDs, hash,\nmethod, approver; no clinical content) in one transaction.\n\n**Requirements:** DM-003, DM-004\n\n**Roles:** custodian",
+        "description": "Approval deletes the rows and writes `destruction_log` (IDs, hash, method, approver; no clinical\ncontent) in one transaction, then deletes the stored files.\n\n**Requirements:** DM-003, DM-004\n\n**Roles:** custodian",
         "operationId": "decide_destruction_request",
         "security": [
           {
@@ -8514,6 +8514,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -8651,7 +8661,7 @@
         "tags": [
           "Records management"
         ],
-        "summary": "Backup history: time, size, checksum and status",
+        "summary": "Finished backups, newest first: start and end time, size, checksum and status",
         "description": "**Requirements:** DM-009\n\n**Roles:** admin, custodian",
         "operationId": "list_backups",
         "security": [
@@ -8752,8 +8762,8 @@
         "tags": [
           "Records management"
         ],
-        "summary": "Start a backup of the database and the evidence store now (the daily job runs it automatically)",
-        "description": "**Requirements:** DM-009\n\n**Roles:** admin",
+        "summary": "Start a backup of the database and the evidence store now; the daily job also runs it",
+        "description": "It runs after this answer (a dump can take minutes) and appears in GET /backups when it has\nfinished, as `ok` or `failed`. 409 while another backup is running.\n\n**Requirements:** DM-009\n\n**Roles:** admin",
         "operationId": "start_backup",
         "security": [
           {
@@ -8766,7 +8776,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BackupRead"
+                  "$ref": "#/components/schemas/BackupStarted"
                 }
               }
             }
@@ -16855,6 +16865,27 @@
         ],
         "title": "BackupRead"
       },
+      "BackupStarted": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "running",
+            "title": "Status",
+            "default": "running"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requested_at"
+        ],
+        "title": "BackupStarted",
+        "description": "The answer to POST /backups. The backup runs after it; GET /backups lists it once it has finished\n(backup_log is append-only, so a backup gets its row only when it ends)."
+      },
       "BackupStatus": {
         "type": "string",
         "enum": [
@@ -20694,6 +20725,10 @@
             "type": "integer",
             "title": "Patient Id"
           },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
           "file_type": {
             "anyOf": [
               {
@@ -20730,6 +20765,7 @@
           "record_type",
           "record_id",
           "patient_id",
+          "patient_name",
           "retention_until",
           "days_left"
         ],

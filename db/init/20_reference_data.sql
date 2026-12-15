@@ -44,3 +44,21 @@ INSERT INTO processing_purpose (purpose_code, description, lawful_basis) VALUES
   ('records_management', 'Retention, integrity checks and destruction of records by the custodian',
                          'PDPA Art. 6(1)(1): required by law (Medical Care Act Art. 70)')
 ON CONFLICT (purpose_code) DO NOTHING;
+
+-- ---------------------------------------------------------------- privacy notice (DM-008)
+-- Version 1, which patients acknowledge when they register (POST /api/patients names the version).
+-- Dated before every synthetic registration. Later versions are published with POST
+-- /api/privacy-notices and are never edited.
+INSERT INTO privacy_notice (notice_version, body, published_at) VALUES (1, $notice$Privacy notice (version 1) - synthetic demo system
+
+Purpose: we collect your personal and medical data to schedule hospital appointments, home visits and
+remote consultations,
+to keep your medical record, and to dispatch patrol cars in emergencies.
+Data categories: identity and contact details, home location, appointments, diagnoses, prescriptions,
+and images or videos you or your doctor upload with your consent.
+Use: only the care team treating you can see your clinical records; every access is logged.
+Retention: medical records are kept for at least 7 years, or until 7 years after a minor turns 18.
+Your rights: you may ask to see or copy your records, ask for corrections, and withdraw consents for
+recording and sharing at any time (Personal Data Protection Act, Art. 3).$notice$,
+  TIMESTAMPTZ '2015-01-01 00:00:00+08')
+ON CONFLICT (notice_version) DO NOTHING;

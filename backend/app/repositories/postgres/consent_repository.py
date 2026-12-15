@@ -94,3 +94,23 @@ class ConsentRepository(PostgresRepository):
                 {"code": purpose_code},
             ).scalar_one()
         )
+
+    # ---------------------------------------------------------------- processing purposes (DM-006)
+    def list_purposes(self) -> list[Row]:
+        """All processing purposes with their lawful basis."""
+        return list(
+            self.session.execute(
+                text("SELECT purpose_code, description, lawful_basis, updated_at FROM processing_purpose ORDER BY purpose_code")
+            )
+        )
+
+    def insert_purpose(self, purpose_code: str, description: str, lawful_basis: str) -> Row:
+        """A new purpose; a repeated code raises IntegrityError (the primary key)."""
+        return self.session.execute(
+            text(
+                "INSERT INTO processing_purpose (purpose_code, description, lawful_basis)"
+                " VALUES (:purpose_code, :description, :lawful_basis)"
+                " RETURNING purpose_code, description, lawful_basis, updated_at"
+            ),
+            {"purpose_code": purpose_code, "description": description, "lawful_basis": lawful_basis},
+        ).one()

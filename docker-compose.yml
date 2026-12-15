@@ -29,6 +29,7 @@ x-backend-env: &backend-env
   EVIDENCE_DIR: /data/evidence
   EVIDENCE_ENCRYPTION_KEY: ${EVIDENCE_ENCRYPTION_KEY:?set EVIDENCE_ENCRYPTION_KEY in .env}
   BACKUP_DIR: /data/backups
+  BACKUP_POSTGRES_URI: ${BACKUP_POSTGRES_URI:-}   # DM-009 pg_dump as the owner; empty = POSTGRES_URI
   EMERGENCY_PHONE: ${EMERGENCY_PHONE:-03-5326151}               # RT-005
   ETA_CHANGE_NOTIFY_MINUTES: ${ETA_CHANGE_NOTIFY_MINUTES:-15}   # RT-011
   TDX_CLIENT_ID: ${TDX_CLIENT_ID:-}
@@ -173,7 +174,7 @@ services:
   # fresh database. Reachable only inside the Compose network and holding only test rows, so it and
   # test-neo4j are the only connections without TLS. The tests never see the online databases' settings.
   test-db:
-    image: pgrouting/pgrouting:16-3.5-3.8.0
+    image: pgrouting/pgrouting:17-3.5-3.8.0   # PostgreSQL 17, as on Supabase
     profiles: ["test"]
     restart: "no"
     command: ["postgres", "-c", "timezone=${APP_TIMEZONE:-Asia/Taipei}", "-c", "log_timezone=${APP_TIMEZONE:-Asia/Taipei}"]
@@ -234,6 +235,8 @@ services:
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Taipei}
       TZ: ${APP_TIMEZONE:-Asia/Taipei}
       TEST_POSTGRES_URI: postgresql://healthcare_app:test-only-app@test-db:5432/healthcare?sslmode=disable
+      # The owner, only for what the role may not do: the backup's pg_dump and its restore test (DM-009).
+      TEST_OWNER_POSTGRES_URI: postgresql://healthcare:test-only@test-db:5432/healthcare?sslmode=disable
     volumes:
       - ./backend:/app
     depends_on:

@@ -21,8 +21,8 @@ its patrol area; the images are generated colour bars and the videos are ffmpeg 
 (scripts/sample_media). National ID hashes are left empty.
 
 What the data covers (SY-005 and the demo queries); `--check` verifies each item:
-* reference data: a privacy notice (the retention rules and processing purposes come from
-  db/init/20_reference_data.sql), specialties with required equipment types;
+* reference data: specialties with required equipment types (the retention rules, processing
+  purposes and privacy notice v1 come from db/init/20_reference_data.sql);
 * four patrol areas and three practice areas in Hsinchu City, with the hospital (one, where all
   doctors work), depots and homes;
 * 40 patients across the areas, including minors with guardians, elderly patients and one who moved;
@@ -181,19 +181,6 @@ CONDITIONS: list[tuple[str, str, str, str, str, list[tuple[str, str, str, int]],
      "Grade 1 sprain; walks without help.", "Rest, ice, compression and elevation.", [("Ibuprofen 400 mg", "1 tablet", "three times a day", 5)], True),
 ]
 
-PRIVACY_NOTICE = """Privacy notice (version 1) - synthetic demo system
-
-Purpose: we collect your personal and medical data to schedule hospital appointments, home visits and
-remote consultations,
-to keep your medical record, and to dispatch patrol cars in emergencies.
-Data categories: identity and contact details, home location, appointments, diagnoses, prescriptions,
-and images or videos you or your doctor upload with your consent.
-Use: only the care team treating you can see your clinical records; every access is logged.
-Retention: medical records are kept for at least 7 years, or until 7 years after a minor turns 18.
-Your rights: you may ask to see or copy your records, ask for corrections, and withdraw consents for
-recording and sharing at any time (Personal Data Protection Act, Art. 3)."""
-
-
 # ---------------------------------------------------------------- helpers
 def years_before(day: date, years: int) -> date:
     try:
@@ -351,20 +338,16 @@ class Seeder:
 
     # ---- steps
     def reference_data(self) -> None:
-        """privacy_notice v1, specialty (retention rules and processing purposes come from db/init)."""
-        self.run(
-            "INSERT INTO privacy_notice (notice_version, body, published_at) VALUES (1, :b, :p)"
-            " ON CONFLICT (notice_version) DO NOTHING",
-            {"b": PRIVACY_NOTICE, "p": self.now - timedelta(days=8 * 365)},
-        )
+        """specialty (retention rules, processing purposes and privacy notice v1 come from db/init)."""
         self.run(
             "INSERT INTO specialty (specialty_code, name, required_equipment_type) VALUES (:c, :n, :e)",
             [{"c": code, "n": name, "e": equipment} for code, name, equipment in SPECIALTIES],
         )
         missing = self.one("SELECT count(*) FROM (VALUES ('clinical_record'), ('telemedicine'), ('recording')) v(p)"
                            " WHERE NOT EXISTS (SELECT 1 FROM processing_purpose WHERE purpose_code = v.p)")
+        missing += 0 if self.one("SELECT count(*) FROM privacy_notice WHERE notice_version = 1") else 1
         if missing:
-            raise RuntimeError("processing purposes are missing: apply db/init/20_reference_data.sql first")
+            raise RuntimeError("processing purposes or privacy notice v1 missing: apply db/init/20_reference_data.sql first")
 
     def places(self) -> None:
         """area polygons (patrol + practice), location points for the hospital and the depots."""
