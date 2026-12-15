@@ -2,7 +2,9 @@
 
 Requirements: DM-001, DM-002, DM-003, DM-004, DM-012
 
-The `block_early_delete` trigger refuses deletes before `retention_until`.
+The `block_early_delete` trigger refuses deletes before `retention_until`, and when there is none
+(DM-003): an evidence file follows its own date, set by the `evidence_retention` trigger.
+Where the files are stored comes from evidence_storage_repository.py (RD-009).
 """
 
 from datetime import date
@@ -29,9 +31,7 @@ class RetentionRepository(PostgresRepository):
             "WHERE d.retention_until BETWEEN current_date AND current_date + CAST(:days AS int) "
             "UNION ALL "
             "SELECT 'evidence', e.evidence_id, COALESCE(d.patient_id, a.patient_id), "
-            "p.full_name, e.file_type, "
-            "COALESCE(e.retention_until, d.retention_until), "
-            "COALESCE(e.retention_until, d.retention_until) - current_date, "
+            "p.full_name, e.file_type, e.retention_until, e.retention_until - current_date, "
             "dr.request_id "
             "FROM evidence_file e "
             "LEFT JOIN diagnosis d ON d.diagnosis_id = e.diagnosis_id "
@@ -40,8 +40,7 @@ class RetentionRepository(PostgresRepository):
             "LEFT JOIN destruction_request dr "
             "ON dr.evidence_id = e.evidence_id AND dr.status = 'pending' "
             "WHERE e.deleted_at IS NULL "
-            "AND COALESCE(e.retention_until, d.retention_until) "
-            "BETWEEN current_date AND current_date + CAST(:days AS int) "
+            "AND e.retention_until BETWEEN current_date AND current_date + CAST(:days AS int) "
             "ORDER BY days_left"
         )
         return list(self.session.execute(sql, {"days": days}).all())
@@ -88,23 +87,18 @@ class RetentionRepository(PostgresRepository):
         """The record's retention state; under_retention is TRUE if it (or one of its files) cannot be deleted yet."""
         if record_type == "diagnosis":
             sql = text(
-                "SELECT d.diagnosis_id AS record_id, d.retention_until, "
-                "d.record_hash AS file_sha256, NULL AS storage_uri, "
+                "SELECT d.diagnosis_id AS record_id, d.retention_until, d.record_hash AS file_sha256, "
                 "(d.retention_until IS NULL OR d.retention_until > current_date "
                 "OR EXISTS (SELECT 1 FROM evidence_file e WHERE e.diagnosis_id = d.diagnosis_id "
-                "AND e.retention_until > current_date)) AS under_retention "
+                "AND (e.retention_until IS NULL OR e.retention_until > current_date))) AS under_retention "
                 "FROM diagnosis d "
                 "WHERE d.diagnosis_id = :record_id"
             )
         else:
             sql = text(
-                "SELECT e.evidence_id AS record_id, "
-                "COALESCE(e.retention_until, d.retention_until) AS retention_until, "
-                "e.sha256 AS file_sha256, e.storage_uri, "
-                "(COALESCE(e.retention_until, d.retention_until) IS NULL "
-                "OR COALESCE(e.retention_until, d.retention_until) > current_date) AS under_retention "
+                "SELECT e.evidence_id AS record_id, e.retention_until, e.sha256::text AS file_sha256, "
+                "(e.retention_until IS NULL OR e.retention_until > current_date) AS under_retention "
                 "FROM evidence_file e "
-                "LEFT JOIN diagnosis d ON d.diagnosis_id = e.diagnosis_id "
                 "WHERE e.evidence_id = :record_id AND e.deleted_at IS NULL"
             )
         return self.session.execute(sql, {"record_id": record_id}).first()
@@ -163,26 +157,15 @@ class RetentionRepository(PostgresRepository):
         self.session.execute(sql, params)
 
     def list_diagnosis_evidence(self, diagnosis_id: int) -> list[Row]:
+        """Every file of the diagnosis, soft-deleted ones included: destruction removes them all."""
         sql = text(
-            "SELECT evidence_id, sha256, storage_uri "
-            "FROM evidence_file "
-            "WHERE diagnosis_id = :diagnosis_id"
+            "SELECT evidence_id, sha256::text AS sha256 FROM evidence_file "
+            "WHERE diagnosis_id = :diagnosis_id ORDER BY evidence_id"
         )
         return list(self.session.execute(sql, {"diagnosis_id": diagnosis_id}).all())
 
     def delete_evidence(self, evidence_id: int) -> None:
-        # A file without its own date inherits the diagnosis date (same rule as DM-002),
-        # so the block_early_delete trigger accepts the delete.
-        inherit = text(
-            "UPDATE evidence_file e "
-            "SET retention_until = d.retention_until "
-            "FROM diagnosis d "
-            "WHERE e.evidence_id = :evidence_id AND e.retention_until IS NULL "
-            "AND d.diagnosis_id = e.diagnosis_id"
-        )
-        delete = text("DELETE FROM evidence_file WHERE evidence_id = :evidence_id")
-        self.session.execute(inherit, {"evidence_id": evidence_id})
-        self.session.execute(delete, {"evidence_id": evidence_id})
+        self.session.execute(text("DELETE FROM evidence_file WHERE evidence_id = :evidence_id"), {"evidence_id": evidence_id})
 
     def delete_diagnosis(self, diagnosis_id: int) -> None:
         sql = text("DELETE FROM diagnosis WHERE diagnosis_id = :diagnosis_id")

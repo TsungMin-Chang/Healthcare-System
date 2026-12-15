@@ -1,7 +1,7 @@
 """PostgreSQL repository for diagnosis signatures (DM-005).
 
-Reads and writes only the signature columns of `diagnosis`:
-record_hash, signature_type, doctor_signature, signed_at.
+Reads only the signature columns of `diagnosis`. Signing goes through the `sign_diagnosis`
+function: the record hash covers clinical columns that the API's role may not read (RD-009).
 """
 
 from sqlalchemy import Row, text
@@ -22,18 +22,7 @@ class SignatureRepository(PostgresRepository):
         return self.session.execute(sql, {"diagnosis_id": diagnosis_id}).first()
 
     def sign(self, diagnosis_id: int, signature_type: str, signature: str) -> Row:
-        sql = text(
-            "UPDATE diagnosis "
-            "SET record_hash = encode(sha256(convert_to(concat_ws('|', "
-            "        diagnosis_id, patient_id, doctor_id, appointment_id, modality, "
-            "        diagnosed_at, symptoms, icd10_code, disease_name, summary, "
-            "        treatment, status, identity_check_method), 'UTF8')), 'hex'), "
-            "    signature_type = :signature_type, "
-            "    doctor_signature = :signature, "
-            "    signed_at = now() "
-            "WHERE diagnosis_id = :diagnosis_id "
-            "RETURNING diagnosis_id, record_hash, signature_type, signed_at"
-        )
+        sql = text("SELECT * FROM sign_diagnosis(:diagnosis_id, :signature_type, :signature)")
         params = {"diagnosis_id": diagnosis_id, "signature_type": signature_type, "signature": signature}
         return self.session.execute(sql, params).one()
 

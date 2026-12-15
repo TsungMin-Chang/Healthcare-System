@@ -1,33 +1,29 @@
-"""Records compliance (DM-001 ... DM-012): retention, destruction, signatures, privacy, backups, integrity."""
+"""Records compliance (DM-001 ... DM-012): retention, destruction, signatures, privacy notices and
+integrity checks. Backups (DM-009): backup_service.py. Evidence upload and download (DM-010, DM-011):
+evidence_service.py, with the store in app/core/storage.py."""
 
-from datetime import UTC, datetime
-import hashlib
 import logging
-import os
-import subprocess
-import tarfile
-import tempfile
-from pathlib import Path
-from typing import BinaryIO
+from datetime import UTC, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.audit import AuditContext
 from app.core.config import Settings
+from app.core.database import set_audit_context
 from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import Principal
-from app.core.storage import EvidenceMismatch, EvidenceMissing, EvidenceStore, EvidenceTooLarge
-from app.repositories.postgres.backup_repository import BackupRepository
+from app.core.storage import EvidenceStore, FileMissing, IntegrityMismatch, StoreNotConfigured
 from app.repositories.postgres.consent_repository import ConsentRepository
 from app.repositories.postgres.evidence_repository import EvidenceRepository
+from app.repositories.postgres.evidence_storage_repository import EvidenceStorageRepository
+from app.repositories.postgres.patient_repository import PatientRepository
 from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.retention_repository import RetentionRepository
 from app.repositories.postgres.signature_repository import SignatureRepository
 from app.schemas.common import Page, PageQuery
-from app.schemas.diagnosis import ConsentStatus, ConsentStatusQuery
-from app.schemas.enums import BackupStatus, DestructionStatus, IntegrityStatus, Role
+from app.schemas.enums import DestructionStatus, IntegrityStatus, Role
 from app.schemas.records import (
-    BackupRead,
     DestructionDecision,
     DestructionLogRead,
     DestructionRequestCreate,
@@ -51,6 +47,7 @@ from app.schemas.records import (
 )
 
 log = logging.getLogger(__name__)
+
 
 class RecordsService:
     def __init__(self, session: Session, settings: Settings) -> None:
@@ -113,23 +110,6 @@ class RecordsService:
             )
         return ProcessingPurposeRead.model_validate(row)
 
-    def consent_status(self, patient_id: int, query: ConsentStatusQuery, principal: Principal) -> ConsentStatus:
-        """DM-007: does an active consent cover this scope? Read-only, so no commit."""
-        if principal.role == Role.patient and principal.patient_id != patient_id:
-            raise ApiError(403, "forbidden", "Patients may only check their own consents.")
-        repo = ConsentRepository(self._session)
-        if not repo.patient_exists(patient_id):
-            raise NotFound("Patient", patient_id)
-        row = repo.active_consent(patient_id, query.consent_type.value, query.appointment_id)
-        return ConsentStatus(
-            patient_id = patient_id,
-            consent_type = query.consent_type,
-            appointment_id = query.appointment_id,
-            active = row is not None,
-            consent_id = row.consent_id if row is not None else None,
-            checked_at = datetime.now(UTC),
-        )
-
     def list_privacy_notices(self) -> list[PrivacyNoticeRead]:
         """DM-008: every published version, newest first. Read-only, so no commit."""
         rows = PrivacyRepository(self._session).list_notices()
@@ -160,7 +140,7 @@ class RecordsService:
         """DM-008: store which notice version the patient saw, and when (database time)."""
         if principal.role == Role.patient and principal.patient_id != patient_id:
             raise ApiError(403, "forbidden", "Patients may only acknowledge notices for themselves.")
-        if not ConsentRepository(self._session).patient_exists(patient_id):
+        if PatientRepository(self._session).get(patient_id) is None:
             raise NotFound("Patient", patient_id)
         repo = PrivacyRepository(self._session)
         if repo.get_notice(body.notice_version) is None:
@@ -174,7 +154,7 @@ class RecordsService:
         self._session.commit()
         return NoticeAckRead.model_validate(row)
 
-        # ------------------------------------------------------------ destruction (DM-003, DM-004)
+    # ------------------------------------------------------------ destruction (DM-003, DM-004)
     def list_destruction_requests(self, filters: DestructionRequestFilter) -> Page[DestructionRequestRead]:
         repo = RetentionRepository(self._session)
         status = filters.status.value if filters.status else None
@@ -210,8 +190,11 @@ class RecordsService:
         self._session.commit()
         return self.get_destruction_request(request_id)
 
-    def decide_destruction(self, request_id: int, body: DestructionDecision, principal: Principal) -> DestructionRequestRead:
-        """DM-003 / DM-004: on approval delete the stored file, then the rows, and write destruction_log."""
+    def decide_destruction(self, request_id: int, body: DestructionDecision, ctx: AuditContext) -> DestructionRequestRead:
+        """DM-003 / DM-004: on approval delete the rows and write destruction_log in one transaction, then
+        the stored files. The deletions are logged in access_log under the custodian (RD-009)."""
+        set_audit_context(self._session, ctx)
+        principal = ctx.principal
         repo = RetentionRepository(self._session)
         request = repo.get_request(request_id, for_update=True)
         if request is None:
@@ -232,26 +215,39 @@ class RecordsService:
             raise Conflict("under_retention", f"{request.record_type} {request.record_id} is still under retention.")
 
         repo.set_request_status(request_id, DestructionStatus.approved.value, principal.user_id)
-        self._destroy(repo, request.record_type, record, principal.user_id)
+        files = self._destroy(repo, request.record_type, record, principal.user_id)
         repo.set_request_status(request_id, DestructionStatus.done.value, principal.user_id)
         self._session.commit()  # rows deleted + destruction_log written in one transaction
+        self._delete_files(files)
         return self.get_destruction_request(request_id)
 
-    def _destroy(self, repo: RetentionRepository, record_type: str, record, approved_by: int) -> None:
-        """DM-004: delete the stored file(s) first, then the rows; log only IDs and hashes."""
-        store = EvidenceStore(self._settings.evidence_dir)
+    def _destroy(self, repo: RetentionRepository, record_type: str, record, approved_by: int) -> list[str]:
+        """DM-004: delete the rows and log only IDs and hashes. Returns the stored files to delete once
+        this is committed, so a rollback never leaves rows whose files are gone."""
         if record_type == "evidence":
-            store.delete(record.storage_uri)
+            files = EvidenceStorageRepository(self._session).locations([record.record_id])
             repo.delete_evidence(record.record_id)
             repo.insert_log("evidence", record.record_id, record.file_sha256, approved_by, "file_and_row_deleted")
-            return
+            return files
         # A diagnosis takes its evidence files with it (evidence_file.diagnosis_id is a FK).
-        for evidence in repo.list_diagnosis_evidence(record.record_id):
-            store.delete(evidence.storage_uri)
-            repo.delete_evidence(evidence.evidence_id)
-            repo.insert_log("evidence", evidence.evidence_id, evidence.sha256, approved_by, "file_and_row_deleted")
+        evidence = repo.list_diagnosis_evidence(record.record_id)
+        files = EvidenceStorageRepository(self._session).locations([row.evidence_id for row in evidence])
+        for row in evidence:
+            repo.delete_evidence(row.evidence_id)
+            repo.insert_log("evidence", row.evidence_id, row.sha256, approved_by, "file_and_row_deleted")
         repo.delete_diagnosis(record.record_id)
         repo.insert_log("diagnosis", record.record_id, record.file_sha256, approved_by, "row_deleted")
+        return files
+
+    def _delete_files(self, storage_uris: list[str]) -> None:
+        """After the commit: a file that cannot be removed is reported, not raised (its rows are gone,
+        and it stays encrypted); remove it by hand."""
+        store = EvidenceStore.from_settings(self._settings)
+        for storage_uri in storage_uris:
+            try:
+                store.delete(storage_uri)
+            except OSError:
+                log.exception("destruction: could not delete the stored file %s; remove it by hand", storage_uri)
 
     def list_destruction_logs(self, page: PageQuery) -> Page[DestructionLogRead]:
         repo = RetentionRepository(self._session)
@@ -263,76 +259,31 @@ class RecordsService:
             offset=page.offset,
         )
 
-    # ------------------------------------------------------------ evidence security (DM-010, DM-011)
-    def _evidence_store(self) -> EvidenceStore:
-        return EvidenceStore(self._settings.evidence_dir, self._settings.jwt_secret.get_secret_value())
-
-    def _check_file(self, row) -> tuple[IntegrityStatus, str | None, bytes | None]:
-        """Decrypt and re-hash one stored file: (status, actual_sha256, plaintext)."""
-        try:
-            data = self._evidence_store().read_verified(row.storage_uri, row.encryption_key_id, row.sha256)
-        except EvidenceMissing:
-            return IntegrityStatus.missing, None, None
-        except EvidenceMismatch as exc:
-            return IntegrityStatus.mismatch, exc.actual_sha256, None
-        return IntegrityStatus.ok, row.sha256, data
-
+    # ------------------------------------------------------------ integrity (DM-010)
     def verify_integrity(self, evidence_id: int) -> IntegrityCheckRead:
-        """DM-010: re-hash the stored file; update integrity_status / last_verified_at."""
-        repo = EvidenceRepository(self._session)
-        row = repo.get_stored(evidence_id)
+        """DM-010: decrypt and re-hash the stored file; record integrity_status and last_verified_at."""
+        row = EvidenceStorageRepository(self._session).get_active(evidence_id)
         if row is None:
             raise NotFound("evidence_file", evidence_id)
-        status, actual_sha256, _ = self._check_file(row)
-        verified_at = repo.set_integrity(evidence_id, status.value)
+        try:
+            status = check_file(EvidenceStore.from_settings(self._settings), row)
+        except StoreNotConfigured as exc:
+            raise ApiError(503, "storage_not_configured", str(exc)) from None
+        EvidenceRepository(self._session).set_integrity(evidence_id, status.value)
         self._session.commit()
         return IntegrityCheckRead(
             evidence_id=evidence_id,
             expected_sha256=row.sha256,
-            actual_sha256=actual_sha256,
+            actual_sha256=row.sha256 if status == IntegrityStatus.ok else None,
             integrity_status=status,
-            verified_at=verified_at,
+            verified_at=datetime.now(UTC),
         )
 
-    def store_evidence(
-        self, file: BinaryIO, file_type: str, mime_type: str | None, captured_at: datetime, uploaded_by: int,
-        diagnosis_id: int | None = None, appointment_id: int | None = None,
-    ) -> int:
-        """For the RD upload routes: hash (DM-010), encrypt and store (DM-011), save metadata. Returns evidence_id."""
-        store = self._evidence_store()
-        try:
-            stored = store.put(file, self._settings.evidence_max_bytes)
-        except EvidenceTooLarge as exc:
-            raise ApiError(413, "file_too_large", str(exc)) from None
-        try:
-            evidence_id = EvidenceRepository(self._session).insert(
-                diagnosis_id, appointment_id, uploaded_by, file_type, stored.storage_uri, stored.sha256,
-                stored.size_bytes, mime_type, captured_at, stored.encryption_key_id,
-            )
-            self._session.commit()
-        except Exception:
-            self._session.rollback()
-            store.delete(stored.storage_uri)  # no row, so no orphan file
-            raise
-        return evidence_id
-
-    def read_evidence(self, evidence_id: int) -> tuple[bytes, str | None]:
-        """For the RD download route: decrypt and verify before serving (DM-010, DM-011). Returns (bytes, mime_type)."""
-        repo = EvidenceRepository(self._session)
-        row = repo.get_stored(evidence_id)
-        if row is None:
-            raise NotFound("evidence_file", evidence_id)
-        status, _, data = self._check_file(row)
-        repo.set_integrity(evidence_id, status.value)
-        self._session.commit()
-        if status == IntegrityStatus.missing:
-            raise Conflict("integrity_missing", f"Evidence file {evidence_id} is missing from the store.")
-        if status == IntegrityStatus.mismatch:
-            raise Conflict("integrity_mismatch", f"Evidence file {evidence_id} does not match its SHA-256 hash.")
-        return data, row.mime_type
-   
     # ---------------------------------------------------------------- signatures (DM-005)
-    def sign_diagnosis(self, diagnosis_id: int, body: SignatureCreate, principal: Principal) -> SignatureRead:
+    def sign_diagnosis(self, diagnosis_id: int, body: SignatureCreate, ctx: AuditContext) -> SignatureRead:
+        """Signing changes the record, so it is logged as an edit under the signer (RD-009)."""
+        set_audit_context(self._session, ctx)
+        principal = ctx.principal
         repo = SignatureRepository(self._session)
         row = repo.get_signature_state(diagnosis_id)
         if row is None:
@@ -362,67 +313,13 @@ class RecordsService:
         rows = SignatureRepository(self._session).list_unsigned(doctor_id, query.overdue_only)
         return [UnsignedDiagnosis.model_validate(r._mapping) for r in rows]
 
-    # ------------------------------------------------------------ backups (DM-009)
-    def list_backups(self, page: PageQuery) -> Page[BackupRead]:
-        repo = BackupRepository(self._session)
-        rows = repo.list_page(page.limit, page.offset)
-        return Page[BackupRead](
-            items=[BackupRead.model_validate(row._mapping) for row in rows],
-            total=repo.count(),
-            limit=page.limit,
-            offset=page.offset,
-        )
 
-    def run_backup(self) -> BackupRead:
-        """DM-009: pg_dump + copy of the evidence store, in one .tar file in BACKUP_DIR, logged in backup_log."""
-        repo = BackupRepository(self._session)
-        if repo.running_exists():
-            raise Conflict("backup_running", "Another backup is still running.")
-        stamp = datetime.now(self._settings.tz).strftime("%Y%m%d_%H%M%S")
-        target = self._settings.backup_dir / f"backup_{stamp}.tar"
-        row = repo.start(target.as_uri())
-        self._session.commit()  # other callers now see 'running'
-
-        try:
-            size_bytes, checksum = self._write_backup(target)
-        except Exception:
-            log.exception("backup %s failed", row.backup_id)
-            target.unlink(missing_ok=True)
-            row = repo.finish(row.backup_id, BackupStatus.failed.value, None, None)
-        else:
-            row = repo.finish(row.backup_id, BackupStatus.ok.value, size_bytes, checksum)
-        self._session.commit()
-        return BackupRead.model_validate(row._mapping)
-
-    def _write_backup(self, target: Path) -> tuple[int, str]:
-        """Write database.dump (pg_dump custom format) and evidence/ into target. Returns (size, sha256)."""
-        s = self._settings
-        target.parent.mkdir(parents=True, exist_ok=True)
-        env = {
-            **os.environ,
-            "PGPASSWORD": s.postgres_password.get_secret_value(),
-            "PGSSLMODE": s.postgres_sslmode,
-        }
-        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-            dump = Path(tmp) / "database.dump"
-            result = subprocess.run(
-                [
-                    "pg_dump", "--format=custom",
-                    "--host", s.postgres_host, "--port", str(s.postgres_port),
-                    "--username", s.postgres_user, "--dbname", s.postgres_db,
-                    "--file", str(dump),
-                ],
-                env=env, capture_output=True, text=True, timeout=3600,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"pg_dump failed: {result.stderr.strip()}")
-            with tarfile.open(target, "w") as tar:
-                tar.add(dump, arcname="database.dump")
-                if s.evidence_dir.is_dir():
-                    tar.add(s.evidence_dir, arcname="evidence")
-
-        sha256 = hashlib.sha256()
-        with target.open("rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                sha256.update(chunk)
-        return target.stat().st_size, sha256.hexdigest()
+def check_file(store: EvidenceStore, row) -> IntegrityStatus:
+    """Decrypt one stored file and compare its SHA-256. StoreNotConfigured: no key for its key id."""
+    try:
+        store.open_verified(row.storage_uri, row.sha256, row.encryption_key_id).close()
+    except FileMissing:
+        return IntegrityStatus.missing
+    except IntegrityMismatch:
+        return IntegrityStatus.mismatch
+    return IntegrityStatus.ok

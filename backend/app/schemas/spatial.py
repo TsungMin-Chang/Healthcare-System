@@ -177,8 +177,8 @@ class RouteStopRead(ApiModel):
     stop_seq: int
     location_id: int
     point: Point
-    appointment_id: int | None = None
-    alert_id: int | None = None
+    appointment_id: int | None = Field(default=None, description="A home visit; with alert_id also NULL, the depot.")
+    alert_id: int | None = Field(default=None, description="An emergency stop (RT-007).")
     eta: AwareDatetime | None = None
     delay_minutes: float | None = None
     arrived_at: AwareDatetime | None = None

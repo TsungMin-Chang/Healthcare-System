@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ADB Mobile Healthcare API",
-    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Status:** contract only. Every endpoint except `/health` returns `501 Not Implemented`.\n",
+    "description": "\nBackend of the ADB final project: a mobile healthcare system with patrol cars, remote\ndiagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based scheduling (Neo4j).\n\n* **System of record:** PostgreSQL. Neo4j is a read-only projection kept in sync by an outbox worker.\n* **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists\n  its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).\n* **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.\n* **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).\n* **Status:** the OpenAPI contract covers both active endpoints and modules still under development;\n  endpoints not built yet return `501 Not Implemented`.\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -47,7 +47,7 @@
           "Auth"
         ],
         "summary": "Exchange username and password for a bearer token",
-        "description": "Verifies the Argon2 hash in `app_user`, rejects inactive users, and writes an\n`auth_log` row for both successful and failed attempts.\n\n**Requirements:** SY-002\n\n**Access:** public",
+        "description": "Verifies the Argon2 hash in `app_user` and refuses deactivated accounts. Every attempt is\nwritten to `auth_log`. After repeated failures for one username, attempts are refused with\n429 for a while (`LOGIN_MAX_FAILURES` within `LOGIN_LOCKOUT_MINUTES`). The token is valid until\n`expires_at` or logout, whichever comes first.\n\n**Requirements:** SY-002\n\n**Access:** public",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -80,8 +80,8 @@
               }
             }
           },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -90,8 +90,8 @@
               }
             }
           },
-          "401": {
-            "description": "Missing, invalid or expired bearer token.",
+          "429": {
+            "description": "Too many failed attempts; retry after the number of seconds in `Retry-After`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -111,7 +111,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "End the session and log the logout",
+        "summary": "End the session: the token stops working immediately, and the logout is logged",
         "description": "**Requirements:** SY-002\n\n**Roles:** any authenticated user",
         "operationId": "logout",
         "responses": {
@@ -120,16 +120,6 @@
           },
           "422": {
             "description": "Request validation failed; see `errors`.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -181,16 +171,6 @@
           },
           "422": {
             "description": "Request validation failed; see `errors`.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetail"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Defined in the API contract but not implemented yet.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -304,7 +284,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -386,7 +366,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -473,7 +453,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -578,7 +558,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -678,7 +658,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -784,7 +764,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -901,7 +881,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1030,7 +1010,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1110,7 +1090,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1195,7 +1175,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1297,7 +1277,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1386,7 +1366,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1480,7 +1460,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1648,7 +1628,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1730,7 +1710,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1825,7 +1805,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1929,7 +1909,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2015,7 +1995,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2184,7 +2164,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2304,7 +2284,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2388,7 +2368,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2552,7 +2532,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2639,7 +2619,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2775,7 +2755,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2870,7 +2850,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3014,7 +2994,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3100,7 +3080,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3204,7 +3184,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3310,7 +3290,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3418,7 +3398,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3514,7 +3494,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3612,7 +3592,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3675,7 +3655,7 @@
           "Graph & scheduling"
         ],
         "summary": "Visits of a day with the patrol car, crew and doctor assigned to each",
-        "description": "Patients see their own, doctors theirs, crew their car's (SY-002).\n\n**Requirements:** ADM-001\n\n**Roles:** admin, crew, doctor, patient",
+        "description": "Patients see their own visits, doctors see theirs, and crew receive only\nthe address, car, schedule and status for their assigned visits (SY-002).\n\n**Requirements:** ADM-001\n\n**Roles:** admin, crew, doctor, patient",
         "operationId": "list_appointments",
         "security": [
           {
@@ -3836,7 +3816,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_AppointmentRead_"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Page_AppointmentRead_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Page_CrewAppointmentRead_"
+                    }
+                  ],
+                  "title": "Response List Appointments"
                 }
               }
             }
@@ -3852,7 +3840,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3898,8 +3886,8 @@
         "tags": [
           "Graph & scheduling"
         ],
-        "summary": "Get one appointment with doctor, car and crew",
-        "description": "**Requirements:** ADM-001\n\n**Roles:** admin, crew, doctor, patient",
+        "summary": "Get one authorized appointment. Crew receive only visit logistics",
+        "description": "**Requirements:** ADM-001, SY-002\n\n**Roles:** admin, crew, doctor, patient",
         "operationId": "get_appointment",
         "security": [
           {
@@ -3924,7 +3912,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AppointmentRead"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AppointmentRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CrewAppointmentRead"
+                    }
+                  ],
+                  "title": "Response Get Appointment"
                 }
               }
             }
@@ -3940,7 +3936,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3981,7 +3977,8 @@
           }
         },
         "x-requirements": [
-          "ADM-001"
+          "ADM-001",
+          "SY-002"
         ],
         "x-roles": [
           "admin",
@@ -3994,8 +3991,8 @@
         "tags": [
           "Graph & scheduling"
         ],
-        "summary": "Confirm, cancel, complete or re-triage an appointment",
-        "description": "**Requirements:** GFR-011, RT-012\n\n**Roles:** admin, doctor, patient",
+        "summary": "Confirm, cancel, complete, re-triage or replace an appointment",
+        "description": "To reschedule, send the slot_id and optionally the doctor_id and patrol_car_id from an alternative.\nThe response is the newly created appointment. A conflicting replacement leaves the original intact.\n\n**Requirements:** GFR-011, RT-012, SY-001\n\n**Roles:** admin, doctor, patient",
         "operationId": "update_appointment",
         "security": [
           {
@@ -4046,7 +4043,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4098,7 +4095,8 @@
         },
         "x-requirements": [
           "GFR-011",
-          "RT-012"
+          "RT-012",
+          "SY-001"
         ],
         "x-roles": [
           "admin",
@@ -4168,7 +4166,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4300,7 +4298,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4490,7 +4488,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4541,6 +4539,122 @@
         ]
       }
     },
+    "/api/graph/queries": {
+      "post": {
+        "tags": [
+          "Graph & scheduling"
+        ],
+        "summary": "Return a scoped graph with ordered traversal paths through the Neo4j HTTP Query API",
+        "description": "The server owns the parameterized read query. Visibility, filters and name permissions match the\nneighborhood endpoint. Nodes without an authorized display name can be labeled by their type and ID.\nEach path lists node and edge IDs in traversal order. Edges preserve their stored direction.\n\n**Requirements:** GFR-012\n\n**Roles:** admin, crew, doctor, patient",
+        "operationId": "query_graph",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphQueryRequest"
+              },
+              "examples": {
+                "appointment": {
+                  "summary": "Appointment neighborhood",
+                  "value": {
+                    "entity_type": "appointment",
+                    "entity_id": 112,
+                    "depth": 2
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQueryRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user's role, or the row-level rules, do not allow this action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist (or is not visible to this user).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "x-requirements": [
+          "GFR-012"
+        ],
+        "x-roles": [
+          "admin",
+          "crew",
+          "doctor",
+          "patient"
+        ]
+      }
+    },
     "/api/graph/sync-status": {
       "get": {
         "tags": [
@@ -4571,7 +4685,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4711,7 +4825,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4797,7 +4911,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4860,8 +4974,8 @@
         "tags": [
           "Graph & scheduling"
         ],
-        "summary": "Compare PostgreSQL ids with Neo4j nodes per label; report missing, duplicate and orphaned items",
-        "description": "With `requeue=true`, queues outbox events that repair the differences.\n\n**Requirements:** GFR-006\n\n**Roles:** admin",
+        "summary": "Compare the graph projection with PostgreSQL",
+        "description": "Send an empty object to preview missing, duplicate, orphaned or malformed items, wrong endpoints,\nand outdated TREATED memberships. Set requeue=true to queue repairs and check sync status.\n\n**Requirements:** GFR-006\n\n**Roles:** admin",
         "operationId": "run_reconciliation",
         "requestBody": {
           "content": {
@@ -4895,7 +5009,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4941,10 +5055,10 @@
     "/api/patients/{patient_id}/diagnoses": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "A patient's diagnoses in time order (remote first) with doctor, treatment, medication, evidence and viewers",
-        "description": "Reads through the logged `SECURITY DEFINER` function so each record read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
+        "summary": "A patient's diagnoses in time order with doctor, treatment, medication, evidence and viewers",
+        "description": "All three services, or one with `modality` (`Hospital`, `Offline` = home care visit, `Remote`); `Remote` is the\ncourse spec query \"all remote diagnoses in time order\". Remote diagnoses carry their\nappointment's `video_link`. Reads through the logged `SECURITY DEFINER` function so each\nrecord read is logged.\nDoctors see patients they have appointments with; patients see only their own (RD-007).\nA refused request is logged as a denied view of each of the patient's diagnoses.\n\n**Requirements:** RD-001, RD-007, RD-009, SY-002\n\n**Roles:** doctor, patient",
         "operationId": "get_patient_diagnoses",
         "security": [
           {
@@ -4975,10 +5089,10 @@
                   "type": "null"
                 }
               ],
-              "description": "RD-001 lists remote diagnoses first; filter here.",
+              "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order.",
               "title": "Modality"
             },
-            "description": "RD-001 lists remote diagnoses first; filter here."
+            "description": "RD-001: only one service. `Remote` gives the course spec query: all remote diagnoses in time order."
           },
           {
             "name": "status",
@@ -5019,7 +5133,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5074,10 +5188,10 @@
     "/api/diagnoses": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
-        "summary": "Record a remote diagnosis linked to an appointment",
-        "description": "Requires an identity check method (RD-004) and an active diagnosis consent (DM-007,\n409 `consent_required` otherwise). The doctor comes from the token. `retention_until`\nis set by the database trigger (DM-001). The record starts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
+        "summary": "Record the diagnosis of a hospital, home visit or remote appointment",
+        "description": "The service comes from the appointment (`modality` may be left out; a different one is\n409 `modality_mismatch`). Every diagnosis needs an identity check method (RD-004): in person\nfor hospital and home visits, an ID document on the video call for remote ones. A remote\ndiagnosis also needs the patient's telemedicine consent (`consent_type` `diagnosis`) given\nbefore the call and still active (409 `consent_required`); hospital and home visits rely on\nthe hospital's normal consent. The doctor comes from the token and must be the\nappointment's doctor. One diagnosis per appointment (409 `diagnosis_exists`); the\nappointment must be for this patient (409 `appointment_mismatch`) and not cancelled.\n`retention_until` is set by the database trigger (DM-001). The record starts unsigned (DM-005).\n\n**Requirements:** RD-002, RD-004, DM-001, DM-007\n\n**Roles:** doctor",
         "operationId": "create_diagnosis",
         "requestBody": {
           "content": {
@@ -5111,7 +5225,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5180,7 +5294,7 @@
     "/api/diagnoses/{diagnosis_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Get one diagnosis (logged read)",
         "description": "**Requirements:** RD-001, RD-007, RD-009\n\n**Roles:** doctor, patient",
@@ -5224,7 +5338,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5276,10 +5390,10 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Edit an unsigned diagnosis; signed records return 409 `record_signed`",
-        "description": "**Requirements:** RD-002, RD-009, DM-005\n\n**Roles:** doctor",
+        "description": "Only the diagnosing doctor may edit. `medications`, when given, replaces the whole list.\nThe database logs the edit.\n\n**Requirements:** RD-002, RD-009, DM-005\n\n**Roles:** doctor",
         "operationId": "update_diagnosis",
         "security": [
           {
@@ -5330,7 +5444,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5393,7 +5507,7 @@
     "/api/diagnoses/{diagnosis_id}/status-changes": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "History of status changes of a diagnosis",
         "description": "**Requirements:** RD-005\n\n**Roles:** doctor, patient",
@@ -5441,7 +5555,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5491,10 +5605,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Change a diagnosis status (current -> past), keeping the history row in the same transaction",
-        "description": "**Requirements:** RD-005\n\n**Roles:** doctor",
+        "description": "The database trigger writes the history row with the doctor and the notes. Setting the\nstatus it already has returns 409 `status_unchanged`.\n\n**Requirements:** RD-005\n\n**Roles:** doctor",
         "operationId": "change_diagnosis_status",
         "security": [
           {
@@ -5545,7 +5659,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5606,7 +5720,7 @@
     "/api/diagnoses/{diagnosis_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence files of a diagnosis with who viewed or downloaded each, and when",
         "description": "**Requirements:** RD-001, RD-003\n\n**Roles:** doctor, patient",
@@ -5654,7 +5768,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5705,10 +5819,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Upload an image or video and link it to the diagnosis",
-        "description": "Checks type and size, requires recording consent (DM-007), hashes with SHA-256\n(DM-010), encrypts at rest outside the database (DM-011) and logs the upload.\n\n**Requirements:** RD-003, RD-009, DM-007, DM-010, DM-011\n\n**Roles:** doctor",
+        "description": "Checks type, content and size (413 above `EVIDENCE_MAX_BYTES`), requires recording consent\n(DM-007), hashes with SHA-256 (DM-010), encrypts at rest outside the database (DM-011) and\nlogs the upload. Signed diagnoses take no new files (409 `record_signed`).\n\n**Requirements:** RD-003, RD-009, DM-007, DM-010, DM-011\n\n**Roles:** doctor",
         "operationId": "upload_diagnosis_evidence",
         "security": [
           {
@@ -5759,7 +5873,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5807,6 +5921,26 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The uploaded file is larger than the allowed size.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -5824,7 +5958,7 @@
     "/api/appointments/{appointment_id}/evidence-files": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Files the patient uploaded for an appointment, before or during the diagnosis",
         "description": "**Requirements:** RD-008\n\n**Roles:** doctor, patient",
@@ -5872,7 +6006,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5922,10 +6056,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Patient uploads symptom images/videos for an upcoming or current remote appointment",
-        "description": "**Requirements:** RD-008, DM-007, DM-010, DM-011\n\n**Roles:** patient",
+        "description": "Only for the patient's own remote appointments that are requested or confirmed and not\nover (409 `not_remote` / `appointment_closed`); needs recording consent (DM-007).\n\n**Requirements:** RD-008, DM-007, DM-010, DM-011\n\n**Roles:** patient",
         "operationId": "upload_appointment_evidence",
         "security": [
           {
@@ -5976,7 +6110,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6024,6 +6158,26 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "The uploaded file is larger than the allowed size.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -6040,7 +6194,7 @@
     "/api/evidence-files/{evidence_id}": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Evidence file metadata: hash, size, timestamps, integrity and retention",
         "description": "**Requirements:** RD-001, DM-010\n\n**Roles:** custodian, doctor, patient",
@@ -6084,7 +6238,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6136,10 +6290,10 @@
       },
       "patch": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Attach a patient-uploaded file to a diagnosis of the same appointment",
-        "description": "**Requirements:** RD-008\n\n**Roles:** doctor",
+        "description": "Only the diagnosing doctor; the file must come from the diagnosis's appointment\n(409 `appointment_mismatch`) and not belong to another diagnosis (409 `already_attached`).\n\n**Requirements:** RD-008\n\n**Roles:** doctor",
         "operationId": "attach_evidence_file",
         "security": [
           {
@@ -6190,7 +6344,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6251,10 +6405,10 @@
     "/api/evidence-files/{evidence_id}/content": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Download (decrypt and stream) an evidence file after re-verifying its hash",
-        "description": "A hash mismatch marks the file `mismatch` and returns 409 `integrity_mismatch`. Every\nattempt, allowed or denied, is logged. Files are never served from a public URL.\n\n**Requirements:** RD-009, DM-010, DM-011, SY-003\n\n**Roles:** doctor, patient",
+        "description": "A hash mismatch marks the file `mismatch` and returns 409 `integrity_mismatch`; a missing\nfile is marked `missing` (409 `file_missing`). Every attempt, allowed or denied, is logged.\nFiles are never served from a public URL.\n\n**Requirements:** RD-009, DM-010, DM-011, SY-003\n\n**Roles:** doctor, patient",
         "operationId": "download_evidence_file",
         "security": [
           {
@@ -6308,7 +6462,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6356,6 +6510,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "A database is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -6373,7 +6537,7 @@
     "/api/patients/{patient_id}/consents": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "All consents of a patient, including withdrawn ones",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, doctor, patient",
@@ -6421,7 +6585,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6472,10 +6636,10 @@
       },
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Record consent for diagnosis, recording or sharing: who, relationship, method, purpose",
-        "description": "**Requirements:** RD-006, DM-006\n\n**Roles:** admin, patient",
+        "description": "`proof` holds the signature or the acknowledged text; it is stored but never returned.\n`given_at` is the database time.\n\n**Requirements:** RD-006, DM-006\n\n**Roles:** admin, patient",
         "operationId": "give_consent",
         "security": [
           {
@@ -6526,7 +6690,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6579,7 +6743,7 @@
     "/api/patients/{patient_id}/consents/{consent_id}/withdrawal": {
       "post": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Withdraw a consent. Stops future recording/sharing; retained records are kept (DM-001)",
         "description": "**Requirements:** RD-006\n\n**Roles:** admin, patient",
@@ -6633,7 +6797,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6695,7 +6859,7 @@
     "/api/patients/{patient_id}/consent-status": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Whether an active consent covers a scope, so the UI can enable recording/upload buttons",
         "description": "**Requirements:** DM-007\n\n**Roles:** admin, doctor, patient",
@@ -6764,7 +6928,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6817,10 +6981,10 @@
     "/api/access-logs": {
       "get": {
         "tags": [
-          "Remote diagnosis"
+          "Diagnosis records"
         ],
         "summary": "Query the append-only access log by record, user, action, outcome and time",
-        "description": "**Requirements:** RD-009\n\n**Roles:** admin, custodian, doctor",
+        "description": "Custodians and administrators see the whole log; doctors only the log of a diagnosis or\nevidence file of their own patients (filter by `diagnosis_id` or `evidence_id`).\n\n**Requirements:** RD-009\n\n**Roles:** admin, custodian, doctor",
         "operationId": "list_access_logs",
         "security": [
           {
@@ -6995,7 +7159,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7104,7 +7268,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7177,7 +7341,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7260,7 +7424,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7393,7 +7557,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7474,7 +7638,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7579,7 +7743,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7631,7 +7795,7 @@
           "Records management"
         ],
         "summary": "Approve or reject a destruction request; approval destroys the record",
-        "description": "Approval deletes the stored file and the rows and writes `destruction_log` (IDs, hash,\nmethod, approver; no clinical content) in one transaction.\n\n**Requirements:** DM-003, DM-004\n\n**Roles:** custodian",
+        "description": "Approval deletes the rows and writes `destruction_log` (IDs, hash, method, approver; no clinical\ncontent) in one transaction, then deletes the stored files.\n\n**Requirements:** DM-003, DM-004\n\n**Roles:** custodian",
         "operationId": "decide_destruction_request",
         "security": [
           {
@@ -7682,7 +7846,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7805,7 +7969,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7900,7 +8064,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8029,7 +8193,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8102,7 +8266,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8181,7 +8345,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8322,7 +8486,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8343,6 +8507,16 @@
           },
           "501": {
             "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8423,7 +8597,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8487,7 +8661,7 @@
         "tags": [
           "Records management"
         ],
-        "summary": "Backup history: time, size, checksum and status",
+        "summary": "Finished backups, newest first: start and end time, size, checksum and status",
         "description": "**Requirements:** DM-009\n\n**Roles:** admin, custodian",
         "operationId": "list_backups",
         "security": [
@@ -8546,7 +8720,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8588,8 +8762,8 @@
         "tags": [
           "Records management"
         ],
-        "summary": "Start a backup of the database and the evidence store now (the daily job runs it automatically)",
-        "description": "**Requirements:** DM-009\n\n**Roles:** admin",
+        "summary": "Start a backup of the database and the evidence store now; the daily job also runs it",
+        "description": "It runs after this answer (a dump can take minutes) and appears in GET /backups when it has\nfinished, as `ok` or `failed`. 409 while another backup is running.\n\n**Requirements:** DM-009\n\n**Roles:** admin",
         "operationId": "start_backup",
         "security": [
           {
@@ -8602,7 +8776,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BackupRead"
+                  "$ref": "#/components/schemas/BackupStarted"
                 }
               }
             }
@@ -8618,7 +8792,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8713,7 +8887,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8942,7 +9116,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8986,7 +9160,7 @@
           "Real-time"
         ],
         "summary": "Mark a road segment blocked or slow, with a reason and expected end",
-        "description": "Saves a `traffic_event` (source `manual`) and triggers re-routing of affected active\nroutes (RT-003).\n\n**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
+        "description": "Saves a `traffic_event` (source `manual`; a point becomes its nearest road segment) and answers.\nThen, in the background, today's active routes that use the road are re-planned: always when it\nis blocked, otherwise when they become >= 5 minutes or 20 % slower (RT-003). The new versions\nshow in `/routes`, `/plan-changes` and `/traffic-impacts`.\n\n**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
         "operationId": "report_traffic_event",
         "security": [
           {
@@ -9025,7 +9199,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9112,7 +9286,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9165,7 +9339,7 @@
           "Real-time"
         ],
         "summary": "Update or clear a traffic event (set `ends_at`)",
-        "description": "**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
+        "description": "Routes on the event's roads are re-checked in the background, as after a report.\n\n**Requirements:** RT-002, RT-003\n\n**Roles:** admin, crew",
         "operationId": "update_traffic_event",
         "security": [
           {
@@ -9216,7 +9390,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9271,8 +9445,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Map layer of active disruptions and the routes, cars and visits they affect",
-        "description": "`ST_Intersects(traffic_event.geom, route.geom)` over active events and active routes.\n\n**Requirements:** SD-004, RT-004\n\n**Roles:** admin, crew",
+        "summary": "Map layer of active disruptions and today's routes, cars and visits they affect",
+        "description": "A route is affected when it drives along a road segment the event covers.\n\n**Requirements:** SD-004, RT-004\n\n**Roles:** admin, crew",
         "operationId": "get_traffic_impacts",
         "responses": {
           "200": {
@@ -9296,7 +9470,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9346,7 +9520,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Freshness of the live traffic feed (TDX or simulated) that updates edge costs",
+        "summary": "Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials",
         "description": "**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "get_traffic_feed_status",
         "responses": {
@@ -9371,7 +9545,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9419,7 +9593,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Fetch live traffic now instead of waiting for the 5-minute job",
+        "summary": "Fetch live traffic now instead of waiting for the 5-minute job; runs in the background",
         "description": "**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "refresh_traffic_feed",
         "responses": {
@@ -9444,7 +9618,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9493,7 +9667,7 @@
           "Real-time"
         ],
         "summary": "Recalculate the remaining route with current costs; saves a new route version",
-        "description": "Runs automatically when the ETA grows by >= 5 minutes or 20 % after a traffic update.\n\n**Requirements:** RT-003, SY-001\n\n**Roles:** admin, crew",
+        "description": "Starts from the car's GPS position (today), keeps the visit order, avoids blocked roads.\nRuns automatically when the ETA grows by >= 5 minutes or 20 % after a traffic update.\n\n**Requirements:** RT-003, SY-001\n\n**Roles:** admin, crew",
         "operationId": "recalculate_route",
         "security": [
           {
@@ -9544,7 +9718,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9604,13 +9778,84 @@
         ]
       }
     },
+    "/api/emergency-contact": {
+      "get": {
+        "tags": [
+          "Real-time"
+        ],
+        "summary": "The phone number patients call in an emergency; shown in the patient view instead of an alert form",
+        "description": "**Requirements:** RT-005\n\n**Roles:** any authenticated user",
+        "operationId": "get_emergency_contact",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyContactRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user's role, or the row-level rules, do not allow this action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "x-requirements": [
+          "RT-005"
+        ],
+        "x-roles": []
+      }
+    },
     "/api/emergency-alerts": {
       "post": {
         "tags": [
           "Real-time"
         ],
         "summary": "Raise an urgent alert with urgency 1-3, the patient's location and a description",
-        "description": "Alerts received by phone are entered by the administrator.\n\n**Requirements:** RT-005\n\n**Roles:** admin, doctor, patient",
+        "description": "Patients report emergencies by phone: the administrator enters them with `source: phone`,\nthe caller's name and relationship. A doctor's alert has `source: doctor`.\n\n**Requirements:** RT-005\n\n**Roles:** admin, doctor",
         "operationId": "raise_emergency_alert",
         "security": [
           {
@@ -9649,7 +9894,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9694,15 +9939,14 @@
         ],
         "x-roles": [
           "admin",
-          "doctor",
-          "patient"
+          "doctor"
         ]
       },
       "get": {
         "tags": [
           "Real-time"
         ],
-        "summary": "List alerts by status and urgency",
+        "summary": "List alerts by status and urgency, most urgent first. Doctors see alerts they raised or for their patients",
         "description": "**Requirements:** RT-005, RT-006\n\n**Roles:** admin, doctor",
         "operationId": "list_emergency_alerts",
         "security": [
@@ -9793,7 +10037,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9838,7 +10082,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Get one alert",
+        "summary": "Get one alert. A patient sees only their own alerts",
         "description": "**Requirements:** RT-005\n\n**Roles:** admin, doctor, patient",
         "operationId": "get_emergency_alert",
         "security": [
@@ -9880,7 +10124,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9933,7 +10177,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Resolve, cancel or re-grade an alert",
+        "summary": "Resolve, cancel or re-grade an open alert",
         "description": "**Requirements:** RT-005\n\n**Roles:** admin",
         "operationId": "update_emergency_alert",
         "security": [
@@ -9985,7 +10229,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10049,7 +10293,7 @@
           "Real-time"
         ],
         "summary": "Propose the available cars with the shortest road travel time to the patient",
-        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with\n`ST_DWithin` / `<->`, then ranked by SD-005 travel time.\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
+        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then\nranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
         "operationId": "propose_dispatches",
         "security": [
           {
@@ -10104,7 +10348,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10212,7 +10456,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10307,7 +10551,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10411,7 +10655,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10478,7 +10722,7 @@
           "Real-time"
         ],
         "summary": "Mark a doctor (self) or a patrol car / crew member (admin) unavailable for a window",
-        "description": "Returns the affected appointments. Doctor unavailability notifies patients with\nalternatives (RT-012); car unavailability triggers reassignment proposals (RT-010).\n\n**Requirements:** RT-008, RT-009\n\n**Roles:** admin, doctor",
+        "description": "Returns the affected appointments. Doctor unavailability notifies patients with the best\nalternative (RT-012); car unavailability sets the car `unavailable`, and visits no other car\ncan take are offered alternatives (RT-010, RT-012). Logged in the plan change log (SY-001).\n\n**Requirements:** RT-008, RT-009\n\n**Roles:** admin, doctor",
         "operationId": "mark_unavailable",
         "security": [
           {
@@ -10517,7 +10761,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10570,7 +10814,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "List unavailability windows by resource and time",
+        "summary": "List unavailability windows by resource and time; a doctor sees their own",
         "description": "**Requirements:** RT-008, RT-009\n\n**Roles:** admin, doctor",
         "operationId": "list_unavailabilities",
         "security": [
@@ -10679,7 +10923,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10724,7 +10968,7 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Cancel an unavailability window",
+        "summary": "Cancel an unavailability window; a car with no other window covering now becomes `idle`",
         "description": "**Requirements:** RT-008, RT-009\n\n**Roles:** admin, doctor",
         "operationId": "delete_unavailability",
         "security": [
@@ -10759,7 +11003,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10814,8 +11058,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Visits to move to another car (car unavailable, or delay over the threshold), with ranked candidates",
-        "description": "Candidates cover the same area (SD-002, GFR-008); ranked by added distance. Visits that\ncannot be reassigned are flagged.\n\n**Requirements:** RT-007, RT-010\n\n**Roles:** admin",
+        "summary": "Visits of unavailable cars, with the other cars that could take them",
+        "description": "With the `route_id` of an emergency route: its visits delayed beyond the RT-011 threshold, with\nthe cars that carry a free doctor of the same specialty then (RT-007, reason `delay_threshold`).\n\nCandidates cover the visit's area at that time with crew and equipment, are free and carry no\nother doctor then (GFR-008, GFR-009); ranked by added distance. Visits no car can take are flagged.\n\n**Requirements:** RT-010\n\n**Roles:** admin",
         "operationId": "list_reassignment_proposals",
         "security": [
           {
@@ -10911,7 +11155,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10942,7 +11186,6 @@
           }
         },
         "x-requirements": [
-          "RT-007",
           "RT-010"
         ],
         "x-roles": [
@@ -10955,8 +11198,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Move a visit to the car the administrator selected; new route versions, crew notified",
-        "description": "**Requirements:** RT-010, SY-001\n\n**Roles:** admin",
+        "summary": "Move a visit to the car the administrator selected; the doctor moves with it",
+        "description": "A visit delayed by an emergency (its car is not unavailable) is rebooked at the same time with\nthe doctor riding in the chosen car (RT-007).\n\nPatient, doctor and receiving crew are notified; a new route version is planned for the\nreceiving car when the road network is loaded (SD-003).\n\n**Requirements:** RT-010, SY-001\n\n**Roles:** admin",
         "operationId": "reassign_visit",
         "requestBody": {
           "content": {
@@ -10990,7 +11233,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11128,7 +11371,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11222,7 +11465,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11309,7 +11552,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11403,7 +11646,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11457,8 +11700,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "History of real-time plan changes: trigger, old/new plan, approver, time",
-        "description": "**Requirements:** SY-001\n\n**Roles:** admin",
+        "summary": "History of real-time plan changes, newest first: trigger, old/new plan, approver, time",
+        "description": "`approved_by` null = applied automatically by the system. The log is append-only.\n\n**Requirements:** SY-001\n\n**Roles:** admin",
         "operationId": "list_plan_changes",
         "security": [
           {
@@ -11566,7 +11809,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11651,7 +11894,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11733,7 +11976,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11813,7 +12056,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11930,7 +12173,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12009,7 +12252,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12104,7 +12347,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12205,7 +12448,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12367,7 +12610,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12446,7 +12689,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12551,7 +12794,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12652,7 +12895,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12751,7 +12994,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12852,7 +13095,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12960,7 +13203,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13088,7 +13331,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13169,7 +13412,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13275,7 +13518,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13378,7 +13621,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13477,7 +13720,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13581,7 +13824,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13706,7 +13949,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13802,7 +14045,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13946,7 +14189,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14027,7 +14270,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14112,7 +14355,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14215,7 +14458,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14380,7 +14623,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14462,7 +14705,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14560,7 +14803,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14688,7 +14931,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14769,7 +15012,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14854,7 +15097,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14957,7 +15200,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15101,7 +15344,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15143,7 +15386,7 @@
           "Admin"
         ],
         "summary": "Create an account; the linked doctor/crew/patient must match the role. Passwords are Argon2-hashed",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "409 `username_taken`, or `account_exists` when the doctor/crew member/patient already has an account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "create_user",
         "security": [
           {
@@ -15182,7 +15425,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15287,7 +15530,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15339,7 +15582,7 @@
           "Admin"
         ],
         "summary": "Reset a password or (de)activate an account",
-        "description": "**Requirements:** SY-002\n\n**Roles:** admin",
+        "description": "A password reset or a deactivation ends the user's open sessions at once.\n409 `cannot_deactivate_self` when administrators try to deactivate their own account.\n\n**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "update_user",
         "security": [
           {
@@ -15390,7 +15633,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15428,6 +15671,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         },
         "x-requirements": [
@@ -15443,7 +15696,7 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Login, logout and failed-login events",
+        "summary": "Login, logout and failed-login events, newest first",
         "description": "**Requirements:** SY-002\n\n**Roles:** admin",
         "operationId": "list_auth_logs",
         "security": [
@@ -15568,7 +15821,7 @@
             }
           },
           "403": {
-            "description": "The user's role may not perform this action.",
+            "description": "The user's role, or the row-level rules, do not allow this action.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15600,6 +15853,268 @@
         },
         "x-requirements": [
           "SY-002"
+        ],
+        "x-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/api/emergency-alerts/{alert_id}/doctor-candidates": {
+      "get": {
+        "tags": [
+          "Urgent doctor"
+        ],
+        "summary": "Doctors for an emergency: the doctor riding in the given car first, then doctors on duty now, free ones first",
+        "description": "**Requirements:** GFR-013\n\n**Roles:** admin",
+        "operationId": "list_urgent_doctor_candidates",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Alert Id"
+            }
+          },
+          {
+            "name": "patrol_car_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The car being sent. If a doctor rides in it now, that doctor is proposed first.",
+              "title": "Patrol Car Id"
+            },
+            "description": "The car being sent. If a doctor rides in it now, that doctor is proposed first."
+          },
+          {
+            "name": "specialty_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only doctors of this specialty.",
+              "title": "Specialty Code"
+            },
+            "description": "Only doctors of this specialty."
+          },
+          {
+            "name": "duration_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 120,
+              "minimum": 10,
+              "description": "Length of the urgent visit.",
+              "default": 30,
+              "title": "Duration Minutes"
+            },
+            "description": "Length of the urgent visit."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UrgentDoctorCandidateList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user's role, or the row-level rules, do not allow this action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist (or is not visible to this user).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "GFR-013"
+        ],
+        "x-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/api/emergency-alerts/{alert_id}/doctor-assignment": {
+      "post": {
+        "tags": [
+          "Urgent doctor"
+        ],
+        "summary": "Assign the doctor who rides in the dispatched car to the emergency",
+        "description": "Creates the urgent home-visit appointment (triage = urgency), moves the doctor's and the car's\nbookings in the way to their best alternatives (GFR-010) and notifies those patients (RT-012),\nthe doctor and the crew, and logs the change.\n\n**Requirements:** GFR-013, SY-001\n\n**Roles:** admin",
+        "operationId": "assign_urgent_doctor",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Alert Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DoctorAssignmentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DoctorAssignmentRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user's role, or the row-level rules, do not allow this action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Defined in the API contract but not implemented yet.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist (or is not visible to this user).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "GFR-013",
+          "SY-001"
         ],
         "x-roles": [
           "admin"
@@ -15714,6 +16229,14 @@
           "denied"
         ],
         "title": "AccessOutcome"
+      },
+      "AlertSource": {
+        "type": "string",
+        "enum": [
+          "phone",
+          "doctor"
+        ],
+        "title": "AlertSource"
       },
       "AlertStatus": {
         "type": "string",
@@ -15894,6 +16417,18 @@
             "format": "date-time",
             "title": "Scheduled End"
           },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "v3: video-call link from the hospital system (remote only)."
+          },
           "triage_level": {
             "anyOf": [
               {
@@ -15959,6 +16494,45 @@
                 "type": "null"
               }
             ]
+          },
+          "slot_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Id",
+            "description": "Choose a replacement slot from the alternatives."
+          },
+          "doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Id",
+            "description": "Defaults to the original doctor."
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id",
+            "description": "Defaults to the original car for a home visit."
           }
         },
         "additionalProperties": false,
@@ -16291,6 +16865,27 @@
         ],
         "title": "BackupRead"
       },
+      "BackupStarted": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "running",
+            "title": "Status",
+            "default": "running"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requested_at"
+        ],
+        "title": "BackupStarted",
+        "description": "The answer to POST /backups. The backup runs after it; GET /backups lists it once it has finished\n(backup_log is append-only, so a backup gets its row only when it ends)."
+      },
       "BackupStatus": {
         "type": "string",
         "enum": [
@@ -16306,7 +16901,7 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File",
-            "description": "Image or video; type and size are checked."
+            "description": "Image (JPEG, PNG, WebP) or video (MP4, MOV, WebM)."
           },
           "file_type": {
             "$ref": "#/components/schemas/EvidenceFileType"
@@ -16332,7 +16927,7 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File",
-            "description": "Image or video; type and size are checked."
+            "description": "Image (JPEG, PNG, WebP) or video (MP4, MOV, WebM)."
           },
           "file_type": {
             "$ref": "#/components/schemas/EvidenceFileType"
@@ -16357,7 +16952,7 @@
           "option_id": {
             "type": "string",
             "title": "Option Id",
-            "description": "Opaque, stable key; send it back to book.",
+            "description": "Stable display key. Submit the doctor, slot and optional car IDs to book.",
             "examples": [
               "d12-s3401-c3"
             ]
@@ -16491,6 +17086,16 @@
           "options"
         ],
         "title": "BookingOptionList"
+      },
+      "CallerRelationship": {
+        "type": "string",
+        "enum": [
+          "self",
+          "guardian",
+          "family",
+          "other"
+        ],
+        "title": "CallerRelationship"
       },
       "CarEquipmentCreate": {
         "properties": {
@@ -16953,7 +17558,8 @@
       "ConsentCreate": {
         "properties": {
           "consent_type": {
-            "$ref": "#/components/schemas/ConsentType"
+            "$ref": "#/components/schemas/ConsentType",
+            "description": "`diagnosis`: the explicit telemedicine consent a remote diagnosis needs before the call (hospital and home visits rely on the hospital's normal consent). `recording`: images or video. `sharing`: data sharing."
           },
           "purpose_code": {
             "type": "string",
@@ -16984,6 +17590,16 @@
           },
           "method": {
             "$ref": "#/components/schemas/ConsentMethod"
+          },
+          "proof": {
+            "type": "string",
+            "maxLength": 500000,
+            "minLength": 1,
+            "title": "Proof",
+            "description": "RD-006: the e-signature (e.g. a data URL of the drawn signature), the exact text the person ticked (checkbox), or a reference to the recording or scan. Stored, never returned.",
+            "examples": [
+              "I agree to remote diagnosis by video for this appointment."
+            ]
           }
         },
         "additionalProperties": false,
@@ -16993,7 +17609,8 @@
           "purpose_code",
           "given_by_name",
           "relationship",
-          "method"
+          "method",
+          "proof"
         ],
         "title": "ConsentCreate",
         "description": "`given_at` is the database time when the consent is recorded (SY-004)."
@@ -17375,6 +17992,44 @@
           "end_time"
         ],
         "title": "CoveringPatrolCar"
+      },
+      "CrewAppointmentRead": {
+        "properties": {
+          "appointment_id": {
+            "type": "integer",
+            "title": "Appointment Id"
+          },
+          "patrol_car": {
+            "$ref": "#/components/schemas/PatrolCarBrief"
+          },
+          "location": {
+            "$ref": "#/components/schemas/LocationRead"
+          },
+          "scheduled_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Scheduled Start"
+          },
+          "scheduled_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Scheduled End"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppointmentStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "appointment_id",
+          "patrol_car",
+          "location",
+          "scheduled_start",
+          "scheduled_end",
+          "status"
+        ],
+        "title": "CrewAppointmentRead",
+        "description": "Visit information for crew working on the appointment's patrol car."
       },
       "CrewAssignmentCreate": {
         "properties": {
@@ -18088,11 +18743,18 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Appointment Id",
-            "description": "RD-002: a remote diagnosis is linked to an appointment."
+            "description": "RD-002: the appointment (hospital, home visit or remote) this diagnosis records."
           },
           "modality": {
-            "$ref": "#/components/schemas/Modality",
-            "default": "Remote"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Modality"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service. Defaults to the appointment's; if given, it must match (409 `modality_mismatch`)."
           },
           "diagnosed_at": {
             "anyOf": [
@@ -18112,9 +18774,10 @@
             "maxLength": 200,
             "minLength": 3,
             "title": "Identity Check Method",
-            "description": "RD-004, e.g. 'NHI card shown on video'.",
+            "description": "RD-004: how the patient's identity was checked. Hospital and home visits: in person, e.g. the NHI card. Remote: an ID document shown on the video call.",
             "examples": [
-              "NHI card shown on video"
+              "NHI card checked in person",
+              "ID document shown on the video call"
             ]
           },
           "symptoms": {
@@ -18231,6 +18894,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -18390,7 +19065,7 @@
             },
             "type": "array",
             "title": "Diagnoses",
-            "description": "Remote first, then by diagnosed_at."
+            "description": "In time order (diagnosed_at)."
           }
         },
         "type": "object",
@@ -18426,6 +19101,18 @@
           },
           "modality": {
             "$ref": "#/components/schemas/Modality"
+          },
+          "video_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Link",
+            "description": "RD-002: the appointment's video-call link from the hospital system (remote only)."
           },
           "diagnosed_at": {
             "type": "string",
@@ -18696,6 +19383,18 @@
             "title": "Est Minutes",
             "description": "Road travel time from SD-005, not straight-line distance."
           },
+          "doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Id",
+            "description": "The doctor riding in the car now (GFR-013); cars with a doctor are proposed first."
+          },
           "status": {
             "$ref": "#/components/schemas/DispatchStatus"
           },
@@ -18825,6 +19524,83 @@
         ],
         "title": "DispatchUpdateRead"
       },
+      "DoctorAssignmentCreate": {
+        "properties": {
+          "doctor_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Doctor Id"
+          },
+          "patrol_car_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Patrol Car Id",
+            "description": "The patrol car sent to the patient; the doctor rides in it."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 10.0,
+            "title": "Duration Minutes",
+            "default": 30
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "doctor_id",
+          "patrol_car_id"
+        ],
+        "title": "DoctorAssignmentCreate"
+      },
+      "DoctorAssignmentRead": {
+        "properties": {
+          "alert_id": {
+            "type": "integer",
+            "title": "Alert Id"
+          },
+          "doctor": {
+            "$ref": "#/components/schemas/DoctorBrief"
+          },
+          "patrol_car_id": {
+            "type": "integer",
+            "title": "Patrol Car Id"
+          },
+          "urgent_appointment": {
+            "$ref": "#/components/schemas/AppointmentRead"
+          },
+          "moved_appointment_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Moved Appointment Ids",
+            "description": "Bookings moved out of the way; their patients were notified."
+          },
+          "moved": {
+            "items": {
+              "$ref": "#/components/schemas/MovedBooking"
+            },
+            "type": "array",
+            "title": "Moved"
+          },
+          "notifications_sent": {
+            "type": "integer",
+            "title": "Notifications Sent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "doctor",
+          "patrol_car_id",
+          "urgent_appointment",
+          "moved_appointment_ids",
+          "moved",
+          "notifications_sent"
+        ],
+        "title": "DoctorAssignmentRead"
+      },
       "DoctorAvailabilityCreate": {
         "properties": {
           "day_of_week": {
@@ -18847,6 +19623,24 @@
           "slot_type": {
             "$ref": "#/components/schemas/SlotType",
             "default": "regular"
+          },
+          "setting": {
+            "$ref": "#/components/schemas/SlotSetting",
+            "description": "hospital: hospital appointments and remote diagnosis. home_visit: the doctor rides in patrol_car_id.",
+            "default": "hospital"
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id",
+            "description": "Required for home_visit hours, not allowed otherwise."
           }
         },
         "additionalProperties": false,
@@ -18884,6 +19678,28 @@
           },
           "slot_type": {
             "$ref": "#/components/schemas/SlotType"
+          },
+          "setting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlotSetting"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None: hours entered before settings existed (either setting)."
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id"
           },
           "updated_at": {
             "type": "string",
@@ -19272,6 +20088,42 @@
                 "type": "null"
               }
             ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Default: `doctor` for a doctor's alert, `phone` when the administrator enters it."
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name",
+            "description": "Required for phone reports."
+          },
+          "caller_relationship": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallerRelationship"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for phone reports."
           }
         },
         "additionalProperties": false,
@@ -19282,7 +20134,7 @@
           "description"
         ],
         "title": "EmergencyAlertCreate",
-        "description": "Give `location_id` or a new `location` (the patient's current position)."
+        "description": "Give `location_id` or a new `location` (the patient's current position).\n\nPatients report emergencies by phone; the administrator enters them with `source: phone` and\nthe caller. A doctor's alert has `source: doctor` and no caller."
       },
       "EmergencyAlertRead": {
         "properties": {
@@ -19316,6 +20168,30 @@
           "status": {
             "$ref": "#/components/schemas/AlertStatus"
           },
+          "source": {
+            "$ref": "#/components/schemas/AlertSource"
+          },
+          "caller_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Name"
+          },
+          "caller_relationship": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallerRelationship"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "appointment_id": {
             "anyOf": [
               {
@@ -19325,7 +20201,32 @@
                 "type": "null"
               }
             ],
-            "title": "Appointment Id"
+            "title": "Appointment Id",
+            "description": "GFR-013: the urgent home-visit appointment."
+          },
+          "assigned_doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Doctor Id",
+            "description": "GFR-013: the doctor who attends."
+          },
+          "doctor_assigned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Assigned At"
           },
           "updated_at": {
             "type": "string",
@@ -19343,6 +20244,7 @@
           "raised_by",
           "reported_at",
           "status",
+          "source",
           "updated_at"
         ],
         "title": "EmergencyAlertRead"
@@ -19378,6 +20280,28 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EmergencyAlertUpdate"
+      },
+      "EmergencyContactRead": {
+        "properties": {
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "03-5326151"
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "phone",
+          "instructions"
+        ],
+        "title": "EmergencyContactRead",
+        "description": "What the patient view shows instead of an alert form (RT-005)."
       },
       "EquipmentCreate": {
         "properties": {
@@ -19801,6 +20725,10 @@
             "type": "integer",
             "title": "Patient Id"
           },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
           "file_type": {
             "anyOf": [
               {
@@ -19837,6 +20765,7 @@
           "record_type",
           "record_id",
           "patient_id",
+          "patient_name",
           "retention_until",
           "days_left"
         ],
@@ -19988,6 +20917,18 @@
             "title": "Source Id",
             "description": "The PostgreSQL primary key (GFR-003)."
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name",
+            "description": "Name when the current caller may see it."
+          },
           "properties": {
             "additionalProperties": true,
             "type": "object",
@@ -20001,6 +20942,163 @@
           "source_id"
         ],
         "title": "GraphNode"
+      },
+      "GraphPath": {
+        "properties": {
+          "node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Node Ids",
+            "description": "Nodes in traversal order, starting with the center."
+          },
+          "edge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Edge Ids",
+            "description": "Edges in traversal order."
+          }
+        },
+        "type": "object",
+        "required": [
+          "node_ids",
+          "edge_ids"
+        ],
+        "title": "GraphPath"
+      },
+      "GraphQueryRead": {
+        "properties": {
+          "center": {
+            "$ref": "#/components/schemas/GraphNode"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/GraphNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "depth": {
+            "type": "integer",
+            "title": "Depth"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "True when max_nodes cut the result."
+          },
+          "graph_may_be_stale": {
+            "type": "boolean",
+            "title": "Graph May Be Stale",
+            "default": false
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/GraphPath"
+            },
+            "type": "array",
+            "title": "Paths"
+          }
+        },
+        "type": "object",
+        "required": [
+          "center",
+          "nodes",
+          "edges",
+          "depth",
+          "truncated"
+        ],
+        "title": "GraphQueryRead"
+      },
+      "GraphQueryRequest": {
+        "properties": {
+          "entity_type": {
+            "$ref": "#/components/schemas/GraphEntityType"
+          },
+          "entity_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Entity Id"
+          },
+          "depth": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Depth",
+            "description": "Hops from the starting node (max 2).",
+            "default": 2
+          },
+          "max_nodes": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Nodes",
+            "default": 50
+          },
+          "relationship_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship Types",
+            "examples": [
+              [
+                "SERVED_BY",
+                "WITH",
+                "FOR"
+              ]
+            ]
+          },
+          "starts_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts From",
+            "description": "Keep time-bound nodes/edges after this."
+          },
+          "starts_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts Before"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entity_type",
+          "entity_id"
+        ],
+        "title": "GraphQueryRequest"
       },
       "HealthReport": {
         "properties": {
@@ -20129,6 +21227,14 @@
             },
             "type": "array",
             "title": "Duplicated In Graph"
+          },
+          "invalid_keys_in_graph": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Invalid Keys In Graph",
+            "description": "Neo4j IDs with a missing or invalid source key."
           }
         },
         "type": "object",
@@ -20442,10 +21548,38 @@
       "Modality": {
         "type": "string",
         "enum": [
+          "Hospital",
           "Offline",
           "Remote"
         ],
-        "title": "Modality"
+        "title": "Modality",
+        "description": "The three services of FR v4 (PAT-002); the database CHECK accepts exactly these."
+      },
+      "MovedBooking": {
+        "properties": {
+          "appointment_id": {
+            "type": "integer",
+            "title": "Appointment Id",
+            "description": "The booking that was in the way; now `rescheduled` or `cancelled`."
+          },
+          "replacement_appointment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacement Appointment Id",
+            "description": "Its new appointment at the best alternative time (GFR-010), if one was found."
+          }
+        },
+        "type": "object",
+        "required": [
+          "appointment_id"
+        ],
+        "title": "MovedBooking"
       },
       "MultiPolygon": {
         "properties": {
@@ -20612,6 +21746,8 @@
           "doctor_unavailable",
           "dispatch",
           "reassignment",
+          "pickup",
+          "urgent_assignment",
           "other"
         ],
         "title": "NotificationKind"
@@ -20952,6 +22088,38 @@
           "offset"
         ],
         "title": "Page[ClinicRead]"
+      },
+      "Page_CrewAppointmentRead_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CrewAppointmentRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Total number of items matching the filters."
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Page[CrewAppointmentRead]"
       },
       "Page_CrewAssignmentRead_": {
         "properties": {
@@ -22797,6 +23965,7 @@
         "enum": [
           "traffic",
           "alert",
+          "urgent_case",
           "doctor_unavailable",
           "car_unavailable",
           "manual"
@@ -23218,6 +24387,18 @@
           "added_minutes": {
             "type": "number",
             "title": "Added Minutes"
+          },
+          "doctor_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Id",
+            "description": "RT-007: the doctor riding in that car who would take the delayed visit (same specialty)."
           }
         },
         "type": "object",
@@ -23305,6 +24486,10 @@
           "appointment": {
             "$ref": "#/components/schemas/AppointmentBrief"
           },
+          "from_patrol_car_id": {
+            "type": "integer",
+            "title": "From Patrol Car Id"
+          },
           "from_route_id": {
             "anyOf": [
               {
@@ -23314,21 +24499,47 @@
                 "type": "null"
               }
             ],
-            "title": "From Route Id"
+            "title": "From Route Id",
+            "description": "The old car's active route that day, if one was planned."
           },
           "to_route": {
-            "$ref": "#/components/schemas/RouteRead"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RouteRead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New SD-003 route version of the receiving car, when it could be planned."
+          },
+          "route_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Note",
+            "description": "Why no new route was planned (e.g. no road network loaded)."
           },
           "plan_change_id": {
             "type": "integer",
             "title": "Plan Change Id"
+          },
+          "notifications_sent": {
+            "type": "integer",
+            "title": "Notifications Sent"
           }
         },
         "type": "object",
         "required": [
           "appointment",
-          "to_route",
-          "plan_change_id"
+          "from_patrol_car_id",
+          "plan_change_id",
+          "notifications_sent"
         ],
         "title": "ReassignmentRead"
       },
@@ -23347,7 +24558,7 @@
               }
             ],
             "title": "Labels",
-            "description": "Default: every projected label."
+            "description": "Graph labels or relationship types to check. Default: all."
           },
           "requeue": {
             "type": "boolean",
@@ -23422,6 +24633,35 @@
           "orphaned_in_graph": {
             "type": "integer",
             "title": "Orphaned In Graph"
+          },
+          "duplicated_in_graph": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Duplicated In Graph"
+          },
+          "invalid_keys_in_graph": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Invalid Keys In Graph"
+          },
+          "wrong_endpoints_in_graph": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Wrong Endpoints In Graph"
+          },
+          "outdated_source_ids_in_graph": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Outdated Source Ids In Graph",
+            "description": "TREATED pairs with outdated diagnosis IDs."
           }
         },
         "type": "object",
@@ -23917,7 +25157,8 @@
                 "type": "null"
               }
             ],
-            "title": "Appointment Id"
+            "title": "Appointment Id",
+            "description": "A home visit; with alert_id also NULL, the depot."
           },
           "alert_id": {
             "anyOf": [
@@ -23928,7 +25169,8 @@
                 "type": "null"
               }
             ],
-            "title": "Alert Id"
+            "title": "Alert Id",
+            "description": "An emergency stop (RT-007)."
           },
           "eta": {
             "anyOf": [
@@ -24137,6 +25379,29 @@
           "slot_type": {
             "$ref": "#/components/schemas/SlotType"
           },
+          "setting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SlotSetting"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "hospital or home_visit; None: v2 data, either setting."
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id",
+            "description": "The car the doctor rides in (home_visit slots)."
+          },
           "is_free": {
             "type": "boolean",
             "title": "Is Free"
@@ -24152,6 +25417,15 @@
           "is_free"
         ],
         "title": "SlotRead"
+      },
+      "SlotSetting": {
+        "type": "string",
+        "enum": [
+          "hospital",
+          "home_visit"
+        ],
+        "title": "SlotSetting",
+        "description": "Where the doctor works during these hours. NULL in the database: v2 data, either setting."
       },
       "SlotType": {
         "type": "string",
@@ -25256,6 +26530,99 @@
         ],
         "title": "UrgencyLevel"
       },
+      "UrgentDoctorCandidate": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "doctor": {
+            "$ref": "#/components/schemas/DoctorBrief"
+          },
+          "rides_in_car": {
+            "type": "boolean",
+            "title": "Rides In Car",
+            "description": "The doctor is already in the dispatched car (out on home visits).",
+            "default": false
+          },
+          "free_now": {
+            "type": "boolean",
+            "title": "Free Now",
+            "description": "No booking during the urgent visit."
+          },
+          "bookings_to_move": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Bookings To Move",
+            "description": "Appointments that would be moved to other times (GFR-010)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "doctor",
+          "free_now",
+          "bookings_to_move"
+        ],
+        "title": "UrgentDoctorCandidate"
+      },
+      "UrgentDoctorCandidateList": {
+        "properties": {
+          "alert_id": {
+            "type": "integer",
+            "title": "Alert Id"
+          },
+          "patrol_car_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patrol Car Id"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ends At"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/UrgentDoctorCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "no_match_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Match Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "starts_at",
+          "ends_at",
+          "candidates"
+        ],
+        "title": "UrgentDoctorCandidateList"
+      },
       "UserBrief": {
         "properties": {
           "user_id": {
@@ -25457,7 +26824,7 @@
     },
     {
       "name": "Auth",
-      "description": "Login, logout, current user (SY-002)."
+      "description": "Login, logout, current user (SY-002). Log in, then paste `access_token` into Authorize."
     },
     {
       "name": "Patients",
@@ -25472,8 +26839,8 @@
       "description": "Care requests, graph options and booking, appointments, graph exploration and sync (PAT-002, GFR-001 ... GFR-012, ADM-001)."
     },
     {
-      "name": "Remote diagnosis",
-      "description": "Diagnoses, evidence files, consent, access log (RD-001 ... RD-009)."
+      "name": "Diagnosis records",
+      "description": "Diagnoses of hospital, home and remote visits, evidence files, consent, access log (RD-001 ... RD-009)."
     },
     {
       "name": "Records management",

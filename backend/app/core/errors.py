@@ -62,6 +62,13 @@ class Conflict(ApiError):
         super().__init__(409, code, detail)
 
 
+class Forbidden(ApiError):
+    """Authenticated, but this user may not act on this record (row-level rule)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(403, "forbidden", detail)
+
+
 def _status_code_name(status_code: int) -> str:
     try:
         return HTTPStatus(status_code).phrase.lower().replace(" ", "_").replace("-", "_")
@@ -133,10 +140,12 @@ def install_error_handlers(app: FastAPI) -> None:
 _DESCRIPTIONS: dict[int, str] = {
     400: "Bad request.",
     401: "Missing, invalid or expired bearer token.",
-    403: "The user's role may not perform this action.",
+    403: "The user's role, or the row-level rules, do not allow this action.",
     404: "The resource does not exist (or is not visible to this user).",
     409: "Conflict with the current state (double booking, retention lock, signed record, ...).",
+    413: "The uploaded file is larger than the allowed size.",
     422: "Request validation failed; see `errors`.",
+    429: "Too many failed attempts; retry after the number of seconds in `Retry-After`.",
     500: "Unexpected server error.",
     501: "Defined in the API contract but not implemented yet.",
     503: "A database is unavailable.",

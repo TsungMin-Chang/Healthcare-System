@@ -3,20 +3,20 @@ purposes, privacy notices, backups and integrity checks."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
-
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
-from app.core.database import get_db_session
-from app.core.security import Principal, get_current_principal
-from app.services.records_service import RecordsService
-
 from app.api.deps import NOT_FOUND, NOT_FOUND_OR_CONFLICT, PROTECTED_RESPONSES, A, D, P, R, allow
-from app.core.errors import NotImplementedYet, problem_responses
+from app.core.audit import AuditContext, get_audit_context
+from app.core.config import Settings, get_settings
+from app.core.database import get_db_session, get_engine
+from app.core.errors import problem_responses
+from app.core.security import Principal, get_current_principal
 from app.schemas.common import Page, PageQuery, PathId
 from app.schemas.records import (
     BackupRead,
+    BackupStarted,
     DestructionDecision,
     DestructionLogRead,
     DestructionRequestCreate,
@@ -40,12 +40,26 @@ from app.schemas.records import (
 )
 
 
+from app.services.backup_service import BackupService, run_backup
+from app.services.records_service import RecordsService
+
+
 def get_records_service(
-        session: Annotated[Session, Depends(get_db_session)],
-        settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> RecordsService:
     """Build one RecordsService per request with its own database session."""
     return RecordsService(session, settings)
+
+
+def get_backup_service(
+    session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> BackupService:
+    return BackupService(session, settings)
+
+
+Ctx = Annotated[AuditContext, Depends(get_audit_context)]
 
 router = APIRouter(tags=["Records management"], responses=PROTECTED_RESPONSES)
 public = APIRouter(tags=["Records management"], responses=problem_responses(422, 501))
@@ -75,7 +89,7 @@ def create_retention_rule(
     service: Annotated[RecordsService, Depends(get_records_service)]
 ) -> RetentionRuleRead:
     """Add a retention rule effective from a date, e.g. when MOHW finalizes the video rule. (DM-012)
-    Rules are versioned by 'effective_from', never edited, so past decisions stay explainable.
+    Rules are versioned by `effective_from`, never edited, so past decisions stay explainable.
     """
     return service.create_retention_rule(body)
 
@@ -116,14 +130,14 @@ def decide_destruction_request(
     request_id: PathId,
     body: DestructionDecision,
     service: Annotated[RecordsService, Depends(get_records_service)],
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    ctx: Ctx,
 ) -> DestructionRequestRead:
     """Approve or reject a destruction request; approval destroys the record. (DM-003, DM-004)
 
-    Approval deletes the stored file and the rows and writes `destruction_log` (IDs, hash,
-    method, approver; no clinical content) in one transaction.
+    Approval deletes the rows and writes `destruction_log` (IDs, hash, method, approver; no clinical
+    content) in one transaction, then deletes the stored files.
     """
-    return service.decide_destruction(request_id, body, principal)
+    return service.decide_destruction(request_id, body, ctx)
 
 
 @router.get("/destruction-logs", dependencies=[allow(R)])
@@ -145,14 +159,14 @@ def list_destruction_logs(
 def sign_diagnosis(
     diagnosis_id: PathId,
     body: SignatureCreate,
-    principal: Annotated[Principal, Depends(get_current_principal)],
+    ctx: Ctx,
     service: Annotated[RecordsService, Depends(get_records_service)],
 ) -> SignatureRead:
     """Sign a diagnosis (doctor), or apply a temporary institutional signature. (DM-005)
 
     Computes `record_hash` over the record; a doctor signature replaces an institutional one.
     """
-    return service.sign_diagnosis(diagnosis_id, body, principal)
+    return service.sign_diagnosis(diagnosis_id, body, ctx)
 
 
 @router.get("/unsigned-diagnoses", dependencies=[allow(D, A)])
@@ -172,7 +186,7 @@ def list_processing_purposes(
 ) -> list[ProcessingPurposeRead]:
     """Processing purposes with their lawful basis. (DM-006)"""
     return service.list_processing_purposes()
-    
+
 
 @router.post("/processing-purposes", status_code=status.HTTP_201_CREATED, dependencies=[allow(A, R)], responses=problem_responses(409))
 def create_processing_purpose(
@@ -230,18 +244,27 @@ def acknowledge_privacy_notice(
 @router.get("/backups", dependencies=[allow(A, R)])
 def list_backups(
     page: Annotated[PageQuery, Query()],
-    service: Annotated[RecordsService, Depends(get_records_service)],
+    service: Annotated[BackupService, Depends(get_backup_service)],
 ) -> Page[BackupRead]:
-    """Backup history: time, size, checksum and status. (DM-009)"""
-    return service.list_backups(page)
+    """Finished backups, newest first: start and end time, size, checksum and status. (DM-009)"""
+    return service.list(page)
 
 
 @router.post("/backups", status_code=status.HTTP_202_ACCEPTED, dependencies=[allow(A)], responses=problem_responses(409))
 def start_backup(
-    service: Annotated[RecordsService, Depends(get_records_service)],
-) -> BackupRead:
-    """Start a backup of the database and the evidence store now (the daily job runs it automatically). (DM-009)"""
-    return service.run_backup()
+    background: BackgroundTasks,
+    service: Annotated[BackupService, Depends(get_backup_service)],
+    engine: Annotated[Engine, Depends(get_engine)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> BackupStarted:
+    """Start a backup of the database and the evidence store now; the daily job also runs it. (DM-009)
+
+    It runs after this answer (a dump can take minutes) and appears in GET /backups when it has
+    finished, as `ok` or `failed`. 409 while another backup is running.
+    """
+    started = service.ensure_idle()
+    background.add_task(run_backup, engine, settings)
+    return started
 
 
 # ---------------------------------------------------------------- integrity

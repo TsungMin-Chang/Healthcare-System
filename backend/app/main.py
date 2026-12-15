@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, create_session_factory
 from app.core.errors import PROBLEM_MEDIA_TYPE, install_error_handlers
 from app.core.graph import create_graph_driver
+from app.core.storage import EvidenceStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -27,12 +28,14 @@ diagnosis, spatial routing (PostgreSQL + PostGIS + pgRouting) and graph-based sc
 * **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`. Each operation lists
   its roles (`x-roles`) and the requirement IDs it serves (`x-requirements`).
 * **Formats:** ISO 8601 timestamps with offset, GeoJSON (WGS 84) geometries, RFC 9457 errors.
-* **Status:** contract only. Every endpoint except `/health` returns `501 Not Implemented`.
+* **Transport:** HTTPS only; PostgreSQL and Neo4j connections use TLS too (SY-003).
+* **Status:** the OpenAPI contract covers both active endpoints and modules still under development;
+  endpoints not built yet return `501 Not Implemented`.
 """
 
 TAGS: list[dict[str, Any]] = [
     {"name": "System", "description": "Health and time synchronization (SY-004)."},
-    {"name": "Auth", "description": "Login, logout, current user (SY-002)."},
+    {"name": "Auth", "description": "Login, logout, current user (SY-002). Log in, then paste `access_token` into Authorize."},
     {"name": "Patients", "description": "Patient registration and locations (PAT-001, SD-001)."},
     {"name": "Spatial", "description": "Areas, locations, patrol schedules, coverage, routing (SD-001 ... SD-006)."},
     {
@@ -40,7 +43,10 @@ TAGS: list[dict[str, Any]] = [
         "description": "Care requests, graph options and booking, appointments, graph exploration and sync "
         "(PAT-002, GFR-001 ... GFR-012, ADM-001).",
     },
-    {"name": "Remote diagnosis", "description": "Diagnoses, evidence files, consent, access log (RD-001 ... RD-009)."},
+    {
+        "name": "Diagnosis records",
+        "description": "Diagnoses of hospital, home and remote visits, evidence files, consent, access log (RD-001 ... RD-009).",
+    },
     {"name": "Records management", "description": "Retention, destruction, signatures, privacy, backups (DM-001 ... DM-012)."},
     {"name": "Real-time", "description": "Traffic, alerts, dispatch, unavailability, notifications, plan log (RT-001 ... RT-013, SY-001)."},
     {"name": "Admin", "description": "Doctors, clinics, cars, crew, equipment, shifts, accounts (ADM-002, SY-002)."},
@@ -57,6 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.graph_driver = create_graph_driver(settings)
     if settings.jwt_secret.get_secret_value().startswith("change-me"):
         log.warning("JWT_SECRET still has the .env.example placeholder; set a random value.")
+    if EvidenceStore.from_settings(settings).key_problem():
+        log.warning("EVIDENCE_ENCRYPTION_KEY is not 64 hex characters; evidence uploads and downloads will fail.")
     try:
         yield
     finally:
@@ -79,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
+
     app.openapi = lambda: _openapi(app)  # type: ignore[method-assign]
     return app
 

@@ -1,18 +1,20 @@
 # Database design v2: PostgreSQL/PostGIS + Neo4j
 
-This design implements [`docs/functional_requirements_v2.md`](../docs/functional_requirements_v2.md). All files are generated from `model.py`. To change the model:
+This design implements [`docs/functional_requirements_v4.md`](../docs/functional_requirements_v4.md) (FR v4, final, 2026-12-13; v3 from 2026-12-08, v2 before). All files are generated from `model.py`. To change the model:
 
 1. Edit `model.py`.
 2. In `design/`, run `python model.py .`.
-3. Reset the databases: `docker compose down -v && docker compose up -d`. This deletes all data (see the README).
+3. Write a migration in `db/migrations` that makes the same change for the online database (e.g.
+   `v2_video_link_evidence_retention.sql`) and apply it once (see the README). The throwaway test database
+   loads `schema_tables.sql` on every start.
 
 | File | What it is |
 | --- | --- |
-| `schema_tables.sql` | PostgreSQL DDL: 43 tables, indexes, the graph sync outbox trigger, and the retention and deletion triggers. Docker Compose loads it into an empty database (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
-| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. The Compose service `neo4j-init` applies it (15 uniqueness constraints, 2 indexes). |
+| `schema_tables.sql` | PostgreSQL DDL: 45 tables, indexes, the graph sync outbox trigger, the retention and deletion triggers, and the logged read functions and access-log triggers (RD-009). It is loaded into an empty database; the Compose `test-db` service does so on every start (checked on PostgreSQL 16.9, PostGIS 3.5.2, pgRouting 3.8.0). |
+| `graph_schema.cypher` | Neo4j constraints, the node and relationship catalogue, and sketches of the main queries. Apply it once to Neo4j Aura (15 uniqueness constraints, 2 indexes, all `IF NOT EXISTS`). |
 | `er_diagram.dot`, `graph_model.dot`, `cross_db_mapping.md` | Also written by `model.py`, but not committed. They hold the ER diagram (tables with a thick green border are projected to Neo4j), the Neo4j graph model, and the shared-ID table in section 2. Render the diagrams with Graphviz, e.g. `dot -Tsvg er_diagram.dot -o er_diagram.svg`. |
 
-The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-11-27).
+The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py` generates (checked 2026-12-15).
 
 ## 1. Which database holds what
 
@@ -103,7 +105,10 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | --- | --- |
 | Sync worker | `backend/app/workers/outbox_sync.py`, the only code that writes to Neo4j (through `repositories/graph/projection_repository.py`). Its `PROJECTION` table maps each outbox entity to its label or relationship. |
 | API reads of Neo4j | Run in READ-mode sessions (`core/graph.read_session`), so Neo4j rejects a write from the API side. |
+| Clinical reads and the access log | The API's role (`db/init/30_app_role.sql`) cannot SELECT clinical content; it calls the logged functions `read_diagnoses`, `read_evidence_files`, `open_evidence_file`, `read_status_changes`. Request context comes from `core/database.set_audit_context`; row rules from `services/clinical_access.py`. |
 | Sync status and reconciliation | `GET /api/graph/sync-status`, `GET /api/graph/sync-events`, `POST /api/graph/sync-events/{id}/retries`, `POST /api/graph/reconciliations`. |
+| Login sessions (SY-002) | `core/security.get_current_principal` accepts a token only while its `auth_session` row is open and the user is active; `services/auth_service.py` writes `auth_session` and `auth_log`. |
+| Plan change log (SY-001) | `services/plan_change_service.PlanChangeLog.record`, called in the transaction that changes the plan. |
 
 ## 4. Main changes
 
@@ -115,7 +120,7 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 | Real-time | `notification`, `plan_change_log`, `tdx_section_map`, `live_edge_speed` |
 | Clinical | `diagnosis_medication` |
 | Compliance | `processing_purpose`, `privacy_notice`, `notice_ack`, `retention_rule`, `destruction_request`, `destruction_log` |
-| System | `auth_log`, `backup_log`, `graph_sync_outbox` |
+| System | `auth_log`, `auth_session` (added 2026-12-04, SY-002), `backup_log`, `graph_sync_outbox` |
 
 **Fixes:**
 - **Duplicate `updated_at`:** removed. `diagnosis_update` now uses `changed_at`, and append-only logs get no `updated_at`.
@@ -130,7 +135,19 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
   - New columns: `outcome` (allowed/denied) and `purpose_code`.
   - New action: `upload`.
   - It references records by plain ID, with no foreign key, so log rows outlive destroyed records.
-- **Deleting records:** a trigger blocks deleting a diagnosis or evidence file before its retention date. Nothing sets an evidence file's retention date yet, so evidence deletes are always blocked (section 5).
+- **Deleting records:** a trigger blocks deleting a diagnosis or evidence file before its retention date. An evidence file's date comes from the `image`/`video` rule (`evidence_retention` trigger).
+- **Access log (RD-001, RD-005, RD-009), added 2026-12-02:**
+  - Logged read functions return diagnoses (with medication), evidence metadata, storage locations and status history, and write one `access_log` row per record returned. They need `app.user_id` to be set.
+  - Triggers log inserts, edits and deletes of `diagnosis` and `evidence_file`, and write `diagnosis_update` on every status change, with the note from `app.status_note`.
+  - Medications are changed only through `set_diagnosis_medications`, which refuses signed records.
+  - Within one transaction, a user's repeat of the same action on the same record is logged once.
+  - `has_consent(patient, appointment, type)` returns the active consent covering a scope (DM-007).
+- **Consent:** new column `proof` (the signature, the acknowledged text, or a reference to the recording or scan, RD-006).
+- **FR v4 services (migrations `db/migrations/v2_hospital_modality.sql` and `v2_video_link_evidence_retention.sql`):**
+  - `care_request`, `appointment` and `diagnosis`: `modality` is `Hospital`, `Offline` (home care visit) or `Remote`. FR v4 keeps `Offline`; the FR v3 rename to `HomeVisit` was dropped.
+  - `appointment.video_link`: the hospital system's video-call link. Two CHECKs allow it only on `Remote` appointments and only as an `https://` link (PAT-002, GFR-011, RD-002).
+  - `evidence_file.retention_until` is set by the `evidence_retention` trigger (image/video rule, counted from `stored_at`), and destroying a diagnosis removes its evidence rows (`ON DELETE CASCADE`, DM-004).
+  - `read_diagnoses` returns diagnoses in plain time order (RD-001).
 - **Constraints and checks:**
   - EXCLUDE constraints stop double-booking a doctor or a car, and putting one crew member on two cars at the same time.
   - New role `custodian`, and a CHECK that a user's role matches its linked doctor, crew member or patient.
@@ -147,17 +164,19 @@ The committed `schema_tables.sql` and `graph_schema.cypher` match what `model.py
 ### Schema gaps (found 2026-11-27 when loading the schema)
 
 Items 1–6 were reproduced against the running database, in a transaction that was rolled back.
+Items marked **Fixed** are covered by tests in `backend/tests/test_remote_diagnosis.py` and
+`backend/tests/test_system.py`.
 
 1. **Fixed 2026-12-02: diagnoses couldn't be inserted.** `retention_rule` started empty, so the `diagnosis_retention` trigger set `retention_until = NULL` and the CHECK `is_human_trial OR retention_until IS NOT NULL` failed. `db/init/20_reference_data.sql` now seeds the default rules (Medical Care Act Art. 70: 7 years, or age 18 + 7) for `diagnosis`, `image` and `video`. Tested on a fresh volume: an adult's diagnosis gets +7 years, a minor's gets birth + 25 years, a human-trial record gets NULL, the date is recomputed when `diagnosed_at` changes, and an early delete is blocked. (DM-001)
-2. **Evidence retention is never set.** Nothing fills `evidence_file.retention_until`. `block_early_delete` treats NULL as "forever", so evidence files can never be deleted, and DM-002's evidence list stays empty. (DM-001, DM-012)
+2. **Fixed 2026-12-02: evidence retention was never set.** The `evidence_retention` trigger now sets `evidence_file.retention_until` from the `image`/`video` rule, counted from `stored_at`, with the patient taken from the diagnosis or the appointment. Evidence of a human-trial diagnosis has no end date. (DM-001, DM-012)
 3. **Destroying a diagnosis is blocked by its evidence.** `evidence_file.diagnosis_id` has no `ON DELETE` action, so deleting an expired diagnosis fails while evidence rows exist. Either define the deletion order (evidence first) or change the FK. (DM-004)
 4. **The outbox loses the keys `TREATED` needs on delete.** A `diagnosis` delete enqueues only `diagnosis_id`. Once the row is gone, the worker can't tell which (doctor, patient) `TREATED` edge to recompute. Add the old FK IDs (or a payload) to `graph_sync_outbox` for deletes. (GFR-004)
-5. **Append-only logs aren't enforced.** `UPDATE access_log ...` succeeds. Add `REVOKE UPDATE, DELETE` for the app role (or a trigger) on `access_log`, `auth_log`, `destruction_log`, `plan_change_log` and `backup_log`. (RD-009)
-6. **The backend connects as a superuser.** `POSTGRES_USER` is the database owner and a superuser. RD-009 needs an application role with no direct `SELECT` on clinical tables, reading through logged `SECURITY DEFINER` functions. Neither the role nor those functions exist yet.
-7. **Database objects named in the requirements are missing:** `cars_covering(location_id, ts)` (SD-002), `has_consent(...)` (DM-007), the logged read function (RD-001), the `diagnosis_update` history trigger (RD-005), and views for DM-002, DM-005 and ADM-001.
-8. **`consent` can't store the signature or checkbox acknowledgement;** it only has `method`. (RD-006)
+5. **Fixed 2026-12-02 for the API: append-only logs weren't enforced.** The application role has no INSERT, UPDATE or DELETE on `access_log` (rows come only from the logging functions and triggers), and no UPDATE or DELETE on `auth_log`, `destruction_log`, `plan_change_log`, `backup_log` and `notice_ack`. The owner account used by the workers can still change them. (RD-009)
+6. **Fixed 2026-12-02 for the API, open again online: the backend connected as a superuser.** The application role `healthcare_app` (`db/init/30_app_role.sql`) has no SELECT on clinical content and reads it through the logged `SECURITY DEFINER` functions; the tests connect as it. Since 2026-12-11 the backend uses the online Supabase database as the user in `POSTGRES_URI` (`postgres`), because the role doesn't exist there yet. The outbox worker, the scheduler and the seed use the owner account.
+7. **Partly fixed: database objects named in the requirements.** Added 2026-12-02: `has_consent(patient, appointment, type)` (DM-007), the logged read functions (RD-001), the `diagnosis_update` status trigger (RD-005). Still missing: `cars_covering(location_id, ts)` (SD-002) and the views for DM-002, DM-005 and ADM-001.
+8. **Fixed 2026-12-02: `consent` couldn't store the signature or checkbox acknowledgement.** New column `consent.proof`. (RD-006)
 9. **`patrol_schedule` has no effective date range,** although SD-001 says "effective time intervals". Nothing stops one car being scheduled in two areas at overlapping times.
-10. **Logout can't revoke a JWT before it expires:** there is no token denylist table. (SY-002)
+10. **Fixed 2026-12-04: logout couldn't revoke a JWT before it expired.** New table `auth_session`, one row per issued token (the JWT `jti`). A token is accepted only while its session is not revoked or expired and the user is active, so logout, a password reset or a deactivation ends it at once. Indexes `auth_log (username, at)` (login lockout) and `auth_session (user_id) WHERE revoked_at IS NULL`. (SY-002)
 11. **The road network isn't loaded.** `ways` / `ways_vertices_pgr` come from `osm2pgrouting`, which isn't part of the Docker setup yet. SD-003, SD-005 and RT-001 need an OSM import step, and `tdx_section_map.way_gid` / `live_edge_speed.way_gid` have no FK to it.
 12. **Required coverage is the same every day:** `area.required_from` / `required_to` has no weekday. (SD-006)
 
@@ -165,7 +184,14 @@ Items 1–6 were reproduced against the running database, in a transaction that 
 
 These come from `docker-compose.yml` and `.env`:
 
-- **Schema loading.** `schema_tables.sql` and then `db/init/20_reference_data.sql` (the default retention rules) are mounted into the PostgreSQL image's init directory and run only when the data volume is empty. The reference data file is idempotent, so it can also be applied to an existing database (command in its header). `graph_schema.cypher` is applied by the one-shot `neo4j-init` service on every start; it uses `IF NOT EXISTS` throughout.
-- **Time zone (SY-004).** PostgreSQL `timezone` and Neo4j `db.temporal.timezone` are both set from `APP_TIMEZONE` (default `Asia/Taipei`). Columns are TIMESTAMPTZ, so stored instants don't depend on it.
-- **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`).
-- **Versions.** Images are pinned: `pgrouting/pgrouting:16-3.5-3.8.0` and `neo4j:5.26.32-community`.
+- **The databases are online** (since 2026-12-11): PostgreSQL on Supabase (`POSTGRES_URI`, PostgreSQL 17 with PostGIS 3.3 and pgRouting 3.4) and Neo4j on Neo4j Aura (`NEO4J_URI`, Neo4j 5.27). The shared Supabase database has the full schema, RD/SY included (checked 2026-12-15; only some constraint names differ); `db/migrations/v2_rd_sy.sql` brings an older v2 database to it (see the README).
+- **Schema loading.** Into an empty database, as the owner: `schema_tables.sql`, then `db/init/20_reference_data.sql` (retention rules, processing purposes), then `db/init/30_app_role.sql` (the API's role and grants); commands in the README. The two `db/init` files are idempotent, so they can also be applied to an existing database. `graph_schema.cypher` uses `IF NOT EXISTS` throughout and is applied to Aura by hand. The Compose `test-db` service (tests only, kept in memory) loads the three SQL files on every start; for the GFR suite, `backend/tests/run_gfr_integration.ps1` applies `graph_schema.cypher` to `test-neo4j` the same way.
+- **Time zone (SY-004).** Supabase runs in Asia/Taipei and `test-db` in `APP_TIMEZONE` (default `Asia/Taipei`); Neo4j Aura runs in UTC and cannot be changed. Columns are TIMESTAMPTZ, so stored instants don't depend on it.
+- **Database accounts (RD-009).** The API should use the application role `healthcare_app`; the outbox worker, the scheduler, the seed (`seed` service) and schema changes use the owner. Online, everything uses the user in `POSTGRES_URI` until the role exists there; the tests connect to `test-db` as the role.
+- **TLS (SY-003).**
+  - The one-shot `certs` service (`backend/scripts/dev_certs.py`) puts a development CA and the API's server certificate in the `certs` volume. It discards the CA's key after signing.
+  - Supabase: `sslmode=require` by default, or `verify-full` with Supabase's CA in `POSTGRES_URI`.
+  - Neo4j Aura: `neo4j+s://`, the certificate checked against the system's trusted roots.
+  - `test-db` and `test-neo4j` are the only plain connections: test rows only, reachable only inside the Compose network.
+- **Evidence files and backups (DM-009, DM-011).** These are kept outside the database, on the Docker volumes `evidence_data` (mounted at `/data/evidence`) and `backup_data` (`/data/backups`). Evidence files are encrypted with AES-256-GCM using `EVIDENCE_ENCRYPTION_KEY` (64 hex characters); `evidence_file.encryption_key_id` records which key (`EVIDENCE_KEY_ID`, default `k1`). A backup is one `.tar` with a `pg_dump` of the database and the evidence files as stored; `backup_log` gets one row per backup when it ends (append-only). `backend/scripts/restore_backup.py` restores it into a new database.
+- **Versions.** Images are pinned: `pgrouting/pgrouting:17-3.5-3.8.0` (`test-db`, PostgreSQL 17 like Supabase) and the backend's `python:3.12.15-slim-bookworm`.

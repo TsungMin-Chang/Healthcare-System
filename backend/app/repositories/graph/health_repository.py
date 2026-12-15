@@ -19,7 +19,7 @@ class GraphProbe:
 
 
 class GraphHealthRepository:
-    def __init__(self, driver: Driver, database: str) -> None:
+    def __init__(self, driver: Driver, database: str | None) -> None:
         self._driver = driver
         self._database = database
 
@@ -28,7 +28,8 @@ class GraphHealthRepository:
             # First query also opens the connection; the timed one below is a single round trip.
             component = session.run(
                 "CALL dbms.components() YIELD name, versions, edition "
-                "RETURN name, versions[0] AS version, edition"
+                "RETURN name, versions[0] AS version, edition "
+                "ORDER BY CASE name WHEN 'Neo4j Kernel' THEN 0 ELSE 1 END, name LIMIT 1"
             ).single(strict=True)
             sent_at = utc_now()
             record = session.run("RETURN datetime() AS now, datetime().timezone AS tz").single(strict=True)
