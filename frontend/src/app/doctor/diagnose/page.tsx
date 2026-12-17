@@ -52,8 +52,8 @@ export default function NewDiagnosisPage() {
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    api.listPatients().then((p) => setPatients(p.items));
-    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId }).then((p) => setAppts(p.items));
+    api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
+    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId }).then((p) => setAppts(p.items)).catch((e) => toast.error((e as Error).message));
   }, [doctorId]);
 
   const loadConsent = async (a: AppointmentRead) => {

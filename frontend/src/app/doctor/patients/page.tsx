@@ -30,7 +30,7 @@ export default function PatientTimelinePage() {
   const [onlyRecord, setOnlyRecord] = useState<number | null>(null);
 
   useEffect(() => {
-    api.listPatients().then((p) => setPatients(p.items));
+    api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
   }, []);
 
   const load = useCallback(() => {

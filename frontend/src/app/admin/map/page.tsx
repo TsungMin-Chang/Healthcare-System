@@ -42,9 +42,9 @@ export default function AdminMapPage() {
   const reloadTraffic = useCallback(() => { api.getTrafficImpacts().then(setTraffic).catch(() => {}); }, []);
 
   useEffect(() => {
-    api.listAreas().then((p) => setAreas(p.items));
-    api.getCarPositions().then(setCars);
-    api.listPatients().then((p) => setPatients(p.items));
+    api.listAreas().then((p) => setAreas(p.items)).catch((e) => toast.error((e as Error).message));
+    api.getCarPositions().then(setCars).catch((e) => toast.error((e as Error).message));
+    api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
     api.getTrafficImpacts().then(setTraffic).catch(() => {});
     api.getTrafficFeedStatus().then(setFeed).catch(() => {});
   }, []);
