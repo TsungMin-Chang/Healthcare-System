@@ -28,7 +28,7 @@ Paste this file into a new chat to continue. Last updated 2026-12-15 (evening).
 - Branding: "Ignis & Terra Health", Juan's palette (teal `#0F6B63` primary, ember `#B5442A` brand-only accent, status colours success/warning/danger/info), Figtree font, logo in `components/layout/logo.tsx`; tokens in `src/app/globals.css`.
 - Checks: `node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json` and `node node_modules/eslint/bin/eslint.js src` (both clean).
 
-## Pages built (all on mock data, nothing tested by Sandra yet in this batch)
+## Pages built
 | Role | Page | Requirements |
 |---|---|---|
 | all | Login, role-based menus, log out | SY-002 |
@@ -60,24 +60,35 @@ No placeholders left. Real-Time mocks: `src/mocks/realtime.ts` (demo clock = dem
 ### 12/15 afternoon: Real-Time pages
 Checked: tsc + eslint clean, `next build` OK, headless click-through of the whole emergency → doctor → crew → patient flow (22/24 checks, the 2 misses were wrong test expectations). Files: `src/mocks/realtime.ts`, `src/lib/{api,types,time,roles}.ts`, `src/mocks/handlers.ts` (listRoutes honours active_only), `src/app/admin/dispatch`, `src/app/doctor/schedule`, `src/app/{patient,doctor,crew}/notifications`, `src/components/{realtime-bits,notifications-list}.tsx`, admin map + crew route (emergency stop label), TEST_CHECKLIST (Batch 5), this file.
 
-## Testing
-- `frontend/TEST_CHECKLIST.md`: 107 checks (Batch 5 = Real-Time, Batch 6 = v4 + new features; do each batch in order without refreshing). Sandra will test all of them in one go **once the frontend is connected to the online backend**.
+## Status (17 Dec, night)
+- **Real-data testing done** for rounds 1, 3–7 (admin map/visits/setup, doctor, patient, crew, dispatch, custodian). All fixes committed and pushed (`69911a9`, `9750660`). Round 2 (booking + graph) and other graph features are blocked: see `GRAPH_ISSUES.md`.
+- 107-item `TEST_CHECKLIST.md` not re-run on real data; the rounds above covered the same pages.
+
+## Hosting (live since 17 Dec)
+| | URL | Platform | Source | Updates |
+|---|---|---|---|---|
+| Frontend | https://healthcare-system-frontend.vercel.app | Vercel (Hobby, Sandra's account) | **Sandra's fork** `TsungMin-Chang/Healthcare-System`, default branch `sandra/frontend`, root `frontend/` | Auto on push |
+| Backend | https://healthcare-system-production-fbd8641d.up.railway.app | Railway (Free plan, Sandra's account, project `pure-stillness`, Southeast Asia) | Team repo `yun206000/Healthcare-System` (public), branch `main`, root `/backend`, Dockerfile, watch path `/backend/**` | Auto on push to `main` |
+- Vercel env: `BACKEND_URL` = the Railway URL, `NEXT_PUBLIC_USE_MOCK=false`. Next.js rewrites `/api/*` and `/health` to Railway, so no CORS.
+- Railway variables: everything from `.env.v2` + `PORT=8000`, `DB_CONNECT_TIMEOUT_SECONDS=20`, `APP_TIMEZONE`/`TZ=Asia/Taipei`, `EVIDENCE_KEY_ID=kek-team-2026` + `EVIDENCE_ENCRYPTION_KEY` (from Juan). Volume `/data/evidence` keeps uploads.
+- Sandra's `git push` goes to **both** repos (origin has 2 push URLs: yun206000 + TsungMin-Chang), so one push updates the team repo and Vercel.
+- Railway Free plan sleeps when idle: open the site a few minutes before the demo. No outbox worker on Railway (see GRAPH_ISSUES.md G1).
+- Seeded evidence files use key `kek-synthetic-2026` and aren't on Railway: Verify on old records fails; new uploads work. Ask Juan for that key + the `.enc` files if needed.
+
+## Local dev
+- `frontend/.env.local`: `NEXT_PUBLIC_USE_MOCK=false`, `BACKEND_URL=` the Railway URL (or `http://127.0.0.1:8001` for local Docker). `npm run dev` → http://localhost:3000.
+- Local Docker backend is now only a fallback: `docker compose --env-file .env.v2 -f docker-compose.aura.yml -f docker-compose.local.yml up -d backend` from `Healthcare-System/` (`docker-compose.local.yml` = 20 s Neo4j timeout, not committed). Stop with `... down`.
 
 ## Waiting on the team
-1. **Backend:** no hosted URL yet. Plan: Sandra runs it locally with Docker Desktop (Apple Silicon) + `.env.v2` from the team (README "Neo4j Aura" section, http://127.0.0.1:8001). Hosting does not need a public repo (owner connects Render/Railway, or `railway up`).
-2. Backend: put `dispatch_id` in the crew's `dispatch` notification payload (urgent_doctor_service.py), so crew can acknowledge from Notifications. The mock already does this.
-
-## Local backend (works since 12/15 night)
-- Docker Desktop (Apple Silicon) on Sandra's Mac. Settings: `Healthcare-System/.env.v2` (not in Git): Supabase `POSTGRES_URI` + Neo4j Aura (`20b7a65d`, owner: the graph teammate; free Aura pauses when unused, ask her to resume it).
-- Start: `docker compose --env-file .env.v2 -f docker-compose.aura.yml up -d --build backend` (auto-restarts with Docker). Check: `curl http://127.0.0.1:8001/health` → both `ok`.
-- Workers (outbox-worker, slot-scheduler) NOT started by Sandra; confirm the graph teammate runs them (only one per database).
-- Frontend: `frontend/.env.local` = `NEXT_PUBLIC_USE_MOCK=false`, `BACKEND_URL=http://127.0.0.1:8001`. Run `npm run dev`, open http://localhost:3000.
+1. Graph: outbox worker / neo4j-init / Aura pausing → `GRAPH_ISSUES.md`.
+2. Backend: `dispatch_id` in the crew's `dispatch` notification payload (crew can't acknowledge from Notifications yet).
+3. Backend: occasional HTTP 500 on `/patients/{id}` under parallel load (frontend retries + toasts).
+4. Evidence key `kek-synthetic-2026` + seeded files (Juan).
 
 ## Next steps
-1. Test with real data in 7 rounds: admin (Live map, Day visits, Setup) → admin (Book with test patient pt40, Show graph) → dr01 (records, new diagnosis, schedule) → pt01 (request, records, details, notifications) → crew01 (route, notifications) → admin (Dispatch & reassign, change log) → custodian (expiring). Screenshot → Claude fixes → recheck. Shared database: use test patients, don't delete.
-2. Then the 107-item checklist.
-3. Report, poster, 4-minute video (12/20); demo 12/21.
-
+1. Fix the graph issues with the team, then retest Round 2 (booking, Find options, Show graph, Compare) — list in `GRAPH_ISSUES.md`.
+2. Demo script, 4-minute video, poster, report (due 12/20); demo 12/21. System done 12/18.
+3. Before the demo: open the live site (wakes Railway), check `/health`.
 
 ## Graph issues
 All Neo4j / sync problems and the features they block are tracked in `GRAPH_ISSUES.md`.
