@@ -303,6 +303,33 @@ def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monke
     assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
 
 
+def test_gfr_004_repeated_events_for_one_row_are_applied_once(stack, monkeypatch):
+    settings, engine, _, _, worker = stack
+    drain(worker)
+    visit = route_demo_visit(engine)
+    with engine.begin() as conn:
+        ids = [conn.execute(text("""
+            INSERT INTO graph_sync_outbox (entity, entity_id, op)
+            VALUES ('appointment', :id, 'upsert') RETURNING event_id
+        """), {"id": str(visit)}).scalar_one() for _ in range(settings.outbox_batch_size + 5)]
+    applied = []
+    apply_event = worker._apply_event
+
+    def counting(pg, entity, key):
+        applied.append((entity, key))
+        return apply_event(pg, entity, key)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_apply_event", counting)
+        drain(worker)
+    # more repeats than one batch holds, yet the row is read and projected once
+    assert applied.count(("appointment", str(visit))) == 1
+    with engine.connect() as conn:
+        statuses = conn.execute(text("SELECT DISTINCT status FROM graph_sync_outbox WHERE event_id = ANY(:ids)"),
+                                {"ids": ids}).scalars().all()
+    assert statuses == ["done"]
+
+
 def test_gfr_012_scoped_graph_and_ordered_http_paths(stack):
     settings, engine, _, api, worker = stack
     visit = route_demo_visit(engine)
