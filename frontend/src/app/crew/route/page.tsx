@@ -93,7 +93,8 @@ export default function CrewRoutePage() {
         <p className="text-xs text-muted-foreground">You see addresses and times only. Medical details stay with the doctor.</p>
       </div>
 
-      <MapView route={route} cars={myCar} traffic={traffic} height={720} />
+      <MapView route={route} cars={myCar} traffic={traffic} height={720}
+        stopLabel={(s, n) => `${n}. ${s.alert_id ? "🚨 Emergency · " : ""}${visitOf(s.appointment_id)?.location.address ?? "Stop"} · ${s.arrived_at ? "✓ done" : `ETA ${fmtTime(s.eta)}`}`} />
     </div>
   );
 }

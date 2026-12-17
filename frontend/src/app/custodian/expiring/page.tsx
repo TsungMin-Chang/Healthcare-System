@@ -57,7 +57,8 @@ export default function ExpiringRecordsPage() {
     (r.patient_name ?? "").toLowerCase().includes(q));
   // When the search narrows to one patient, offer to request destruction for all of their records at once.
   const onePatient = q && rows.length > 0 && rows.every((r) => r.patient_id === rows[0].patient_id) && searchBy !== "record" ? rows[0] : null;
-  const requestable = rows.filter((r) => !r.pending_destruction_request_id);
+  // The backend refuses a request before the retention date, so only records past it can be requested.
+  const requestable = rows.filter((r) => !r.pending_destruction_request_id && r.days_left <= 0);
 
   const requestAll = async () => {
     if (!onePatient) return;
@@ -156,7 +157,11 @@ export default function ExpiringRecordsPage() {
                 <td>{r.retention_until}</td>
                 <td>{daysLabel(r.days_left)}</td>
                 <td>
-                  {!req ? (
+                  {!req && locked ? (
+                    <span className="text-xs text-muted-foreground" title={`This record must be kept until ${r.retention_until}`}>
+                      🔒 Kept until {r.retention_until}; you can request destruction from then
+                    </span>
+                  ) : !req ? (
                     <Button size="sm" variant="outline" disabled={busy !== null}
                       onClick={() => {
                         if (!window.confirm(`Request destruction of ${r.record_type} #${r.record_id} of ${r.patient_name ?? `patient #${r.patient_id}`}?`)) return;

@@ -273,6 +273,13 @@ function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyA
   }
 
   const [lon, lat] = alert.location.geometry.coordinates as number[];
+  // Map: only the cars that matter for this alert (the sent one, or the proposals), labelled like the table.
+  const onMap = confirmed ? [confirmed] : proposals.filter((d) => d.status === "proposed");
+  const shownCars = cars && onMap.length
+    ? { ...cars, features: cars.features.filter((f) => onMap.some((d) => d.patrol_car.patrol_car_id === f.properties?.patrol_car_id)) }
+    : cars;
+  const carLabels = Object.fromEntries(onMap.map((d) => [d.patrol_car.patrol_car_id,
+    confirmed ? `🚑 ${d.patrol_car.plate_number} · sent` : `${d.proposal_rank} · ${d.patrol_car.plate_number} · ${Math.round(d.est_minutes)} min`]));
   const delayed = result?.delayed_appointments ?? [];
 
   return (
@@ -299,8 +306,7 @@ function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyA
                   </select>
                 </label>
               )}
-              <Button size="sm" variant="outline" onClick={() => close("resolved")}>✓ Mark resolved</Button>
-              <Button size="sm" variant="ghost" onClick={() => close("cancelled")}>Cancel alert</Button>
+              <Button size="sm" variant="ghost" onClick={() => close("cancelled")}>Cancel alert (false alarm)</Button>
             </div>
           )}
         </section>
@@ -366,7 +372,7 @@ function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyA
         {confirmed && (
           <section className="space-y-2 rounded-lg border p-4 text-sm">
             <h3 className="font-semibold">3. Doctor</h3>
-            {alert.assigned_doctor_id && !assigned && <p>✅ Doctor #{alert.assigned_doctor_id} assigned · urgent visit #{alert.appointment_id}</p>}
+            {alert.assigned_doctor_id && !assigned && <p>✅ 🩺 {doctor(alert.assigned_doctor_id)} assigned · urgent visit #{alert.appointment_id}</p>}
             {assigned && (
               <div className="space-y-1 rounded-md bg-[var(--success-bg)] p-3">
                 <div>✅ <b>{assigned.doctor.full_name}</b> goes with 🚑 {confirmed.patrol_car.plate_number}</div>
@@ -406,11 +412,24 @@ function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyA
             )}
           </section>
         )}
+
+        {/* step 4: close the emergency once the patient has been seen */}
+        {alert.status === "dispatched" && (
+          <section className="space-y-2 rounded-lg border border-[var(--brand-primary)] p-4 text-sm">
+            <h3 className="font-semibold">4. Finish</h3>
+            <p className="text-muted-foreground">
+              {alert.assigned_doctor_id || assigned ? "When the doctor has seen the patient, close the emergency." : "Assign a doctor first (step 3), then close the emergency after the visit."}
+            </p>
+            <Button className="w-full" onClick={() => close("resolved")}>✓ Mark emergency resolved</Button>
+          </section>
+        )}
       </div>
 
       <div className="space-y-2">
-        <MapView cars={cars} route={route} points={[{ id: `alert-${alert.alert_id}`, lon, lat, label: `🚨 #${alert.alert_id} ${name(alert.patient_id)}`, color: "#C62828" }]} height={520} />
-        <p className="text-xs text-muted-foreground">Red dot: the patient. Coloured dots: patrol cars. Line: the car&apos;s route after dispatch.</p>
+        <MapView cars={shownCars} carLabels={carLabels} route={route} points={[{ id: `alert-${alert.alert_id}`, lon, lat, label: `🚨 #${alert.alert_id} ${name(alert.patient_id)}`, color: "#C62828" }]} height={520} />
+        <p className="text-xs text-muted-foreground">
+          Red dot: the patient. {confirmed ? "The car that was sent" : proposals.length ? "Only the proposed cars, numbered as in the table" : "All patrol cars"}. Line: the car&apos;s route after dispatch.
+        </p>
       </div>
     </div>
   );
@@ -430,7 +449,7 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
   const [reason, setReason] = useState(REASONS[0]);
   const [note, setNote] = useState("");
   const [created, setCreated] = useState<ResourceUnavailabilityCreated | null>(null);
-  const [focus, setFocus] = useState<number | "">(1);
+  const [focus, setFocus] = useState<number | "">("");
   const [proposals, setProposals] = useState<ReassignmentProposal[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -450,6 +469,10 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
   useEffect(() => { loadProposals(focus); }, [focus, loadProposals]);
 
   const plate = (id: number) => cars.find((c) => c.patrol_car_id === id)?.plate_number ?? `Car #${id}`;
+  // only cars marked unavailable have visits to move (the backend lists visits inside their windows)
+  const downIds = [...new Set(windows.map((w) => w.resource_id))];
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- pick the first unavailable car once loaded
+  useEffect(() => { if (focus === "" && downIds.length) setFocus(downIds[0]); }, [focus, downIds.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     if (!carId) return;
@@ -525,12 +548,20 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
       <section className="space-y-3 rounded-lg border p-4 text-sm">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-semibold">Move visits to another car</h3>
-          <select className="rounded-md border px-2 py-1" value={focus} onChange={(e) => setFocus(e.target.value ? Number(e.target.value) : "")}>
-            {cars.map((c) => <option key={c.patrol_car_id} value={c.patrol_car_id}>visits of 🚑 {c.plate_number}</option>)}
-          </select>
+          {downIds.length > 0 && (
+            <select className="rounded-md border px-2 py-1" value={focus} onChange={(e) => setFocus(e.target.value ? Number(e.target.value) : "")}>
+              {downIds.map((id) => <option key={id} value={id}>visits of 🚑 {plate(id)} (unavailable)</option>)}
+            </select>
+          )}
         </div>
-        <p className="text-xs text-muted-foreground">Other cars must cover the same area at that time and be free. The doctor moves with the visit. Ranked by extra driving.</p>
-        <ReassignmentTable proposals={proposals} name={name} doctor={doctor} busy={busy} onMove={move} />
+        <p className="text-xs text-muted-foreground">Only cars marked unavailable are listed: their visits inside the unavailable time need another car. Other cars must cover the same area then and be free. The doctor moves with the visit. Ranked by extra driving.</p>
+        {downIds.length === 0 ? (
+          <p className="text-muted-foreground">No car is unavailable, so there is nothing to move.</p>
+        ) : proposals.length === 0 ? (
+          <p className="text-muted-foreground">✅ No booked visits fall in 🚑 {focus ? plate(focus) : ""}&apos;s unavailable time. Nothing to move.</p>
+        ) : (
+          <ReassignmentTable proposals={proposals} name={name} doctor={doctor} busy={busy} onMove={move} />
+        )}
       </section>
     </div>
   );
@@ -540,12 +571,78 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
 // SY-001: every change to the plan, old vs new
 // =====================================================================================
 const TRIGGER: Record<string, string> = {
-  traffic: "🐢 Traffic", alert: "🚨 Emergency", urgent_case: "🩺 Doctor to emergency", doctor_unavailable: "🩺 Doctor unavailable",
+  traffic: "🐢 Traffic", alert: "🚨 Emergency (car or doctor)", urgent_case: "🩺 Doctor to emergency", doctor_unavailable: "🩺 Doctor unavailable",
   car_unavailable: "🔧 Car unavailable / reassigned", manual: "✍️ Manual",
 };
 
+type Plan = Record<string, unknown> | null | undefined;
+/** What happened, in words: the backend logs both emergency steps as `alert`, so look at the plan itself. */
+function changeTitle(c: PlanChangeRead) {
+  const n = (c.new_plan ?? {}) as Record<string, unknown>;
+  if (c.trigger_type === "alert" && "urgent_appointment_id" in n) return "🩺 Doctor assigned to emergency";
+  if (c.trigger_type === "alert") return "🚨 Car sent to emergency";
+  return TRIGGER[c.trigger_type] ?? c.trigger_type;
+}
+function refLabel(ref?: string | null) {
+  if (!ref) return "";
+  const [kind, id] = ref.split(":");
+  const names: Record<string, string> = { emergency_alert: "Alert", traffic_event: "Road report", resource_unavailability: "Unavailability", appointment: "Visit", route: "Route" };
+  if (kind === "tdx") return "Live traffic (TDX)";
+  return names[kind] ? `${names[kind]} #${id}` : ref;
+}
+const FIELD: Record<string, string> = {
+  doctor_id: "Doctor", patrol_car_id: "Patrol car", route_id: "Route", dispatch_id: "Dispatch", proposals: "Cars proposed (dispatch #)",
+  bookings: "Bookings in the way", moved: "Bookings moved", delayed: "Visits delayed", delayed_visits: "Visits delayed",
+  urgent_appointment_id: "Urgent visit", doctor_was_in_car: "Doctor already in the car", appointments: "Visits affected",
+  patients_notified: "Patients notified", starts_at: "From", ends_at: "Until", reason: "Reason", status: "Status",
+};
+const ID_FIELDS = new Set(["route_id", "dispatch_id", "urgent_appointment_id", "unavailability_id", "change_id"]);
+
+/** Before / after as a short list of labelled values, never raw JSON. */
+function PlanList({ plan, names, other }: { plan: Plan; names: { car: (id: number) => string; doctor: (id: number) => string }; other: Plan }) {
+  if (!plan || Object.keys(plan).length === 0) return <p className="text-muted-foreground">Nothing before this change.</p>;
+  const show = (k: string, v: unknown): string => {
+    if (v === null || v === undefined) return "—";
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    if (k === "patrol_car_id" && typeof v === "number") return names.car(v);
+    if (k === "doctor_id" && typeof v === "number") return names.doctor(v);
+    if (ID_FIELDS.has(k) && typeof v === "number") return `#${v}`;
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v)) return fmtDateTime(v);
+    if (Array.isArray(v)) {
+      if (v.length === 0) return "none";
+      if (v.every((x) => typeof x === "number" || typeof x === "string")) return v.map((x) => (typeof x === "number" ? `#${x}` : x)).join(", ");
+      return `${v.length} item(s)`;
+    }
+    if (typeof v === "object") return `${Object.keys(v as object).length} detail(s)`;
+    return String(v);
+  };
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      {Object.entries(plan).map(([k, v]) => {
+        const changed = other && JSON.stringify(other[k]) !== JSON.stringify(v);
+        return (
+          <div key={k} className="contents">
+            <dt className="text-muted-foreground">{FIELD[k] ?? k.replaceAll("_", " ")}</dt>
+            <dd className={changed ? "font-semibold" : ""}>{show(k, v)}</dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
 function ChangeLog() {
   const [rows, setRows] = useState<PlanChangeRead[]>([]);
+  const [carList, setCarList] = useState<PatrolCarRead[]>([]);
+  const [docList, setDocList] = useState<DoctorRead[]>([]);
+  useEffect(() => {
+    api.listPatrolCars().then((p) => setCarList(p.items)).catch(() => {});
+    api.listDoctors().then((p) => setDocList(p.items)).catch(() => {});
+  }, []);
+  const names = {
+    car: (id: number) => `🚑 ${carList.find((c) => c.patrol_car_id === id)?.plate_number ?? `car #${id}`}`,
+    doctor: (id: number) => docList.find((d) => d.doctor_id === id)?.full_name ?? `doctor #${id}`,
+  };
   const [trigger, setTrigger] = useState<PlanTrigger | "">("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -569,18 +666,18 @@ function ChangeLog() {
         <label className="space-y-1"><div className="font-medium">To</div><input type="date" className="rounded-md border px-2 py-1.5" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         {(trigger || from || to) && <Button size="sm" variant="ghost" onClick={() => { setTrigger(""); setFrom(""); setTo(""); }}>Clear</Button>}
       </div>
-      <p className="text-sm text-muted-foreground">{rows.length} change(s), newest first. Click a row to compare the old and new plan.</p>
+      <p className="text-sm text-muted-foreground">{rows.length} change(s), newest first. Click a row to see the plan before and after; changed values are in bold.</p>
       {rows.map((c) => (
         <details key={c.change_id} className="rounded-lg border text-sm">
           <summary className="flex cursor-pointer flex-wrap items-center gap-3 px-3 py-2">
             <span className="w-28 text-muted-foreground">{fmtDateTime(c.changed_at)}</span>
-            <span className="w-56 font-medium">{TRIGGER[c.trigger_type] ?? c.trigger_type}</span>
-            <span className="font-mono text-xs text-muted-foreground">{c.trigger_ref}</span>
-            <span className="ml-auto text-xs text-muted-foreground">{c.approved_by ? `approved by user #${c.approved_by}` : "automatic"}</span>
+            <span className="w-64 font-medium">{changeTitle(c)}</span>
+            <span className="text-xs text-muted-foreground">{refLabel(c.trigger_ref)}</span>
+            <span className="ml-auto text-xs text-muted-foreground">{c.approved_by ? (c.approved_by === 1 ? "by admin" : `by user #${c.approved_by}`) : "automatic"}</span>
           </summary>
           <div className="grid grid-cols-2 gap-3 border-t p-3">
-            <div><div className="mb-1 text-xs font-semibold">Before</div><pre className="overflow-auto rounded bg-neutral-50 p-2 text-xs">{JSON.stringify(c.old_plan, null, 2) ?? "—"}</pre></div>
-            <div><div className="mb-1 text-xs font-semibold">After</div><pre className="overflow-auto rounded bg-[var(--brand-primary-soft)] p-2 text-xs">{JSON.stringify(c.new_plan, null, 2)}</pre></div>
+            <div className="rounded bg-neutral-50 p-3"><div className="mb-2 text-xs font-semibold uppercase">Before</div><PlanList plan={c.old_plan as Plan} other={c.new_plan as Plan} names={names} /></div>
+            <div className="rounded bg-[var(--brand-primary-soft)] p-3"><div className="mb-2 text-xs font-semibold uppercase">After</div><PlanList plan={c.new_plan as Plan} other={c.old_plan as Plan} names={names} /></div>
           </div>
         </details>
       ))}

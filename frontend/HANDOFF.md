@@ -77,3 +77,7 @@ Checked: tsc + eslint clean, `next build` OK, headless click-through of the whol
 1. Test with real data in 7 rounds: admin (Live map, Day visits, Setup) → admin (Book with test patient pt40, Show graph) → dr01 (records, new diagnosis, schedule) → pt01 (request, records, details, notifications) → crew01 (route, notifications) → admin (Dispatch & reassign, change log) → custodian (expiring). Screenshot → Claude fixes → recheck. Shared database: use test patients, don't delete.
 2. Then the 107-item checklist.
 3. Report, poster, 4-minute video (12/20); demo 12/21.
+
+
+## Graph issues
+All Neo4j / sync problems and the features they block are tracked in `GRAPH_ISSUES.md`.

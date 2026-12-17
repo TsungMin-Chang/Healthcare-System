@@ -277,12 +277,13 @@ export function CrewSetup() {
 // =====================================================================================
 // DM-005: records not signed yet (doctor: their own; admin: everyone's)
 // =====================================================================================
-export function UnsignedList({ doctorId, compact = false }: { doctorId?: number; compact?: boolean }) {
+export function UnsignedList({ doctorId, compact = false, reloadKey = 0 }: { doctorId?: number; compact?: boolean; reloadKey?: number }) {
   const [rows, setRows] = useState<UnsignedDiagnosis[]>([]);
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [doctors, setDoctors] = useState<DoctorRead[]>([]);
-  useEffect(() => { api.listUnsigned({ doctor_id: doctorId, overdue_only: overdueOnly }).then(setRows).catch(err); }, [doctorId, overdueOnly]);
+  // reloadKey changes when a record on the page is signed or changed, so the list refreshes.
+  useEffect(() => { api.listUnsigned({ doctor_id: doctorId, overdue_only: overdueOnly }).then(setRows).catch(err); }, [doctorId, overdueOnly, reloadKey]);
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch(() => {});
     if (!doctorId) api.listDoctors().then((p) => setDoctors(p.items)).catch(() => {});
@@ -298,7 +299,11 @@ export function UnsignedList({ doctorId, compact = false }: { doctorId?: number;
         {overdue > 0 && <StatusBadge value="mismatch" label={`${overdue} over 24 h`} />}
         <label className="ml-auto flex items-center gap-1 text-xs"><input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} /> overdue only</label>
       </div>
+      {rows.length === 0 ? <p className="text-muted-foreground">Nothing to sign. ✅</p> : (
       <table className="w-full">
+        <thead className="border-b text-left text-xs text-muted-foreground">
+          <tr><th className="py-1">Record</th><th>Patient</th>{!doctorId && <th>Doctor</th>}<th>Created</th><th>Status</th></tr>
+        </thead>
         <tbody>{rows.map((r) => (
           <tr key={r.diagnosis_id} className="border-b">
             <td className="py-1">Record #{r.diagnosis_id}</td><td>{name(r.patient_id)}</td>
@@ -308,6 +313,7 @@ export function UnsignedList({ doctorId, compact = false }: { doctorId?: number;
           </tr>
         ))}</tbody>
       </table>
+      )}
       {doctorId && <p className="text-xs text-muted-foreground">Sign from the record card below (search by record ID).</p>}
     </section>
   );

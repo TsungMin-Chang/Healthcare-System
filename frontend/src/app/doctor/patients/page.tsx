@@ -18,6 +18,7 @@ const age = (birth: string) => Math.floor((Date.now() - new Date(birth).getTime(
 export default function PatientTimelinePage() {
   const { user } = useAuth();
   const [patients, setPatients] = useState<PatientRead[]>([]);
+  const [changes, setChanges] = useState(0); // bumps after a sign / status change, to refresh the unsigned list
   const [patientId, setPatientId] = useState(1);
   const [modality, setModality] = useState<Modality | "">("");
   const [status, setStatus] = useState<DiagnosisStatus | "">("");
@@ -68,7 +69,7 @@ export default function PatientTimelinePage() {
   return (
     <div className="max-w-4xl space-y-5">
       <h1 className="text-2xl font-semibold">Medical records</h1>
-      <UnsignedList doctorId={user?.doctor_id ?? 1} compact />
+      <UnsignedList doctorId={user?.doctor_id ?? 1} compact reloadKey={changes} />
 
       {/* search */}
       <form className="flex flex-wrap items-end gap-2 rounded-lg border bg-[var(--muted)] p-3 text-sm" onSubmit={(e) => { e.preventDefault(); search(); }}>
@@ -130,7 +131,7 @@ export default function PatientTimelinePage() {
         </div>
       )}
 
-      {data && <DiagnosisTimelineView diagnoses={shown} mode="doctor" onChanged={load} patientName={p?.full_name} expandId={onlyRecord} />}
+      {data && <DiagnosisTimelineView diagnoses={shown} mode="doctor" onChanged={() => { load(); setChanges((n) => n + 1); }} patientName={p?.full_name} expandId={onlyRecord} />}
     </div>
   );
 }

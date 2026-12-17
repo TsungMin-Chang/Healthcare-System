@@ -91,6 +91,9 @@ export const getCoverage = (q: { patient_id?: number; location_id?: number; at: 
   call<CoverageResult>("/coverages", { query: q, mock: () => mock.getCoverage(q) });
 export const listRoutes = (q: { route_date?: string; patrol_car_id?: number; active_only?: boolean }) =>
   call<Page<RouteSummary>>("/routes", { query: q, mock: () => mock.listRoutes(q) });
+/** SD-003: plan (or re-plan) a car's visits in one area on one day; a re-plan is a new version. */
+export const planRoute = (body: { route_date: string; area_id: number; patrol_car_id: number }) =>
+  call<RouteRead>("/routes", { method: "POST", body, mock: () => mock.getRoute(1) });
 export const getRoute = (route_id: number) =>
   call<RouteRead>(`/routes/${route_id}`, { mock: () => mock.getRoute(route_id) });
 export const getCoverageGaps = (date: string) =>
@@ -100,7 +103,25 @@ export const getTrafficImpacts = () => call<TrafficImpactCollection>("/traffic-i
 export const getTrafficFeedStatus = () => call<TrafficFeedStatus>("/traffic-feed/status", { mock: mock.getTrafficFeedStatus });
 
 // ---------- Patients ----------
-export const listPatients = () => call<Page<PatientRead>>("/patients", { query: { limit: 100 }, mock: mock.listPatients });
+// The backend's list leaves out each patient's home (primary_location); GET /patients/{id} has it.
+// Fill it in once and keep it for a minute, so maps and "at home" forms work.
+let patientCache: { at: number; page: Page<PatientRead> } | null = null;
+export async function listPatients(): Promise<Page<PatientRead>> {
+  if (patientCache && Date.now() - patientCache.at < 60_000) return structuredClone(patientCache.page);
+  const page = await call<Page<PatientRead>>("/patients", { query: { limit: 100 }, mock: mock.listPatients });
+  if (!USE_MOCK) {
+    // 6 at a time with one retry: 40 requests at once overload the backend's database pool (HTTP 500).
+    const one = (p: PatientRead) => call<PatientRead>(`/patients/${p.patient_id}`, { mock: () => p });
+    const filled: PatientRead[] = [];
+    for (let i = 0; i < page.items.length; i += 6) {
+      filled.push(...await Promise.all(page.items.slice(i, i + 6).map((p) =>
+        p.primary_location ? p : one(p).catch(() => one(p)).catch(() => p))));
+    }
+    page.items = filled;
+  }
+  patientCache = { at: Date.now(), page };
+  return structuredClone(page);
+}
 
 // ---------- Scheduling + graph (GFR) ----------
 export const createCareRequest = (body: CareRequestCreate) =>
@@ -208,8 +229,10 @@ export async function uploadDiagnosisEvidence(diagnosis_id: number, file: File, 
 
 // ---------- Patient registration + privacy notice (PAT-001, DM-008) ----------
 export const listPrivacyNotices = () => call<PrivacyNoticeRead[]>("/privacy-notices", { mock: mock.listPrivacyNotices });
-export const createPatient = (body: PatientCreate) =>
-  call<PatientRead>("/patients", { method: "POST", body, mock: () => mock.createPatient(body) });
+export const createPatient = (body: PatientCreate) => {
+  patientCache = null;
+  return call<PatientRead>("/patients", { method: "POST", body, mock: () => mock.createPatient(body) });
+};
 export const acknowledgeNotice = (patient_id: number, notice_version: number) =>
   call<NoticeAckRead>(`/patients/${patient_id}/notice-acknowledgements`, { method: "POST", body: { notice_version }, mock: () => mock.acknowledgeNotice(patient_id, notice_version) });
 
@@ -315,8 +338,10 @@ export const getPatient = (patient_id: number) => call<PatientRead>(`/patients/$
 export const updatePatient = (patient_id: number, body: PatientUpdate) =>
   call<PatientRead>(`/patients/${patient_id}`, { method: "PATCH", body, mock: () => setup.updatePatient(patient_id, body) });
 /** A new primary location ends the previous one (kept as history). */
-export const addPatientLocation = (patient_id: number, body: PatientLocationCreate) =>
-  call<PatientLocationRead>(`/patients/${patient_id}/locations`, { method: "POST", body, mock: () => setup.addPatientLocation(patient_id, body) });
+export const addPatientLocation = (patient_id: number, body: PatientLocationCreate) => {
+  patientCache = null;
+  return call<PatientLocationRead>(`/patients/${patient_id}/locations`, { method: "POST", body, mock: () => setup.addPatientLocation(patient_id, body) });
+};
 
 // ---------- Setup forms (ADM-002, SD-001) ----------
 export const listAvailabilities = (doctor_id: number) =>

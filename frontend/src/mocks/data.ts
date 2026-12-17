@@ -1,5 +1,5 @@
 // Synthetic demo data around Hsinchu (no real people). Shapes follow docs/openapi.json.
-// Demo day: tomorrow (see DEMO_DATE).
+// Demo day: tomorrow with mock data; today with the real backend (see DEMO_DATE).
 import type { AreaRead, LocationRead, PatientRead, DoctorRead, PatrolCarStatus, RouteRead } from "@/lib/types";
 
 // Demo day = tomorrow (Taipei time), so mock dates always fall inside the 14-day booking window.
@@ -7,7 +7,8 @@ const taipeiToday = () => new Date(new Date().toLocaleString("en-US", { timeZone
 export const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 export const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 export const TODAY = ymd(taipeiToday());
-export const DEMO_DATE = ymd(addDays(taipeiToday(), 1));
+// Mock routes and visits are invented for tomorrow; real data lives on real days, so start from today.
+export const DEMO_DATE = process.env.NEXT_PUBLIC_USE_MOCK === "false" ? TODAY : ymd(addDays(taipeiToday(), 1));
 /** Last day patients may book (PAT-002: the next 14 days). */
 export const BOOKING_HORIZON_END = ymd(addDays(taipeiToday(), 14));
 const T = "2026-12-01T09:00:00+08:00"; // generic updated_at

@@ -87,8 +87,9 @@ export default function MyDetailsPage() {
       <section className="space-y-3 rounded-lg border p-4 text-sm">
         <h2 className="font-semibold">Home</h2>
         <p>📍 {p.primary_location?.location.address ?? "Point on the map"} <span className="text-muted-foreground">· since {fmtDate(p.primary_location?.valid_from)}</span></p>
-        <div className="font-medium">Moved? Click your new home on the map</div>
-        <MapPicker value={point} onPick={(lon, lat) => setPoint([lon, lat])} height={260} />
+        <div className="font-medium">Moved? Click your new home on the map <span className="font-normal text-muted-foreground">(teal = home now, orange = new)</span></div>
+        <MapPicker value={point} onPick={(lon, lat) => setPoint([lon, lat])} height={260}
+          current={(p.primary_location?.location.geometry.coordinates as [number, number] | undefined) ?? null} currentLabel="🏠 Home now" />
         <input className={input} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="New address (optional), e.g. No. 8, Minzu Rd., East Dist." />
         <Button variant="outline" disabled={busy || !point} onClick={move}>{point ? "Save new home" : "Pick a point first"}</Button>
       </section>

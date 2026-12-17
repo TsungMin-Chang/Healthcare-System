@@ -27,7 +27,8 @@ export function DiagnosisTimelineView({
   if (!diagnoses.length) return <p className="text-sm text-muted-foreground">No diagnoses match these filters.</p>;
   return (
     <ol className="relative space-y-6 border-l-2 border-neutral-200 pl-6">
-      {diagnoses.map((d) => (
+      {/* Newest first (the backend sends them oldest first). */}
+      {[...diagnoses].sort((a, b) => new Date(b.diagnosed_at).getTime() - new Date(a.diagnosed_at).getTime()).map((d) => (
         <li key={d.diagnosis_id} className="relative">
           <span className="absolute -left-[33px] top-5 size-4 rounded-full border-2 border-white" style={{ background: careColor(d.modality) }} />
           <DiagnosisCard key={`${d.diagnosis_id}-${expandId === d.diagnosis_id}`} d={d} mode={mode} onChanged={onChanged} patientName={patientName} startOpen={expandId === d.diagnosis_id} />
@@ -188,10 +189,18 @@ function EvidenceRow({ f, isDoctor }: { f: EvidenceFileWithViewers; isDoctor: bo
   };
 
   const verify = async () => {
-    const r = await api.checkIntegrity(f.evidence_id);
-    setIntegrity({ status: r.integrity_status, at: r.verified_at });
-    if (r.integrity_status === "ok") toast.success("File unchanged: SHA-256 matches");
-    else toast.error(`Integrity problem: ${r.integrity_status}`);
+    try {
+      const r = await api.checkIntegrity(f.evidence_id);
+      setIntegrity({ status: r.integrity_status, at: r.verified_at });
+      if (r.integrity_status === "ok") toast.success("File unchanged: SHA-256 matches");
+      else toast.error(`Integrity problem: ${r.integrity_status}`);
+    } catch (e) {
+      // The demo data's files were encrypted on another server; this backend has no key or copy for them.
+      const msg = (e as Error).message;
+      toast.error(/key|not found|no such file|missing/i.test(msg)
+        ? "Can't check this file on this server: its stored copy or encryption key isn't here."
+        : msg);
+    }
   };
 
   return (
