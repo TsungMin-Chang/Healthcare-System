@@ -8,7 +8,7 @@ import { DiagnosisTimelineView } from "@/components/records/diagnosis-timeline";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
-import { careLabel } from "@/lib/modality";
+import { careLabel, isRemote } from "@/lib/modality";
 import type { AppointmentRead, ConsentRead, ConsentType, DiagnosisTimeline, EvidenceFileRead } from "@/lib/types";
 import { fmtDate, fmtTime } from "@/lib/time";
 
@@ -164,9 +164,14 @@ function Upload({ patientId, recordingOk, goToConsents }: { patientId: number; r
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    api.listAppointments({ patient_id: patientId }).then((p) => {
-      setAppts(p.items);
-      if (p.items[0]) setApptId(p.items[0].appointment_id);
+    // Only visits that can take files: video (remote), not cancelled or rescheduled, not over yet.
+    api.listAppointments({ patient_id: patientId, limit: 200 }).then((p) => {
+      const now = Date.now();
+      const open = p.items
+        .filter((a) => isRemote(a.modality) && (a.status === "requested" || a.status === "confirmed") && new Date(a.scheduled_end).getTime() > now)
+        .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start));
+      setAppts(open);
+      if (open[0]) setApptId(open[0].appointment_id);
     }).catch((e) => toast.error(e.message));
   }, [patientId]);
 
@@ -190,7 +195,7 @@ function Upload({ patientId, recordingOk, goToConsents }: { patientId: number; r
     }
   };
 
-  if (!appts.length) return <p className="text-sm text-muted-foreground">You have no upcoming appointments. Book one first under Book a visit.</p>;
+  if (!appts.length) return <p className="text-sm text-muted-foreground">You have no upcoming video (remote) visits. Photos can only be sent for those: book one under Book a visit.</p>;
 
   return (
     <div className="space-y-4 text-sm">
