@@ -1,6 +1,14 @@
 """Fetch live road speeds from Taiwan's TDX platform (RT-001), then re-route (RT-003).
 
-Every TDX_FETCH_INTERVAL minutes (scheduler) or on `POST /api/traffic-feed/refreshes`:
+On demand only, so the free TDX quota is not used up while nobody is looking (`request_refresh`):
+the backend starts a refresh when the Live map asks for the feed status (`GET /api/traffic-feed/status`),
+an admin plans a route (`POST /api/routes`), proposes cars for an emergency (`POST .../dispatches`) or
+presses refresh (`POST /api/traffic-feed/refreshes`), and the last refresh is older than
+TDX_FETCH_INTERVAL_MINUTES. At most TDX_MAX_REFRESHES_PER_DAY a day per process, and after a failed
+call (wrong key, suspended key, rate limit) nothing for TDX_FAILURE_BACKOFF_MINUTES. The scheduled job
+(`tdx_fetch.run` every interval) runs only when TDX_SCHEDULED=true.
+
+A refresh:
 
 1. Get a token with TDX_CLIENT_ID / TDX_CLIENT_SECRET (OAuth client credentials).
 2. Detectors not matched yet: map each vehicle detector (VD) to the road segments within
@@ -20,7 +28,9 @@ roads are reported in the app (RT-002).
 
 import json
 import logging
+import threading
 import time
+from datetime import date
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,7 +51,7 @@ API_URL = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic"
 FEEDS = (("Freeway", True), ("Highway", False), ("City/HsinchuCounty", False))
 MATCH_METERS = 40
 PAUSE_SECONDS = 3     # before each TDX request (rate limit); a refresh makes 3 requests, 6 the first time
-RETRIES = 3           # after "429 Too Many Requests": wait 20, 40, 60 s
+RETRIES = 1           # after "429 Too Many Requests": wait 20 s once, then give up until the back-off ends
 _token: dict = {"value": None, "expires": 0.0}
 _tried: set[str] = set()   # detectors already matched (or found too far from any road) in this process
 
@@ -135,7 +145,7 @@ def fetch(settings: Settings, session: Session) -> dict:
             "detector_readings": len(lives), "road_segments_updated": saved}
 
 
-def run(settings: Settings) -> None:
+def run(settings: Settings) -> bool:
     from app.services.traffic_service import (
         TrafficService,  # services import repositories; keep jobs light
     )
@@ -148,10 +158,54 @@ def run(settings: Settings) -> None:
             except OSError as error:   # network, HTTP or TDX errors (rate limit too): keep the old speeds, try next time
                 session.rollback()
                 log.warning("tdx_fetch: TDX not reachable: %s", error)
-                return
+                return False
             log.info("tdx_fetch: %s", counts)
             if "skipped" not in counts:
                 rerouted = TrafficService(session, settings).reroute_affected("tdx:refresh")
                 log.info("tdx_fetch: re-planned routes %s", rerouted)
+            return True
     finally:
         engine.dispose()
+
+
+# ------------------------------------------------------------------ on demand (saves the TDX quota)
+_guard = threading.Lock()
+_state: dict = {"running": False, "last_attempt": 0.0, "last_failure": 0.0, "day": None, "count": 0}
+
+
+def request_refresh(settings: Settings, reason: str) -> str:
+    """Start one refresh in the background if it is due; returns what happened.
+
+    'started' | 'no_key' | 'running' | 'fresh' (refreshed less than TDX_FETCH_INTERVAL_MINUTES ago) |
+    'backing_off' (the last call failed less than TDX_FAILURE_BACKOFF_MINUTES ago) | 'daily_limit'."""
+    if not has_tdx_key(settings):
+        return "no_key"
+    now = time.time()
+    with _guard:
+        if _state["day"] != date.today():
+            _state.update(day=date.today(), count=0)
+        if _state["running"]:
+            return "running"
+        if now - _state["last_failure"] < settings.tdx_failure_backoff_minutes * 60:
+            return "backing_off"
+        if now - _state["last_attempt"] < settings.tdx_fetch_interval_minutes * 60:
+            return "fresh"
+        if _state["count"] >= settings.tdx_max_refreshes_per_day:
+            return "daily_limit"
+        _state.update(running=True, last_attempt=now, count=_state["count"] + 1)
+    log.info("tdx_fetch: refresh %d today (%s)", _state["count"], reason)
+    threading.Thread(target=_run_once, args=(settings,), daemon=True, name="tdx_fetch").start()
+    return "started"
+
+
+def _run_once(settings: Settings) -> None:
+    ok = False
+    try:
+        ok = run(settings)
+    except Exception:   # never let a background refresh kill the process
+        log.exception("tdx_fetch: refresh failed")
+    finally:
+        with _guard:
+            _state["running"] = False
+            if not ok:
+                _state["last_failure"] = time.time()
