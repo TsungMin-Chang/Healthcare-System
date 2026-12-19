@@ -33,7 +33,9 @@ export function AppointmentCard({
         {isRemote(a.modality) && (
           <div className="sm:col-span-2">
             <b>Video</b>{" "}
-            {a.video_link
+            {!isActive(a)
+              ? <span className="text-muted-foreground">– (visit {a.status})</span>
+              : a.video_link
               ? <a href={a.video_link} target="_blank" rel="noreferrer" className="font-medium text-[var(--brand-primary)] underline">Join video call</a>
               : <span className="text-muted-foreground">link comes with the confirmation</span>}
           </div>
