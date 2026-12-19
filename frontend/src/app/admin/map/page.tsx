@@ -102,21 +102,16 @@ export default function AdminMapPage() {
 
   // Live: car positions every 5 s, routes (ETAs, re-plans) every 10 s, visits every 30 s, TDX status every minute.
   useEffect(() => {
+    // Reading the status is enough: the backend fetches TDX itself when the speeds are older than
+    // 15 minutes (at most 40 times a day), so the page never asks for a refresh.
     const feedNow = () => api.getTrafficFeedStatus().then(setFeed).catch(() => {});
-    // Railway runs no 5-minute TDX job, so while this page is open we ask for a fetch ourselves:
-    // right away if the feed is out of date, then every 5 minutes. The status is re-read every minute.
-    const fetchTdx = () => api.refreshTrafficFeed().catch(() => {});
-    api.getTrafficFeedStatus().then((f) => {
-      setFeed(f);
-      if (f.source === "tdx" && f.is_stale) fetchTdx().then(() => setTimeout(feedNow, 45_000));
-    }).catch(() => {});
+    feedNow();
     const tf = setInterval(feedNow, 60_000);
-    const tr = setInterval(fetchTdx, 5 * 60_000);
-    if (!live) return () => { clearInterval(tf); clearInterval(tr); };
+    if (!live) return () => clearInterval(tf);
     const t1 = setInterval(() => { api.getCarPositions().then(setCars).catch(() => {}); }, 5_000);
     const t2 = setInterval(() => { loadRoutes(date).catch(() => {}); reloadTraffic(); }, ROUTE_POLL_MS);
     const t3 = setInterval(() => { api.listAppointments({ date, limit: 500 }).then((p) => setAppts(p.items)).catch(() => {}); }, 30_000);
-    return () => { clearInterval(tf); clearInterval(tr); clearInterval(t1); clearInterval(t2); clearInterval(t3); };
+    return () => { clearInterval(tf); clearInterval(t1); clearInterval(t2); clearInterval(t3); };
   }, [live, date, loadRoutes, reloadTraffic]);
 
   // ---------- per-car facts ----------
