@@ -119,11 +119,16 @@ psql "$env:POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/seed/seed_synthetic.sql
   demo. On the shared Supabase, agree with the team first: it replaces everyone's data. (The other seed,
   `docker compose --profile seed run --rm seed`, fills only an empty database; see "Synthetic data".)
 * The demo data follows the final requirements (`docs/functional_requirements_v4.md`): three services at one hospital,
-  **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Every doctor
-  has the same hours every day: one block at the hospital and, for nine of the twelve doctors, one block of home visits in a
-  named car (one doctor per car). Car 2, 4 and 6 have no doctor in the afternoon (standby cars). The `Overview` tab of
+  **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Doctors
+  work half-day sessions on set days (the week starts on the day the seed is loaded; demo day 12/21 is a Monday),
+  and weekends are open clinic days. Family Medicine works 5 days a week in two teams per zone with opposite
+  half-days, so a "General / not sure" visit is bookable every day; specialists work 3-5 sessions a week. A home-visit
+  session names the car the doctor rides in (a shuttle takes the doctor to the car's depot); car 2 has no doctor in
+  the afternoon (North standby car) and car 7 carries doctor 13 in the afternoon. The on-call team (doctors 16-18)
+  covers every night 17:00-09:00, and car 2 is the night car (22:30-07:30, two crews on alternate nights), so
+  emergencies are covered 24 hours. The `Overview` tab of
   `docs/demo_data_v2.xlsx` lists every demo scenario with its ids.
-* Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
+* Demo logins: `admin`, `custodian`, `dr01`-`dr18`, `crew01`-`crew21`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
 * People names are in English or Hanyu Pinyin (e.g. `Chen Yijun`). Street names come from OpenStreetMap:
   the English name (`name:en`) when the road has one, otherwise the Chinese name.
@@ -172,7 +177,7 @@ Optional services (Compose profiles):
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
-| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), TDX fetch every 5 min (RT-001), the daily backup (`BACKUP_HOUR`, DM-009) and the evidence integrity check (03:00, DM-010). The unsigned-record job (DM-005) is still a placeholder that logs a warning; `GET /api/unsigned-diagnoses` lists them. |
+| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), the daily backup (`BACKUP_HOUR`, DM-009) and the evidence integrity check (03:00, DM-010). The unsigned-record job (DM-005) is still a placeholder that logs a warning; `GET /api/unsigned-diagnoses` lists them. |
 | `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 17 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. Requests run as the restricted API role (RD-009); the DM tests set up their data as the owner, and the backup test also restores a backup into a new database there. |
 | `powershell -File backend/tests/run_gfr_integration.ps1 [-Roads]` | Runs the GFR suite (booking, graph sync, dispatch, traffic, routes) on its own `test-db`, `test-neo4j` (in memory) and Mailpit, with the synthetic seed; removes them afterwards. `-Roads` also loads the road network (build it first with `python db/roads/osm_to_pgrouting.py`). |
 
@@ -291,8 +296,14 @@ As FR v4 says:
   TDX speeds of the last 15 minutes replace the speed limits, blocked roads are left out, slow roads take
   `cost_factor` times longer. Without any live data the static costs are used.
 - **TDX** (RT-001). Put your TDX key in `.env` (`TDX_CLIENT_ID`, `TDX_CLIENT_SECRET`, from
-  https://tdx.transportdata.tw, never in git) and start the scheduler:
-  `docker compose --profile workers up -d scheduler`. Every 5 minutes it reads the vehicle detectors (VD)
+  https://tdx.transportdata.tw, never in git) wherever the backend runs (Railway variables for the live
+  site). TDX is called **on demand only**, to stay inside the free quota: when the Live map asks for
+  `GET /api/traffic-feed/status`, an admin plans a route or dispatches a car for an emergency (or presses
+  refresh), and the last refresh is older than
+  `TDX_FETCH_INTERVAL_MINUTES` (15), the backend refreshes in the background; at most
+  `TDX_MAX_REFRESHES_PER_DAY` (40) a day, and after a failed call nothing for `TDX_FAILURE_BACKOFF_MINUTES`
+  (60). Nobody watching = no TDX calls. (`TDX_SCHEDULED=true` brings back the timer; avoid it with a free
+  key: a timer every 5 minutes on several computers got our first key suspended.) A refresh reads the vehicle detectors (VD)
   of the freeways, the provincial highways and Hsinchu County (TDX has no detector feed for Hsinchu City),
   puts each detector's speed on the road segments within 40 m of it (detectors outside the road map are
   ignored), and re-plans routes that became slower. `POST /api/traffic-feed/refreshes` fetches now; `GET /api/traffic-feed/status`

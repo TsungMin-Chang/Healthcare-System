@@ -1,5 +1,6 @@
 """Real-time controller (RT-001 ... RT-013) and the plan change log (SY-001)."""
 
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
@@ -127,15 +128,26 @@ def get_traffic_impacts(db: DbSession, settings: AppSettings) -> TrafficImpactCo
 
 @router.get("/traffic-feed/status", dependencies=[allow(A)])
 def get_traffic_feed_status(db: DbSession, settings: AppSettings) -> TrafficFeedStatus:
-    """Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials. (RT-001)"""
-    return TrafficService(db, settings).feed_status()
+    """Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials. (RT-001)
+
+    The Live map polls this, so it is also what starts a TDX refresh when the speeds are older than
+    TDX_FETCH_INTERVAL_MINUTES: TDX is only called while someone is watching (see tdx_fetch)."""
+    status_ = TrafficService(db, settings).feed_status()
+    due = status_.last_observed_at is None or \
+        now_in(settings.tz) - status_.last_observed_at > timedelta(minutes=settings.tdx_fetch_interval_minutes)
+    if status_.source == "tdx" and due:
+        tdx_fetch.request_refresh(settings, "live map")
+    return status_
 
 
 @router.post("/traffic-feed/refreshes", status_code=status.HTTP_202_ACCEPTED, dependencies=[allow(A)])
-def refresh_traffic_feed(settings: AppSettings, background: BackgroundTasks) -> TrafficFeedRefreshRead:
-    """Fetch live traffic now instead of waiting for the 5-minute job; runs in the background. (RT-001)"""
-    background.add_task(tdx_fetch.run, settings)
-    return TrafficFeedRefreshRead(accepted_at=now_in(settings.tz))
+def refresh_traffic_feed(settings: AppSettings) -> TrafficFeedRefreshRead:
+    """Fetch live traffic now; runs in the background. (RT-001)
+
+    Limited like every refresh (interval, daily maximum, back-off after a failure); `outcome` says
+    whether it started or why not."""
+    outcome = tdx_fetch.request_refresh(settings, "refresh button")
+    return TrafficFeedRefreshRead(accepted_at=now_in(settings.tz), outcome=outcome)
 
 
 @router.post(
@@ -209,7 +221,9 @@ def propose_dispatches(
 
     Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then
     ranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).
+    Also starts a TDX refresh if one is due (RT-001, on demand); the new speeds then re-plan the routes.
     """
+    tdx_fetch.request_refresh(settings, "emergency dispatch")
     return DispatchService(db, settings).propose(alert_id, body)
 
 

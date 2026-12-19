@@ -86,7 +86,11 @@ class Settings(BaseSettings):
     # --- workers
     outbox_poll_seconds: float = 2.0
     outbox_batch_size: int = 100
-    tdx_fetch_interval_minutes: int = 5
+    # TDX (RT-001) runs on demand (see app/workers/jobs/tdx_fetch.py), to stay inside the free quota
+    tdx_fetch_interval_minutes: int = Field(default=15, ge=5)
+    tdx_max_refreshes_per_day: int = Field(default=40, ge=0)
+    tdx_failure_backoff_minutes: int = Field(default=60, ge=1)
+    tdx_scheduled: bool = False      # true: also fetch on a timer (old behaviour; uses the quota all day)
     tdx_client_id: str | None = None
     tdx_client_secret: SecretStr | None = None
     backup_hour: int = Field(default=2, ge=0, le=23)

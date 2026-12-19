@@ -30,6 +30,7 @@ from app.schemas.spatial import (
     TravelEstimateQuery,
 )
 from app.services.spatial_service import SpatialService
+from app.workers.jobs import tdx_fetch
 
 router = APIRouter(tags=["Spatial"], responses=PROTECTED_RESPONSES)
 
@@ -150,7 +151,10 @@ def plan_route(body: RoutePlanCreate, db: DbSession, settings: AppSettings) -> R
     `pgr_TSP` for the order, `pgr_dijkstra` between consecutive stops. Saves a `route`
     (reason `planned`) with ordered `route_stop` rows; a replanned day becomes a new
     version. Stops missing from the cost matrix are returned in `unreachable`.
+    Also starts a TDX refresh if one is due (RT-001, on demand); if the new speeds make today's route
+    5+ minutes slower, it is re-planned automatically (RT-003).
     """
+    tdx_fetch.request_refresh(settings, "route planning")
     return SpatialService(db, settings).plan_route(body)
 
 

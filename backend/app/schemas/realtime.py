@@ -99,6 +99,7 @@ class TrafficFeedStatus(ApiModel):
 
 class TrafficFeedRefreshRead(ApiModel):
     accepted_at: AwareDatetime
+    outcome: str | None = None   # started | fresh | running | backing_off | daily_limit | no_key
 
 
 class RouteRecalculationCreate(ApiRequest):
