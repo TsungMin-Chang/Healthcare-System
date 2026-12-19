@@ -2387,7 +2387,7 @@
           "Spatial"
         ],
         "summary": "Plan the visit order and driving route for a car's appointments in an area on a day",
-        "description": "pgRouting: snap stops to the network, `pgr_dijkstraCostMatrix` (cost = length),\n`pgr_TSP` for the order, `pgr_dijkstra` between consecutive stops. Saves a `route`\n(reason `planned`) with ordered `route_stop` rows; a replanned day becomes a new\nversion. Stops missing from the cost matrix are returned in `unreachable`.\n\n**Requirements:** SD-003\n\n**Roles:** admin",
+        "description": "pgRouting: snap stops to the network, `pgr_dijkstraCostMatrix` (cost = length),\n`pgr_TSP` for the order, `pgr_dijkstra` between consecutive stops. Saves a `route`\n(reason `planned`) with ordered `route_stop` rows; a replanned day becomes a new\nversion. Stops missing from the cost matrix are returned in `unreachable`.\nAlso starts a TDX refresh if one is due (RT-001, on demand); if the new speeds make today's route\n5+ minutes slower, it is re-planned automatically (RT-003).\n\n**Requirements:** SD-003\n\n**Roles:** admin",
         "operationId": "plan_route",
         "security": [
           {
@@ -7262,8 +7262,8 @@
         "tags": [
           "Records management"
         ],
-        "summary": "Diagnosis records and evidence files whose retention ends within N days (default 30)",
-        "description": "**Requirements:** DM-001, DM-002\n\n**Roles:** custodian",
+        "summary": "Records whose retention ends within N days or has already ended",
+        "description": "Diagnosis records and evidence files whose retention ends within `within_days` (default 30),\nplus those already past it and not destroyed yet, which the custodian can now remove (DM-003).\n`include_expired=false` leaves the expired ones out. Records without an end date (human trials)\nare never listed.\n\n**Requirements:** DM-001, DM-002, DM-003\n\n**Roles:** custodian",
         "operationId": "list_expiring_records",
         "security": [
           {
@@ -7298,6 +7298,18 @@
               ],
               "title": "Record Type"
             }
+          },
+          {
+            "name": "include_expired",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list records whose retention already ended and that are not destroyed yet (the ones the custodian can remove, DM-003). False: only those ending within `within_days`.",
+              "default": true,
+              "title": "Include Expired"
+            },
+            "description": "Also list records whose retention already ended and that are not destroyed yet (the ones the custodian can remove, DM-003). False: only those ending within `within_days`."
           }
         ],
         "responses": {
@@ -7358,7 +7370,8 @@
         },
         "x-requirements": [
           "DM-001",
-          "DM-002"
+          "DM-002",
+          "DM-003"
         ],
         "x-roles": [
           "custodian"
@@ -9579,7 +9592,7 @@
           "Real-time"
         ],
         "summary": "Freshness of the live TDX feed that updates edge costs; `none` without TDX credentials",
-        "description": "**Requirements:** RT-001\n\n**Roles:** admin",
+        "description": "The Live map polls this, so it is also what starts a TDX refresh when the speeds are older than\nTDX_FETCH_INTERVAL_MINUTES: TDX is only called while someone is watching (see tdx_fetch).\n\n**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "get_traffic_feed_status",
         "responses": {
           "200": {
@@ -9651,8 +9664,8 @@
         "tags": [
           "Real-time"
         ],
-        "summary": "Fetch live traffic now instead of waiting for the 5-minute job; runs in the background",
-        "description": "**Requirements:** RT-001\n\n**Roles:** admin",
+        "summary": "Fetch live traffic now; runs in the background",
+        "description": "Limited like every refresh (interval, daily maximum, back-off after a failure); `outcome` says\nwhether it started or why not.\n\n**Requirements:** RT-001\n\n**Roles:** admin",
         "operationId": "refresh_traffic_feed",
         "responses": {
           "202": {
@@ -10351,7 +10364,7 @@
           "Real-time"
         ],
         "summary": "Propose the available cars with the shortest road travel time to the patient",
-        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then\nranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
+        "description": "Candidates are available, on shift and not unavailable (RT-009), prefiltered with `<->`, then\nranked by SD-005 travel time; cars that carry a doctor now come first (GFR-013).\nAlso starts a TDX refresh if one is due (RT-001, on demand); the new speeds then re-plan the routes.\n\n**Requirements:** SD-005, RT-006\n\n**Roles:** admin",
         "operationId": "propose_dispatches",
         "security": [
           {
@@ -26293,6 +26306,17 @@
             "type": "string",
             "format": "date-time",
             "title": "Accepted At"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           }
         },
         "type": "object",

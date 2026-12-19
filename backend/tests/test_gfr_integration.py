@@ -86,7 +86,7 @@ def stack():
 
 
 # Seed rows these tests use, looked up instead of hard-coding ids (the seed generator decides the ids):
-# the first open home-visit request (a North patient who needs family medicine: doctor 1, car 1), and the
+# the first open home-visit request (a North patient who needs the General department, GEN: doctor 1, car 1), and the
 # last route-planning demo visit (patient 6, doctor 1, car 1, three days after loading).
 OPEN_HOME_REQUEST = ("SELECT min(request_id) FROM care_request WHERE status = 'open' AND modality = 'Offline'")
 
@@ -288,7 +288,7 @@ def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monke
         """), {"id": str(appointment_id)}).one()
         assert (failed.status, failed.attempts) == ("failed", 1)
         assert conn.execute(text("SELECT status FROM appointment WHERE appointment_id = :id"),
-                            {"id": appointment_id}).scalar_one() == "requested"
+                            {"id": appointment_id}).scalar_one() == "confirmed"
     retry = api.post(f"/api/graph/sync-events/{failed.event_id}/retries")
     assert retry.status_code == 202, retry.text
     drain(worker)

@@ -605,12 +605,12 @@ class Seeder:
         for patient in self.patients[:-1]:  # the last patient's account is deactivated
             by_area[patient.area].append(patient)
         day = self.demo_day
-        east_fm = self.doctors[0]  # GEN, east side: fully booked 09:00-10:00 (GFR-009 conflict below)
+        east_gen = self.doctors[0]  # GEN, east side: fully booked 09:00-10:00 (GFR-009 conflict below)
         remote_patients = iter(by_area["east"][6:] + by_area["north"][6:])
         self.ids["remote_demo"] = []
         for clock_time in ("09:00", "09:30"):
             patient = next(remote_patients)
-            self.ids["remote_demo"].append((patient, self._book(patient, east_fm, at(day, clock_time, self.tz), "Remote", None, "confirmed")))
+            self.ids["remote_demo"].append((patient, self._book(patient, east_gen, at(day, clock_time, self.tz), "Remote", None, "confirmed")))
 
         visit_times = {
             "east": ["09:00", "10:00", "11:00", "14:00", "15:00", "16:00"],
@@ -638,7 +638,7 @@ class Seeder:
         # Open care requests that the scheduler cannot fully meet (GFR-007 ... GFR-010, SD-006).
         minor = next(p for p in self.patients[:-1] if p.guardian)
         open_requests = [
-            (by_area["east"][-1], "Remote", "09:00", "10:00", "GEN", east_fm["doctor_id"], "Wants the same family doctor as last time."),
+            (by_area["east"][-1], "Remote", "09:00", "10:00", "GEN", east_gen["doctor_id"], "Wants the same doctor as last time."),
             (by_area["north"][-1], "Offline", "15:00", "17:00", "GER", None, "Afternoon home visit; North has no car then on Mon/Wed/Fri."),
             (by_area["east"][-2], "Offline", "12:00", "14:00", "CARD", None, "Needs an ECG: one East car's ECG is broken."),
             (by_area["xiangshan"][-2], "Offline", "16:00", "18:00", "PED", None, "Xiangshan's car is in maintenance from 16:00."),

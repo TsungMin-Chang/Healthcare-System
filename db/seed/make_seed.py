@@ -579,7 +579,7 @@ for a in appointments:
                                            'cancelled' if a['status'] == 'cancelled' else 'booked', a['spec'],
                                            a['day'] - R.randint(2, 6), prev_doctor.get(a['patient_id']) if R.random() < 0.3 else None)
 # Open requests for the booking demo (GFR-007..011), one per day from day +3. The first one is the
-# integration tests' home-visit request: a North patient needing family medicine (doctor 1, car 1).
+# integration tests' home-visit request: a North patient needing the General department, GEN (doctor 1, car 1).
 def pick(zone, need, taken):
     return next(p for p in pids if P[p]['zone'] == zone and P[p]['need'] == need and p in pat_user and p not in taken
                 and p not in [x for x, _ in ROUTE_DEMO])

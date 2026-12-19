@@ -21,9 +21,11 @@ from app.schemas.enums import (
 class ExpiringRecordQuery(QueryModel):
     within_days: int = Field(default=30, ge=1, le=365)
     record_type: RecordType | None = None
-    # Also list records whose retention already ended and that are not destroyed yet (DM-003: these are
-    # the ones the custodian can remove). False = only those ending in the next `within_days` (DM-002 as written).
-    include_expired: bool = True
+    include_expired: bool = Field(
+        default=True,
+        description="Also list records whose retention already ended and that are not destroyed yet (the ones "
+        "the custodian can remove, DM-003). False: only those ending within `within_days`.",
+    )
 
 
 class ExpiringRecord(ApiModel):
