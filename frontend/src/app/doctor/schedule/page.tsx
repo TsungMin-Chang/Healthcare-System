@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { careLabel } from "@/lib/modality";
-import { fmtDateTime, fmtTime, halfDayOf, tpeIso } from "@/lib/time";
+import { fmtDateTime, fmtTime, halfDayOf, tpeDate, tpeIso } from "@/lib/time";
 import type { AppointmentBrief, AppointmentRead, EmergencyAlertRead, PatientRead, ResourceUnavailabilityRead, SlotRead, UrgencyLevel } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, addDays, ymd } from "@/mocks/data";
 
@@ -31,6 +31,7 @@ export default function SchedulePage() {
   const [affected, setAffected] = useState<AppointmentBrief[] | null>(null);
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [busy, setBusy] = useState(false);
+  const [openedAt] = useState(() => Date.now()); // "now" for hiding past unavailable times
   // Booked slots: which visit and patient they hold.
   const [visits, setVisits] = useState<AppointmentRead[]>([]);
   const [names, setNames] = useState<Record<number, string>>({});
@@ -151,14 +152,19 @@ export default function SchedulePage() {
         )}
 
         <section className="space-y-1 text-sm">
-          <div className="font-semibold">My unavailable times</div>
-          {windows.length === 0 && <p className="text-muted-foreground">None.</p>}
-          {windows.map((w) => (
-            <div key={w.unavailability_id} className="flex items-center justify-between border-b py-1">
-              <span>{fmtDateTime(w.starts_at)}–{fmtTime(w.ends_at)} · <span className="text-muted-foreground">{w.reason}</span></span>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => markOn(w)}>✓ Available again</Button>
-            </div>
-          ))}
+          <div className="font-semibold">All my unavailable times (every day)</div>
+          {(() => {
+            const upcoming = windows.filter((w) => ms(w.ends_at) > openedAt).sort((x, y) => ms(x.starts_at) - ms(y.starts_at));
+            if (upcoming.length === 0) return <p className="text-muted-foreground">None coming up.</p>;
+            return upcoming.map((w) => (
+              // Click a row to open that day above, where ✓ Available undoes it.
+              <button key={w.unavailability_id} type="button" onClick={() => { setDate(tpeDate(w.starts_at)); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+                className="flex w-full items-center justify-between border-b py-1 text-left hover:bg-[var(--brand-primary-soft)]">
+                <span>{fmtDateTime(w.starts_at)}–{fmtTime(w.ends_at)} · <span className="text-muted-foreground">{w.reason}</span></span>
+                <span className="text-xs text-muted-foreground">open day ›</span>
+              </button>
+            ));
+          })()}
         </section>
       </div>
 
