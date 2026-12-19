@@ -486,7 +486,7 @@ export function login(username: string, password: string) {
 }
 
 export const listSpecialties = () => [
-  { specialty_code: "FM", name: "Family medicine" },
+  { specialty_code: "GEN", name: "General" },
   { specialty_code: "GER", name: "Geriatrics" },
   { specialty_code: "CARD", name: "Cardiology" },
   { specialty_code: "RESP", name: "Pulmonology" },

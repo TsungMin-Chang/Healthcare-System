@@ -36,8 +36,8 @@ const firstBookableDay = () => {
   const lastStart = hm(toMin(CLINIC_DAY.to) - 30);
   return fmtTime(new Date().toISOString()) <= lastStart ? TODAY : ymd(addDays(new Date(`${TODAY}T12:00:00`), 1));
 };
-// Family medicine doubles as the general check-up / "not sure" department (outpatient).
-const GENERAL = "FM";
+// The General department (GEN) is the general check-up / "not sure" department (outpatient).
+const GENERAL = "GEN";
 
 type Booked = AppointmentRead & { video_link?: string | null }; // video_link is new in the v3 API
 
@@ -264,7 +264,7 @@ export default function RequestPage() {
             {specialties.some((sp) => sp.specialty_code === GENERAL) && <option value={GENERAL}>🩺 General check-up / not sure (outpatient)</option>}
             {specialties.filter((sp) => sp.specialty_code !== GENERAL).map((sp) => <option key={sp.specialty_code} value={sp.specialty_code}>{sp.name}</option>)}
           </select>
-          <span className="text-xs text-muted-foreground">For a general check-up or if you&apos;re not sure, choose the first one (a family doctor sees you).</span>
+          <span className="text-xs text-muted-foreground">For a general check-up or if you&apos;re not sure, choose the first one (a general doctor sees you).</span>
         </label>
         <label className="space-y-1">
           <span className="font-medium">Notes (optional)</span>

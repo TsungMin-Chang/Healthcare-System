@@ -59,9 +59,9 @@ export const patients: PatientRead[] = [
 ];
 
 export const doctors: Pick<DoctorRead, "doctor_id" | "full_name" | "specialty_code" | "clinic_id" | "practice_area_id">[] = [
-  { doctor_id: 1, full_name: "Dr. Wang Chia-hao", specialty_code: "FM", clinic_id: 1, practice_area_id: 1 },
+  { doctor_id: 1, full_name: "Dr. Wang Chia-hao", specialty_code: "GEN", clinic_id: 1, practice_area_id: 1 },
   { doctor_id: 2, full_name: "Dr. Hsu Ya-ting", specialty_code: "CARD", clinic_id: 1, practice_area_id: 1 },
-  { doctor_id: 3, full_name: "Dr. Lee Po-wen", specialty_code: "FM", clinic_id: 1, practice_area_id: 2 },
+  { doctor_id: 3, full_name: "Dr. Lee Po-wen", specialty_code: "GEN", clinic_id: 1, practice_area_id: 2 },
 ];
 export const doctorBrief = (id: number) => {
   const d = doctors.find((x) => x.doctor_id === id)!;
