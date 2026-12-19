@@ -12,6 +12,7 @@ import * as api from "@/lib/api";
 import { DEMO_DATE } from "@/mocks/data";
 import { useAuth } from "@/components/layout/role-provider";
 import { careLabel, isRemote } from "@/lib/modality";
+import { CONSENT_TEXTS } from "@/lib/consents";
 import type { AppointmentRead, ConsentType, DiagnosisRead, EvidenceFileRead, MedicationIn, PatientRead } from "@/lib/types";
 import { fmtTime } from "@/lib/time";
 
@@ -355,7 +356,10 @@ function ConsentRow({ type, active, patient, onRecord, remote }: {
     paper_scanned: "the scan's file name or number",
   }[method];
   const [proof, setProof] = useState("");
-  const proofText = proof.trim() || `${name.trim()} (${rel}) agreed to: ${what}.`;
+  const fullText = CONSENT_TEXTS[type].text;
+  const proofText = proof.trim()
+    ? `${proof.trim()}\n\nText agreed to:\n${fullText}`
+    : `${name.trim()} (${rel}) agreed to the following text:\n${fullText}`;
   // In person, no separate diagnosis consent is needed (v3 rules table).
   if (type === "diagnosis" && !remote && !active)
     return <div className="flex items-center justify-between rounded-md border p-3"><span>{what}</span><StatusBadge value="ok" label="✓ not needed separately" /></div>;
@@ -377,7 +381,11 @@ function ConsentRow({ type, active, patient, onRecord, remote }: {
             <option value="verbal_recorded">Said yes on video</option><option value="checkbox">Ticked a box</option>
             <option value="e_signature">E-signature</option><option value="paper_scanned">Signed paper (scanned)</option>
           </select>
-          <input className={`${input} col-span-3`} value={proof} onChange={(e) => setProof(e.target.value)} placeholder={`Proof: ${proofHint} (empty = "${name.trim()} agreed to: …")`} />
+          <details className="col-span-3 rounded-md border bg-[var(--muted)] p-2 text-xs">
+            <summary className="cursor-pointer font-medium">Consent text to read to the patient ({CONSENT_TEXTS[type].title})</summary>
+            <div className="mt-2 max-h-60 overflow-auto whitespace-pre-line leading-relaxed">{fullText}</div>
+          </details>
+          <input className={`${input} col-span-3`} value={proof} onChange={(e) => setProof(e.target.value)} placeholder={`Proof: ${proofHint} (optional; the consent text is saved either way)`} />
           <Button size="sm" className="col-span-3" disabled={!name.trim()} onClick={() => { onRecord(type, name, rel, method, proofText); setOpen(false); }}>Save consent</Button>
         </div>
       )}

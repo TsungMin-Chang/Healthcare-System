@@ -14,7 +14,7 @@ import type { PrivacyNoticeRead } from "@/lib/types";
 export const latestNotice = (list: PrivacyNoticeRead[]) => [...list].sort((a, b) => b.notice_version - a.notice_version)[0] ?? null;
 
 /** Scrollable notice; `onRead` fires once the reader has reached the end. */
-export function NoticeText({ notice, onRead, className = "max-h-64" }: { notice: PrivacyNoticeRead; onRead: () => void; className?: string }) {
+export function NoticeText({ notice, onRead, className = "max-h-64" }: { notice: Pick<PrivacyNoticeRead, "body">; onRead: () => void; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const check = useCallback(() => {
     const el = box.current;

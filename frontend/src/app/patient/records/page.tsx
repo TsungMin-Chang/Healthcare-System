@@ -9,6 +9,9 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { careLabel, isRemote } from "@/lib/modality";
+import { CONSENT_TEXTS } from "@/lib/consents";
+import { NoticeText } from "@/components/privacy-notice";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AppointmentRead, ConsentRead, ConsentType, DiagnosisTimeline, EvidenceFileRead } from "@/lib/types";
 import { fmtDate, fmtTime } from "@/lib/time";
 
@@ -68,16 +71,19 @@ export default function MyRecordsPage() {
 }
 
 // ---------- RD-006: give or withdraw consent, per scope ----------
+// Title, summary and full text come from lib/consents.ts (Tria's texts); the full text is saved as proof.
 const SCOPES: { type: ConsentType; title: string; what: string; purpose: string }[] = [
-  { type: "diagnosis", title: "Remote diagnosis", what: "A doctor may diagnose you over a video call.", purpose: "clinical_record" },
-  { type: "recording", title: "Recording", what: "Photos or video clips may be saved as evidence in your record.", purpose: "recording" },
-  { type: "sharing", title: "Sharing", what: "Your record may be shared with other care providers.", purpose: "sharing" },
+  { type: "diagnosis", title: CONSENT_TEXTS.diagnosis.title, what: CONSENT_TEXTS.diagnosis.summary, purpose: "clinical_record" },
+  { type: "recording", title: CONSENT_TEXTS.recording.title, what: CONSENT_TEXTS.recording.summary, purpose: "recording" },
+  { type: "sharing", title: CONSENT_TEXTS.sharing.title, what: CONSENT_TEXTS.sharing.summary, purpose: "sharing" },
 ];
 
 function Consents({ patientId, consents, reload, defaultName }: { patientId: number; consents: ConsentRead[]; reload: () => void; defaultName: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [name, setName] = useState(defaultName);
   const [rel, setRel] = useState<"self" | "guardian" | "agent">("self");
+  const [reading, setReading] = useState<(typeof SCOPES)[number] | null>(null); // consent shown in full before agreeing
+  const [readToEnd, setReadToEnd] = useState(false);
 
   const act = async (key: string, fn: () => Promise<unknown>, ok: string) => {
     setBusy(key);
@@ -107,6 +113,31 @@ function Consents({ patientId, consents, reload, defaultName }: { patientId: num
         </label>
       </div>
 
+      <Dialog open={!!reading} onOpenChange={(o) => { if (!o) setReading(null); }}>
+        <DialogContent className="sm:max-w-2xl">
+          {reading && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{reading.title} consent</DialogTitle>
+                <DialogDescription>Please read the whole text. &ldquo;I agree&rdquo; works once you reach the end.</DialogDescription>
+              </DialogHeader>
+              <NoticeText notice={{ body: CONSENT_TEXTS[reading.type].text }} onRead={() => setReadToEnd(true)} className="max-h-[50vh]" />
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setReading(null)}>Not now</Button>
+                <Button disabled={!readToEnd || busy !== null} onClick={() => {
+                  const sc = reading;
+                  setReading(null);
+                  act(sc.type, () => api.giveConsent(patientId, {
+                    consent_type: sc.type, purpose_code: sc.purpose, appointment_id: null, given_by_name: name.trim(), relationship: rel, method: "checkbox",
+                    proof: CONSENT_TEXTS[sc.type].text, // RD-006: the exact text agreed to
+                  }), "Consent given");
+                }}>I agree</Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {SCOPES.map((sc) => {
         const active = consents.find((c) => c.consent_type === sc.type && c.is_active);
         const history = consents.filter((c) => c.consent_type === sc.type);
@@ -129,11 +160,7 @@ function Consents({ patientId, consents, reload, defaultName }: { patientId: num
               ) : (
                 <div className="flex items-center gap-2">
                   <StatusBadge value="missing" label="not given" />
-                  <Button size="sm" disabled={busy !== null || !name.trim()}
-                    onClick={() => act(sc.type, () => api.giveConsent(patientId, {
-                      consent_type: sc.type, purpose_code: sc.purpose, appointment_id: null, given_by_name: name.trim(), relationship: rel, method: "checkbox",
-                      proof: `I agree (${sc.title}): ${sc.what}`, // RD-006: the exact text ticked
-                    }), "Consent given")}>Give consent</Button>
+                  <Button size="sm" disabled={busy !== null || !name.trim()} onClick={() => { setReading(sc); setReadToEnd(false); }}>Read and give consent</Button>
                 </div>
               )}
             </div>
