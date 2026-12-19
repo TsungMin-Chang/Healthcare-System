@@ -1,4 +1,4 @@
-"""Auth controller (SY-002)."""
+"""Auth controller (SY-002) and the patient's own sign-up (PAT-001)."""
 
 from typing import Annotated
 
@@ -12,6 +12,7 @@ from app.core.database import get_db_session
 from app.core.errors import problem_responses
 from app.core.security import Principal, get_current_principal
 from app.schemas.auth import CurrentUserRead, LoginRequest, TokenResponse
+from app.schemas.patients import PatientSignUp
 from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/auth", tags=["Auth"], responses=problem_responses(422))
@@ -37,6 +38,28 @@ def login(body: LoginRequest, request: Request, service: Service) -> TokenRespon
     `expires_at` or logout, whichever comes first.
     """
     return service.login(body, client_ip(request))
+
+
+@router.post("/sign-up", status_code=status.HTTP_201_CREATED, responses=problem_responses(409))
+def sign_up(body: PatientSignUp, request: Request, service: Service) -> TokenResponse:
+    """Create a patient account from the "Create an account" page. (PAT-001, DM-008, SD-001, SY-002)
+
+    Anyone can create a patient account. Accounts for the other roles are still created by
+    an administrator (`POST /api/users`). In one transaction this stores the patient, the
+    acknowledgement of the privacy notice, the optional home location (geocoded when only the
+    address is given) and the login (role `patient`, Argon2 hash).
+
+    * `privacy_notice_version` must be the newest notice (the first one from
+      `GET /api/privacy-notices`); show it, with an "I have read" checkbox, before the form (DM-008).
+      If a newer one was published meanwhile, the answer is 409 `privacy_notice_outdated`.
+    * A username already in use gives 409 `username_taken`.
+    * There is no national ID field, and the identity is not verified yet: the doctor checks it at
+      the first visit or video call (RD-004).
+
+    The answer is the same as a login: the patient is signed in, and the login is written to
+    `auth_log`.
+    """
+    return service.sign_up(body, client_ip(request))
 
 
 @router.post(
