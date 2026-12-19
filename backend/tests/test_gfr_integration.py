@@ -189,7 +189,7 @@ def test_gfr_011_reschedule_rolls_back_after_replacement_insert(stack, home_requ
         failed = failing_api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
         assert failed.status_code == 500
     assert state() == before
-    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "requested"
+    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "confirmed"
 
     response = api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
     assert response.status_code == 200, response.text

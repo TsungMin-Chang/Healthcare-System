@@ -215,7 +215,8 @@ class BookingService:
             values = dict(
                 patient_id=request.patient_id, doctor_id=body.doctor_id, patrol_car_id=car_id,
                 location_id=request.location_id, slot_id=body.slot_id, care_request_id=request.request_id,
-                modality=request.modality, scheduled_start=start, scheduled_end=end, status=AppointmentStatus.requested.value,
+                modality=request.modality, scheduled_start=start, scheduled_end=end,
+                status=AppointmentStatus.confirmed.value,   # booked = confirmed: no step in this hospital approves bookings by hand
             )
             if request.modality == Modality.remote and has_video_link(self._session):   # PAT-002, GFR-011
                 values["video_link"] = VIDEO_BASE + secrets.token_hex(5)
@@ -387,7 +388,7 @@ class BookingService:
             "patient_id": row.patient_id, "doctor_id": doctor_id, "patrol_car_id": car_id,
             "location_id": row.location_id, "slot_id": body.slot_id, "care_request_id": row.care_request_id,
             "modality": row.modality, "scheduled_start": start, "scheduled_end": end, "triage_level": triage,
-            "status": AppointmentStatus.requested.value,
+            "status": AppointmentStatus.confirmed.value,   # the new time is confirmed at once, like a new booking
             **({"video_link": row.video_link or VIDEO_BASE + secrets.token_hex(5)}
                if row.modality == Modality.remote and has_video_link(self._session) else {}),   # the call link moves along
         })
