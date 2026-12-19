@@ -28,7 +28,7 @@ export function NoticeText({ notice, onRead, className = "max-h-64" }: { notice:
   );
 }
 
-const ackKey = (username: string, version: number) => `notice-ack:${username}:${version}`;
+export const ackKey = (username: string, version: number) => `notice-ack:${username}:${version}`;
 
 /** Patients: the newest notice as a pop-up until they accept it (once per notice version). */
 export function NoticeGate() {

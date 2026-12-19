@@ -9,10 +9,11 @@ type Auth = {
   user: Session | null;
   ready: boolean; // false until the saved session has been read
   login: (username: string, password: string) => Promise<Session>;
+  adopt: (s: Session) => void; // signed in by another route (sign-up)
   logout: () => void;
 };
 
-const AuthContext = createContext<Auth>({ user: null, ready: false, login: async () => { throw new Error("no provider"); }, logout: () => {} });
+const AuthContext = createContext<Auth>({ user: null, ready: false, login: async () => { throw new Error("no provider"); }, adopt: () => {}, logout: () => {} });
 
 export function RoleProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<Session | null>(null);
@@ -31,13 +32,14 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
     setUser(s);
     return s;
   };
+  const adopt = (s: Session) => { saveSession(s); setUser(s); };
   const logout = () => {
     api.logout().catch(() => {});
     clearSession();
     setUser(null);
   };
 
-  return <AuthContext.Provider value={{ user, ready, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, ready, login, adopt, logout }}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

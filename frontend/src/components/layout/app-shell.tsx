@@ -15,7 +15,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, ready, logout } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const onLogin = pathname === "/login";
+  const onLogin = pathname === "/login" || pathname === "/signup"; // public pages
   const [unread, setUnread] = useState(0);
   // Top bar: the signed-in person's name, id and role.
   const [who, setWho] = useState<{ name: string; id: string } | null>(null);

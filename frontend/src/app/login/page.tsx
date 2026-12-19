@@ -1,5 +1,6 @@
 "use client";
 // Login (SY-002). Uses the team's demo accounts; every demo password is demo1234.
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -59,6 +60,7 @@ export default function LoginPage() {
           {error && <p className="rounded-md bg-[var(--danger-bg)] px-3 py-2 text-sm text-[var(--danger)]">{error}</p>}
           <Button type="submit" className="h-10 w-full" disabled={busy || !username || !password}>{busy ? "Signing in…" : "Sign in"}</Button>
         </form>
+        <p className="text-center text-sm">New patient? <Link href="/signup" className="font-medium text-[var(--brand-primary)] underline">Create an account</Link></p>
 
         <div className="space-y-2 border-t pt-4">
           <div className="text-xs font-medium text-muted-foreground">Demo accounts (synthetic data, password demo1234)</div>

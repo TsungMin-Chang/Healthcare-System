@@ -685,3 +685,12 @@ export function getCrewMember(id: number): CrewMemberRead {
   if (!c) throw new ApiError(404, "not_found", "Crew member not found");
   return c;
 }
+
+// ---------- Patient sign-up (PAT-001) ----------
+export function signUp(body: import("@/lib/api").SignUpBody) {
+  if (users.some((u) => u.username === body.username.trim().toLowerCase())) throw new ApiError(409, "username_taken", "That username is already taken.");
+  if (body.privacy_notice_version !== NOTICE.notice_version) throw new ApiError(409, "privacy_notice_outdated", "A newer privacy notice was published.");
+  const patient_id = Math.max(...patients.map((p) => p.patient_id)) + 1;
+  users.push({ user_id: 100 + users.length, username: body.username.trim().toLowerCase(), role: "patient", patient_id, is_active: true, updated_at: now() });
+  return { access_token: `mock-${patient_id}`, user: { username: body.username.trim().toLowerCase(), role: "patient" as Role, patient_id, doctor_id: null, crew_member_id: null } };
+}

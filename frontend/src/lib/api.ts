@@ -77,6 +77,17 @@ export async function login(username: string, password: string): Promise<Session
   return { token: r.access_token, ...r.user };
 }
 export const logout = () => call<void>("/auth/logout", { method: "POST", mock: () => undefined });
+/** PAT-001: a patient creates their own account ("Create an account"). Answers like a login: signed in at once. */
+export type SignUpBody = {
+  username: string; password: string; full_name: string; birth_date: string;
+  phone?: string | null; email?: string | null; emergency_contact_name?: string | null; emergency_contact_phone?: string | null;
+  guardian_name?: string | null; guardian_phone?: string | null; privacy_notice_version: number;
+  home_location?: { address?: string | null; location_type: "home"; geometry?: { type: "Point"; coordinates: [number, number] } | null } | null;
+};
+export async function signUp(body: SignUpBody): Promise<Session> {
+  const r = await call<TokenResponse>("/auth/sign-up", { method: "POST", body, mock: () => mock.signUp(body) });
+  return { token: r.access_token, ...r.user };
+}
 export type Me = { user_id: number; username: string; role: Role; patient_id?: number | null; doctor_id?: number | null; crew_member_id?: number | null };
 export const getMe = () => call<Me>("/auth/me", { mock: () => mock.getMe() });
 export const getDoctor = (doctor_id: number) => call<DoctorRead>(`/doctors/${doctor_id}`, { mock: () => mock.getDoctor(doctor_id) });
