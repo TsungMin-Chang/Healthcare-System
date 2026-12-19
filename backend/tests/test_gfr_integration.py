@@ -86,7 +86,7 @@ def stack():
 
 
 # Seed rows these tests use, looked up instead of hard-coding ids (the seed generator decides the ids):
-# the first open home-visit request (a North patient who needs family medicine: doctor 1, car 1), and the
+# the first open home-visit request (a North patient who needs the General department, GEN: doctor 1, car 1), and the
 # last route-planning demo visit (patient 6, doctor 1, car 1, three days after loading).
 OPEN_HOME_REQUEST = ("SELECT min(request_id) FROM care_request WHERE status = 'open' AND modality = 'Offline'")
 
@@ -189,7 +189,7 @@ def test_gfr_011_reschedule_rolls_back_after_replacement_insert(stack, home_requ
         failed = failing_api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
         assert failed.status_code == 500
     assert state() == before
-    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "requested"
+    assert api.get(f"/api/appointments/{appointment_id}").json()["status"] == "confirmed"
 
     response = api.patch(f"/api/appointments/{appointment_id}", json=new_selection)
     assert response.status_code == 200, response.text
@@ -288,7 +288,7 @@ def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monke
         """), {"id": str(appointment_id)}).one()
         assert (failed.status, failed.attempts) == ("failed", 1)
         assert conn.execute(text("SELECT status FROM appointment WHERE appointment_id = :id"),
-                            {"id": appointment_id}).scalar_one() == "requested"
+                            {"id": appointment_id}).scalar_one() == "confirmed"
     retry = api.post(f"/api/graph/sync-events/{failed.event_id}/retries")
     assert retry.status_code == 202, retry.text
     drain(worker)
@@ -1074,7 +1074,7 @@ def car_with_doctor_now(stack):
             VALUES (:c, :m, :s, :e)"""), {"c": car, "m": crew, "s": now - timedelta(hours=1), "e": now + timedelta(hours=3)})
         doctor = conn.execute(text("""
             INSERT INTO doctor (full_name, license_no, specialty_code, clinic_id)
-            VALUES ('Test Doctor', 'RT06-' || to_char(clock_timestamp(), 'HH24MISSUS'), 'FM',
+            VALUES ('Test Doctor', 'RT06-' || to_char(clock_timestamp(), 'HH24MISSUS'), 'GEN',
                     (SELECT min(clinic_id) FROM clinic)) RETURNING doctor_id""")).scalar_one()
         slot = conn.execute(text("""
             INSERT INTO doctor_slot (doctor_id, starts_at, ends_at, slot_type, setting, patrol_car_id)
