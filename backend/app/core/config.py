@@ -81,7 +81,8 @@ class Settings(BaseSettings):
     email_batch_size: int = 20
 
     # --- connectivity
-    db_connect_timeout_seconds: int = Field(default=3, ge=1)
+    # Aura from Taiwan often needs >3 s
+    db_connect_timeout_seconds: int = Field(default=15, ge=1)
 
     # --- workers
     outbox_poll_seconds: float = 2.0
