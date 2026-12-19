@@ -7,7 +7,7 @@ import * as rt from "@/mocks/realtime";
 import * as setup from "@/mocks/setup";
 import { readSession, type Session } from "./session";
 import type {
-  AppointmentCreate, AppointmentUpdate, LocationRead, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
+  AppointmentCreate, AppointmentUpdate, LocationRead, UserCreate, UserRead, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
@@ -197,6 +197,11 @@ export const decideDestruction = (request_id: number, status: "approved" | "reje
     mock: () => mock.decideDestruction(request_id, status),
   });
 
+// ---------- Login accounts (SY-002, admin) ----------
+export const listUsers = (role?: Role) => call<Page<UserRead>>("/users", { query: { role, limit: 500 }, mock: () => mock.listUsers(role) });
+/** Password goes to the backend only (hashed there); never stored in the frontend. */
+export const createUser = (body: UserCreate) => call<UserRead>("/users", { method: "POST", body, mock: () => mock.createUser(body) });
+
 // ---------- Appointments ----------
 export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; limit?: number }) =>
   call<Page<AppointmentRead>>("/appointments", { query: q, mock: () => mock.listAppointments(q) });
@@ -319,7 +324,7 @@ export const assignUrgentDoctor = (alert_id: number, body: DoctorAssignmentCreat
 export const markUnavailable = (body: ResourceUnavailabilityCreate) =>
   call<ResourceUnavailabilityCreated>("/resource-unavailabilities", { method: "POST", body, mock: () => rt.markUnavailable(body) });
 export const listUnavailabilities = (q: { resource_type?: ResourceType; resource_id?: number } = {}) =>
-  call<Page<ResourceUnavailabilityRead>>("/resource-unavailabilities", { query: { ...q, limit: 100 }, mock: () => rt.listUnavailabilities(q) });
+  call<Page<ResourceUnavailabilityRead>>("/resource-unavailabilities", { query: { ...q, limit: 500 }, mock: () => rt.listUnavailabilities(q) });
 export const cancelUnavailability = (unavailability_id: number) =>
   call<void>(`/resource-unavailabilities/${unavailability_id}`, { method: "DELETE", mock: () => rt.cancelUnavailability(unavailability_id) });
 export const listReassignmentProposals = (q: { patrol_car_id?: number; route_id?: number }) =>

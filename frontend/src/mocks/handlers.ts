@@ -3,7 +3,7 @@
 import { ApiError } from "@/lib/api";
 import { isHomeVisit } from "@/lib/modality";
 import type {
-  AppointmentCreate, AppointmentRead, AppointmentUpdate, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
+  AppointmentCreate, AppointmentRead, AppointmentUpdate, Role, UserCreate, UserRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
   ExpiringRecord, GraphEntityType, TrafficImpactCollection, TrafficFeedStatus, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
@@ -637,4 +637,22 @@ export function startBackup(): BackupRead {
   const b: BackupRead = { backup_id: backups.length + 1, started_at: now(), finished_at: now(), target_uri: `file:///data/backups/backup_${backups.length + 1}.tar.gz`, size_bytes: 52_100_000, checksum: `sha256:${"ef56ab78".repeat(8)}`, status: "ok" };
   backups.unshift(b);
   return b;
+}
+
+// ---------- Login accounts (SY-002) ----------
+const users: UserRead[] = [
+  { user_id: 1, username: "admin", role: "admin", is_active: true, updated_at: "2026-12-01T09:00:00+08:00" },
+  { user_id: 2, username: "custodian", role: "custodian", is_active: true, updated_at: "2026-12-01T09:00:00+08:00" },
+  ...[1, 2, 3].map((d) => ({ user_id: 10 + d, username: `dr0${d}`, role: "doctor" as Role, doctor_id: d, is_active: true, updated_at: "2026-12-01T09:00:00+08:00" })),
+  { user_id: 20, username: "crew01", role: "crew", crew_member_id: 1, is_active: true, updated_at: "2026-12-01T09:00:00+08:00" },
+  ...[1, 2, 3, 4, 5, 6].map((p) => ({ user_id: 30 + p, username: `pt0${p}`, role: "patient" as Role, patient_id: p, is_active: true, updated_at: "2026-12-01T09:00:00+08:00" })),
+];
+export const listUsers = (role?: Role) => page(users.filter((u) => !role || u.role === role));
+export function createUser(body: UserCreate): UserRead {
+  if (users.some((u) => u.username === body.username)) throw new ApiError(409, "username_taken", `The username ${body.username} is already taken.`);
+  const linked = users.find((u) => (body.doctor_id && u.doctor_id === body.doctor_id) || (body.crew_member_id && u.crew_member_id === body.crew_member_id) || (body.patient_id && u.patient_id === body.patient_id));
+  if (linked) throw new ApiError(409, "account_exists", `This person already has the account ${linked.username}.`);
+  const u: UserRead = { user_id: 100 + users.length, username: body.username, role: body.role, doctor_id: body.doctor_id ?? null, crew_member_id: body.crew_member_id ?? null, patient_id: body.patient_id ?? null, is_active: true, updated_at: now() };
+  users.push(u);
+  return u;
 }

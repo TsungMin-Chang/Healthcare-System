@@ -22,6 +22,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { href: "/request", label: "Book for a patient" },
     { href: "/admin/dispatch", label: "Dispatch & reassign" },
     { href: "/admin/setup", label: "Setup & sync status" },
+    { href: "/admin/accounts", label: "Accounts" },
     { href: "/graph", label: "Graph explorer" },
   ],
   doctor: [

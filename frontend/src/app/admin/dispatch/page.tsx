@@ -438,7 +438,7 @@ function AlertPanel({ alert, name, doctor, cars, onChange }: { alert: EmergencyA
 // =====================================================================================
 // Car unavailable → move its visits (RT-009, RT-010)
 // =====================================================================================
-const REASONS = ["Breakdown", "Accident", "Crew member sick", "Maintenance", "Other"];
+const REASONS = ["Breakdown", "Accident", "Crew member sick", "Maintenance"];
 
 function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id: number) => string }) {
   const [cars, setCars] = useState<PatrolCarRead[]>([]);
@@ -446,8 +446,7 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
   const [carId, setCarId] = useState<number | "">("");
   const [from, setFrom] = useState("09:40");
   const [to, setTo] = useState("18:00");
-  const [reason, setReason] = useState(REASONS[0]);
-  const [note, setNote] = useState("");
+  const [reason, setReason] = useState("");
   const [created, setCreated] = useState<ResourceUnavailabilityCreated | null>(null);
   const [focus, setFocus] = useState<number | "">("");
   const [proposals, setProposals] = useState<ReassignmentProposal[]>([]);
@@ -480,7 +479,7 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
     try {
       const r = await api.markUnavailable({
         resource_type: "patrol_car", resource_id: carId, starts_at: tpeIso(DEMO_DATE, from), ends_at: tpeIso(DEMO_DATE, to),
-        reason: note.trim() ? `${reason}: ${note.trim()}` : reason,
+        reason: reason.trim(),
       });
       setCreated(r);
       setFocus(carId);
@@ -518,11 +517,14 @@ function CarsDown({ name, doctor }: { name: (id: number) => string; doctor: (id:
             <label className="space-y-1"><span>To</span><input type="time" className={input} value={to} onChange={(e) => setTo(e.target.value)} /></label>
           </div>
           <label className="block space-y-1"><span>Reason *</span>
-            <select className={input} value={reason} onChange={(e) => setReason(e.target.value)}>{REASONS.map((r) => <option key={r}>{r}</option>)}</select>
+            <input className={input} value={reason} onChange={(e) => setReason(e.target.value)} />
           </label>
-          <input className={input} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Details (optional), e.g. flat tyre" />
+          <div className="flex flex-wrap gap-1">
+            {REASONS.map((r) => <Button key={r} size="xs" variant="outline" onClick={() => setReason(reason.trim() ? `${r}: ${reason.trim()}` : r)}>{r}</Button>)}
+          </div>
+          {!reason.trim() && <p className="text-xs text-muted-foreground">Type the reason, or tap one above and add details.</p>}
           {to <= from && <p className="text-xs text-[var(--danger)]">The end must be after the start.</p>}
-          <Button className="w-full" disabled={busy || !carId || to <= from} onClick={save}>Mark unavailable</Button>
+          <Button className="w-full" disabled={busy || !carId || to <= from || !reason.trim()} onClick={save}>Mark unavailable</Button>
           {created && (
             <div className="rounded-md bg-[var(--warning-bg)] p-2 text-xs">
               {created.affected_appointments.length === 0 ? "No visits in this window." : <>{created.affected_appointments.length} visit(s) in this window: move them on the right. Visits no car can take were offered other times.</>}

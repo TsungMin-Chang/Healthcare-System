@@ -24,7 +24,8 @@ export default function SchedulePage() {
   const [date, setDate] = useState(DEMO_DATE);
   const [slots, setSlots] = useState<SlotRead[]>([]);
   const [windows, setWindows] = useState<ResourceUnavailabilityRead[]>([]);
-  const [reason, setReason] = useState("Called to a meeting");
+  const [reason, setReason] = useState("");
+  const [needReason, setNeedReason] = useState(false);
   const [from, setFrom] = useState("10:00");
   const [to, setTo] = useState("11:00");
   const [affected, setAffected] = useState<AppointmentBrief[] | null>(null);
@@ -45,7 +46,7 @@ export default function SchedulePage() {
   const windowOf = (s: SlotRead) => windows.find((w) => ms(w.starts_at) < ms(s.ends_at) && ms(s.starts_at) < ms(w.ends_at));
 
   async function markOff(starts_at: string, ends_at: string) {
-    if (!reason.trim()) return toast.error("Give a reason first.");
+    if (!reason.trim()) { setNeedReason(true); return toast.error("Type a reason first (top of the page)."); }
     setBusy(true);
     try {
       const r = await api.markUnavailable({ resource_type: "doctor", resource_id: doctorId, starts_at, ends_at, reason: reason.trim() });
@@ -54,7 +55,9 @@ export default function SchedulePage() {
       await load();
     } catch (e) { err(e); } finally { setBusy(false); }
   }
-  async function markOn(w: ResourceUnavailabilityRead) {
+  async function markOn(w: ResourceUnavailabilityRead, slot?: SlotRead) {
+    const whole = slot && !(ms(w.starts_at) === ms(slot.starts_at) && ms(w.ends_at) === ms(slot.ends_at));
+    if (whole && !window.confirm(`This time is part of a longer unavailable period (${fmtTime(w.starts_at)}–${fmtTime(w.ends_at)}). Make that whole period available again?`)) return;
     setBusy(true);
     try { await api.cancelUnavailability(w.unavailability_id); toast.success("Available again"); await load(); } catch (e) { err(e); } finally { setBusy(false); }
   }
@@ -69,14 +72,15 @@ export default function SchedulePage() {
       <div className="space-y-4">
         <div>
           <h1 className="text-2xl font-semibold">My schedule</h1>
-          <p className="text-sm text-muted-foreground">Can&apos;t make a slot? Mark it unavailable. Booked patients are offered another time and choose.</p>
+          <p className="text-sm text-muted-foreground">Can&apos;t make a time? Type a reason, then press ⛔ Unavailable. The time turns red and stays here; press ✓ Available to undo. Booked patients are offered another time.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3 text-sm">
           <label className="space-y-1"><div className="font-medium">Day</div>
             <input type="date" min={DEMO_DATE} max={BOOKING_HORIZON_END} className="rounded-md border px-2 py-1.5" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
           </label>
           <label className="min-w-64 flex-1 space-y-1"><div className="font-medium">Reason (used for every change below) *</div>
-            <input className={input} value={reason} onChange={(e) => setReason(e.target.value)} />
+            <input className={`${input} ${needReason && !reason.trim() ? "border-[var(--danger)] ring-1 ring-[var(--danger)]" : ""}`} value={reason} onChange={(e) => { setReason(e.target.value); setNeedReason(false); }} />
+            {needReason && !reason.trim() && <span className="text-xs text-[var(--danger)]">Required before marking a time unavailable.</span>}
           </label>
         </div>
 
@@ -84,24 +88,23 @@ export default function SchedulePage() {
           {blocks.map((b) => (
             <section key={b.title} className="space-y-1.5">
               <div className="text-xs font-semibold">{b.title}</div>
+              {b.rows.length === 0 && <p className="text-xs text-muted-foreground">No slots.</p>}
               {b.rows.map((s) => {
                 const w = windowOf(s);
-                const exact = w && ms(w.starts_at) === ms(s.starts_at) && ms(w.ends_at) === ms(s.ends_at);
                 return (
-                  <div key={s.slot_id} className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-sm ${w ? "bg-neutral-100" : ""}`}>
+                  <div key={s.slot_id} className={`flex items-center justify-between gap-2 rounded-md border-2 px-2 py-1.5 text-sm ${w ? "border-[var(--danger)] bg-[var(--danger-bg)]" : "border-transparent bg-white ring-1 ring-border"}`}>
                     <div>
-                      <b className={w ? "line-through" : ""}>{fmtTime(s.starts_at)}</b>{" "}
+                      <b>{fmtTime(s.starts_at)}–{fmtTime(s.ends_at)}</b>{" "}
                       <span className="text-xs text-muted-foreground">{s.setting === "home_visit" ? `🚑 home visits${s.patrol_car_id ? ` · car #${s.patrol_car_id}` : ""}` : "🏥 hospital / video"}</span>
                       <div className="text-xs">
-                        {w ? <span className="text-[var(--danger)]">⛔ unavailable · {w.reason}</span>
-                          : s.is_free ? <span className="text-[var(--success)]">free</span> : <span className="font-medium">booked</span>}
+                        {w ? <span className="font-medium text-[var(--danger)]">⛔ Unavailable · {w.reason}</span>
+                          : s.is_free ? <span className="text-[var(--success)]">✓ free</span> : <span className="font-medium">📅 booked</span>}
                       </div>
                     </div>
                     {w ? (
-                      exact ? <Button size="sm" variant="outline" disabled={busy} onClick={() => markOn(w)}>Make available</Button>
-                        : <span className="text-xs text-muted-foreground">part of a period</span>
+                      <Button size="sm" disabled={busy} onClick={() => markOn(w, s)}>✓ Available</Button>
                     ) : (
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => markOff(s.starts_at, s.ends_at)}>Unavailable</Button>
+                      <Button size="sm" variant="outline" className="border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger-bg)]" disabled={busy} onClick={() => markOff(s.starts_at, s.ends_at)}>⛔ Unavailable</Button>
                     )}
                   </div>
                 );
@@ -133,7 +136,7 @@ export default function SchedulePage() {
           {windows.map((w) => (
             <div key={w.unavailability_id} className="flex items-center justify-between border-b py-1">
               <span>{fmtDateTime(w.starts_at)}–{fmtTime(w.ends_at)} · <span className="text-muted-foreground">{w.reason}</span></span>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => markOn(w)}>Cancel</Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => markOn(w)}>✓ Available again</Button>
             </div>
           ))}
         </section>
