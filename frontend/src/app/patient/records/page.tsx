@@ -190,7 +190,7 @@ function Upload({ patientId, recordingOk, goToConsents }: { patientId: number; r
     }
   };
 
-  if (!appts.length) return <p className="text-sm text-muted-foreground">You have no upcoming appointments. Book one first under Request care.</p>;
+  if (!appts.length) return <p className="text-sm text-muted-foreground">You have no upcoming appointments. Book one first under Book a visit.</p>;
 
   return (
     <div className="space-y-4 text-sm">

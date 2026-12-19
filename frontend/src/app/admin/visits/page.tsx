@@ -33,7 +33,10 @@ export default function DayVisitsPage() {
 
   return (
     <div className="max-w-6xl space-y-5">
-      <h1 className="text-2xl font-semibold">Day visits</h1>
+      <div>
+        <h1 className="text-2xl font-semibold">Dashboard</h1>
+        <p className="text-sm text-muted-foreground">All appointments and the schedule for the day (today by default).</p>
+      </div>
 
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="space-y-1">

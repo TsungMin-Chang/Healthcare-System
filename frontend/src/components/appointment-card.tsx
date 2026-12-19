@@ -1,0 +1,45 @@
+"use client";
+// One appointment with every detail the patient or doctor needs (dashboards, story 23).
+import { StatusBadge } from "@/components/status-badge";
+import { HOSPITAL_ADDRESS, careLabel, isHomeVisit, isRemote } from "@/lib/modality";
+import type { AppointmentRead } from "@/lib/types";
+import { fmtDay, fmtTime } from "@/lib/time";
+
+export const isActive = (a: AppointmentRead) => a.status === "confirmed" || a.status === "requested";
+
+export function AppointmentCard({
+  a, who, showDate = false, children,
+}: {
+  a: AppointmentRead;
+  who: string; // "Dr. Wang" for a patient, the patient's name for a doctor
+  showDate?: boolean;
+  children?: React.ReactNode; // buttons
+}) {
+  const place = isRemote(a.modality) ? null : a.modality === "Hospital" ? HOSPITAL_ADDRESS : a.location?.address;
+  return (
+    <div className={`rounded-lg border p-4 text-sm ${isActive(a) ? "" : "opacity-60"}`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-base font-semibold">
+          {showDate && <>{fmtDay(a.scheduled_start)} · </>}{fmtTime(a.scheduled_start)}–{fmtTime(a.scheduled_end)}
+        </span>
+        <StatusBadge value={a.status} />
+        <span className="text-muted-foreground">#{a.appointment_id}</span>
+      </div>
+      <div className="mt-2 grid gap-1 sm:grid-cols-2">
+        <div><b>With</b> {who}</div>
+        <div><b>Service</b> {careLabel(a.modality)}</div>
+        {place && <div className="sm:col-span-2"><b>Where</b> {place}</div>}
+        {isHomeVisit(a.modality) && a.patrol_car && <div><b>Car</b> 🚑 {a.patrol_car.plate_number}</div>}
+        {isRemote(a.modality) && (
+          <div className="sm:col-span-2">
+            <b>Video</b>{" "}
+            {a.video_link
+              ? <a href={a.video_link} target="_blank" rel="noreferrer" className="font-medium text-[var(--brand-primary)] underline">Join video call</a>
+              : <span className="text-muted-foreground">link comes with the confirmation</span>}
+          </div>
+        )}
+      </div>
+      {children && <div className="mt-3 flex flex-wrap gap-2">{children}</div>}
+    </div>
+  );
+}

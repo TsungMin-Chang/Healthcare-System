@@ -14,11 +14,12 @@ export function stopNumbers(stops: Stop[]) {
   return stops.map((s) => (isDepot(s) ? null : ++n));
 }
 
-export function RouteBlocks({ route, trafficAppts, label, bookedAt }: {
+export function RouteBlocks({ route, trafficAppts, label, bookedAt, only }: {
   route: RouteRead;
   trafficAppts: number[];
   label: (s: Stop) => string;
-  bookedAt: (s: Stop) => string | null;
+  bookedAt: (s: Stop) => string | null; // the visit's time, e.g. "09:00" or "09:00–09:30"
+  only?: "Morning" | "Afternoon"; // show one half-day only
 }) {
   const nums = stopNumbers(route.stops);
   const rows = route.stops.map((s, i) => {
@@ -26,11 +27,12 @@ export function RouteBlocks({ route, trafficAppts, label, bookedAt }: {
     return { s, n: nums[i], booked, morning: (booked ?? (s.eta ? fmtTime(s.eta) : "00:00")) < "12:00" };
   });
   const blocks = [
-    { title: "☀️ Morning", note: "visits booked before 12:00", rows: rows.filter((r) => r.morning) },
-    { title: "🌇 Afternoon", note: "starts from the last morning stop", rows: rows.filter((r) => !r.morning) },
-  ];
+    { key: "Morning", title: "☀️ Morning", note: "visits before 12:00", rows: rows.filter((r) => r.morning) },
+    { key: "Afternoon", title: "🌇 Afternoon", note: "starts from the last morning stop", rows: rows.filter((r) => !r.morning) },
+  ].filter((b) => !only || b.key === only);
   return (
     <div className="space-y-3">
+      {only && blocks[0].rows.length === 0 && <p className="text-xs text-muted-foreground">No stops in the {only.toLowerCase()}.</p>}
       {blocks.map((b) => b.rows.length > 0 && (
         <div key={b.title}>
           <div className="mb-1 text-xs font-semibold">{b.title} <span className="font-normal text-muted-foreground">· {b.note}</span></div>
@@ -53,7 +55,7 @@ export function RouteBlocks({ route, trafficAppts, label, bookedAt }: {
                     <span>{s.arrived_at ? "✓ done" : <>ETA <b>{eta}</b></>}</span>
                   </div>
                   <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-                    <span>booked {booked ?? "–"}</span>
+                    <span>visit {booked ?? "–"}</span>
                     {late ? (
                       <span className="text-[var(--warning)]">+{s.delay_minutes} min{s.appointment_id && trafficAppts.includes(s.appointment_id) ? " · traffic" : ""}</span>
                     ) : early ? (

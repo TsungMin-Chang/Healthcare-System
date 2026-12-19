@@ -3,7 +3,7 @@
 import { ApiError } from "@/lib/api";
 import { isHomeVisit } from "@/lib/modality";
 import type {
-  AppointmentCreate, AppointmentRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
+  AppointmentCreate, AppointmentRead, AppointmentUpdate, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
   ExpiringRecord, GraphEntityType, TrafficImpactCollection, TrafficFeedStatus, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
@@ -11,6 +11,7 @@ import type {
   SyncStatusSummary, SyncEventRead, ReconciliationReport, BackupRead, TravelEstimate, GraphNeighborhood, Page, PatrolCarPositionCollection, RouteSummary,
 } from "@/lib/types";
 import { DEMO_DATE, roadReports, areas, carBrief, carOneVisits, cars, doctorBrief, doctors, locById, locations, patients, routes, schedules } from "./data";
+import { getAppointmentAlternatives } from "./realtime";
 
 const page = <T,>(items: T[]): Page<T> => ({ items, total: items.length, limit: 100, offset: 0 });
 const now = () => new Date().toISOString();
@@ -384,7 +385,27 @@ export function listAppointments(q: { date?: string; doctor_id?: number; patient
     appt(114, 4, "10:30", "11:00", "Offline"),
     appt(110, 1, "15:30", "16:00"), appt(111, 2, "16:00", "16:30"), appt(112, 3, "16:30", "17:00"), // after his 15:00 home visit
   ];
-  return page(all.filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id)));
+  return page([...all, ...extraAppts]
+    .map((a) => ({ ...a, ...(apptChanges.get(a.appointment_id) ?? {}) }) as AppointmentRead)
+    .filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id)));
+}
+
+// Cancel / reschedule (story 23): remembered for this browser session.
+const apptChanges = new Map<number, Partial<AppointmentRead>>();
+const extraAppts: AppointmentRead[] = [];
+export function updateAppointment(appointment_id: number, body: AppointmentUpdate): AppointmentRead {
+  const old = listAppointments({}).items.find((a) => a.appointment_id === appointment_id);
+  if (!old) throw new ApiError(404, "not_found", "Appointment not found");
+  if (body.slot_id) {
+    const o = getAppointmentAlternatives(appointment_id).options.find((x) => x.slot.slot_id === body.slot_id);
+    if (!o) throw new ApiError(409, "slot_taken", "That time was just taken. Please choose another.");
+    apptChanges.set(appointment_id, { status: "rescheduled" });
+    const fresh = { ...old, appointment_id: 200 + extraAppts.length, doctor: o.doctor, slot_id: o.slot.slot_id, scheduled_start: o.slot.starts_at, scheduled_end: o.slot.ends_at, patrol_car: o.patrol_car ?? null, status: "confirmed", updated_at: now() } as AppointmentRead;
+    extraAppts.push(fresh);
+    return fresh;
+  }
+  apptChanges.set(appointment_id, { ...(apptChanges.get(appointment_id) ?? {}), ...(body.status ? { status: body.status } : {}) });
+  return { ...old, ...apptChanges.get(appointment_id) } as AppointmentRead;
 }
 
 // ---------- Consent (RD-006, DM-007) ----------
@@ -488,6 +509,9 @@ export const getTrafficImpacts = (): TrafficImpactCollection => ({
     properties: { traffic_event_id: r.id, event_type: r.type, is_blocked: r.blocked, ends_at: r.ends_at, affected_route_ids: [], affected_patrol_car_ids: [], affected_appointment_ids: [] },
   }))],
 } as unknown as TrafficImpactCollection);
+
+export const listClinics = () => page([{ clinic_id: 1, name: "Ignis & Terra Health", phone: "03-555-0100", location_id: 10 }]);
+export const getLocation = (id: number) => locById(id);
 
 export const getTrafficFeedStatus = (): TrafficFeedStatus => ({
   source: "simulated", interval_minutes: 5, last_observed_at: now(), edges_with_live_speed: 42, active_tdx_events: 0, is_stale: false,

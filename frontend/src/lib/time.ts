@@ -14,3 +14,10 @@ export const tpeIso = (date: string, hhmm: string) => `${date}T${hhmm}:00+08:00`
 
 /** "2026-12-16" in Taipei. */
 export const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ }) : "–");
+
+/** Same as fmtDate: the Taipei calendar day "2026-12-16" (for grouping). */
+export const tpeDate = (iso: string) => fmtDate(iso);
+
+/** "Mon 21 Dec" */
+export const fmtDay = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }) : "–";

@@ -41,7 +41,9 @@ export default function MyDetailsPage() {
   const minor = age(p.birth_date) < 18;
   const changed = FIELDS.filter(([k]) => (f[k] || null) !== ((p[k] as string | null) || null)).map(([k]) => k);
   const emailBad = f.email.trim() !== "" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email.trim());
-  const guardianMissing = minor && !f.guardian_name.trim();
+  // All contact fields are required (guardian ones only for minors).
+  const required = FIELDS.filter(([k]) => !k.startsWith("guardian") || minor);
+  const missing = required.filter(([k]) => !f[k].trim()).map(([, label]) => label.replace(" (for minors)", ""));
 
   async function save() {
     setBusy(true);
@@ -70,18 +72,18 @@ export default function MyDetailsPage() {
       </div>
 
       <section className="space-y-3 rounded-lg border p-4 text-sm">
-        <h2 className="font-semibold">Contact</h2>
+        <h2 className="font-semibold">Contact <span className="font-normal text-muted-foreground">· * required</span></h2>
         <div className="grid grid-cols-2 gap-3">
           {FIELDS.map(([k, label]) => (
             <label key={k} className="space-y-1">
-              <span>{label}{k === "guardian_name" && minor ? " *" : ""}</span>
-              <input className={`${input} ${k === "email" && emailBad ? "border-red-500" : ""}`} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
+              <span>{label}{!k.startsWith("guardian") || minor ? " *" : ""}</span>
+              <input className={`${input} ${(k === "email" && emailBad) || (required.some(([r]) => r === k) && !f[k].trim()) ? "border-red-500" : ""}`} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
             </label>
           ))}
         </div>
         {emailBad && <p className="text-xs text-[var(--danger)]">That email doesn&apos;t look right.</p>}
-        {guardianMissing && <p className="text-xs text-[var(--warning)]">Patients under 18 need a guardian.</p>}
-        <Button disabled={busy || changed.length === 0 || emailBad || guardianMissing} onClick={save}>{changed.length ? `Save ${changed.length} change(s)` : "No changes"}</Button>
+        {missing.length > 0 && <p className="text-xs text-[var(--danger)]">Please fill in: {missing.join(", ")}.{minor && " Patients under 18 need a guardian."}</p>}
+        <Button disabled={busy || changed.length === 0 || emailBad || missing.length > 0} onClick={save}>{changed.length ? `Save ${changed.length} change(s)` : "No changes"}</Button>
       </section>
 
       <section className="space-y-3 rounded-lg border p-4 text-sm">
@@ -90,8 +92,8 @@ export default function MyDetailsPage() {
         <div className="font-medium">Moved? Click your new home on the map <span className="font-normal text-muted-foreground">(teal = home now, orange = new)</span></div>
         <MapPicker value={point} onPick={(lon, lat) => setPoint([lon, lat])} height={260}
           current={(p.primary_location?.location.geometry.coordinates as [number, number] | undefined) ?? null} currentLabel="🏠 Home now" />
-        <input className={input} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="New address (optional), e.g. No. 8, Minzu Rd., East Dist." />
-        <Button variant="outline" disabled={busy || !point} onClick={move}>{point ? "Save new home" : "Pick a point first"}</Button>
+        <input className={input} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="New address *, e.g. No. 8, Minzu Rd., East Dist." />
+        <Button variant="outline" disabled={busy || !point || !address.trim()} onClick={move}>{!point ? "Pick a point first" : !address.trim() ? "Type the address" : "Save new home"}</Button>
       </section>
     </div>
   );

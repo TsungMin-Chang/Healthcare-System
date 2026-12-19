@@ -29,6 +29,7 @@ export type BookingOptionList = S["BookingOptionList"];
 export type BookingOption = S["BookingOption"];
 export type AppointmentCreate = S["AppointmentCreate"];
 export type AppointmentRead = S["AppointmentRead"];
+export type AppointmentUpdate = S["AppointmentUpdate"];
 export type GraphNeighborhood = S["GraphNeighborhood"];
 export type GraphEntityType = S["GraphEntityType"];
 

@@ -8,7 +8,7 @@ import { isDepot, stopNumbers } from "@/components/route-blocks";
 import type { AreaRead, PatrolCarPositionCollection, RouteRead, TrafficImpactCollection } from "@/lib/types";
 import { CAR_COLORS } from "@/components/status-badge";
 
-export type MapPoint = { id: string | number; lon: number; lat: number; label: string; color?: string };
+export type MapPoint = { id: string | number; lon: number; lat: number; label: string; color?: string; big?: boolean; permanent?: boolean };
 
 export type MapViewProps = {
   areas?: AreaRead[];
@@ -99,8 +99,8 @@ export default function MapView({ areas = [], highlightAreaIds = [], gapAreaIds 
       {/* Patients and cars sit in their own layers above the areas, so hovering a dot shows the dot, not the area. */}
       <Pane name="points" style={{ zIndex: 450 }}>
       {points.map((p) => (
-        <CircleMarker key={p.id} center={[p.lat, p.lon]} radius={7} pathOptions={{ color: "#FFFFFF", weight: 2, fillColor: p.color ?? "#C2410C", fillOpacity: 1 }}>
-          <Tooltip pane="tooltipPane">{p.label}</Tooltip>
+        <CircleMarker key={p.id} center={[p.lat, p.lon]} radius={p.big ? 11 : 7} pathOptions={{ color: p.big ? "#111" : "#FFFFFF", weight: 2, fillColor: p.color ?? "#C2410C", fillOpacity: 1 }}>
+          <Tooltip pane="tooltipPane" permanent={p.permanent} direction={p.permanent ? "right" : undefined} offset={p.permanent ? [12, 0] : undefined}>{p.label}</Tooltip>
         </CircleMarker>
       ))}
       </Pane>
@@ -153,6 +153,8 @@ function MapLegend() {
 /** When a route is picked, zoom the map to it (start, line and stops). */
 function FitToRoute({ route }: { route?: RouteRead | null }) {
   const map = useMap();
+  // Re-fit only when another route or set of stops is shown, not on every live refresh.
+  const key = route ? `${route.route_id}|${route.stops.map((s) => s.route_stop_id).join(",")}` : "";
   useEffect(() => {
     if (!route) return;
     const pts = [
@@ -160,7 +162,8 @@ function FitToRoute({ route }: { route?: RouteRead | null }) {
       ...route.stops.map((s) => s.point.coordinates as number[]),
     ].map(ll);
     if (pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
-  }, [route, map]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the route's identity on purpose
+  }, [key, map]);
   return null;
 }
 

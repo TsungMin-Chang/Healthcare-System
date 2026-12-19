@@ -7,7 +7,7 @@ import * as rt from "@/mocks/realtime";
 import * as setup from "@/mocks/setup";
 import { readSession, type Session } from "./session";
 import type {
-  AppointmentCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
+  AppointmentCreate, AppointmentUpdate, LocationRead, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
@@ -101,6 +101,9 @@ export const getCoverageGaps = (date: string) =>
 
 export const getTrafficImpacts = () => call<TrafficImpactCollection>("/traffic-impacts", { mock: mock.getTrafficImpacts });
 export const getTrafficFeedStatus = () => call<TrafficFeedStatus>("/traffic-feed/status", { mock: mock.getTrafficFeedStatus });
+export type Clinic = { clinic_id: number; name: string; phone?: string | null; location_id: number };
+export const listClinics = () => call<Page<Clinic> | Clinic[]>("/clinics", { query: { limit: 50 }, mock: mock.listClinics });
+export const getLocation = (location_id: number) => call<LocationRead>(`/locations/${location_id}`, { mock: () => mock.getLocation(location_id) });
 
 // ---------- Patients ----------
 // The backend's list leaves out each patient's home (primary_location); GET /patients/{id} has it.
@@ -195,8 +198,11 @@ export const decideDestruction = (request_id: number, status: "approved" | "reje
   });
 
 // ---------- Appointments ----------
-export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality }) =>
+export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; limit?: number }) =>
   call<Page<AppointmentRead>>("/appointments", { query: q, mock: () => mock.listAppointments(q) });
+/** Cancel ({status: "cancelled"}) or reschedule ({slot_id, doctor_id, patrol_car_id} from an alternative). Reschedule returns the new appointment. */
+export const updateAppointment = (appointment_id: number, body: AppointmentUpdate) =>
+  call<AppointmentRead>(`/appointments/${appointment_id}`, { method: "PATCH", body, mock: () => mock.updateAppointment(appointment_id, body) });
 
 // ---------- Consent (RD-006, DM-007) ----------
 export const getConsentStatus = (patient_id: number, consent_type: ConsentType, appointment_id?: number) =>

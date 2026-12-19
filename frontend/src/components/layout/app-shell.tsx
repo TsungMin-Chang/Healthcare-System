@@ -7,6 +7,7 @@ import * as api from "@/lib/api";
 import { USE_MOCK } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { NoticeGate } from "@/components/privacy-notice";
 import { Logo, Wordmark } from "./logo";
 import { useAuth } from "./role-provider";
 
@@ -74,6 +75,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </ul>
         </nav>
         <main className="flex-1 overflow-auto p-6">{children}</main>
+        <NoticeGate />
       </div>
     </div>
   );
