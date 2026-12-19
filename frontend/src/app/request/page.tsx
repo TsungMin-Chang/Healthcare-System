@@ -88,12 +88,15 @@ export default function RequestPage() {
   };
 
   // PAT-002: the window must be inside the next 14 days; the times must be legal for the type of care.
-  const dateProblem =
+  // Red only for something wrong the user did (a date outside the allowed days, no times left in the
+  // chosen half-day). Not picked yet is not an error: Find options just stays grey until it's complete.
+  const dateError =
     date < firstDay ? (date < TODAY ? "That date has already passed." : "No times are left today. Choose a later date.") :
-    date > BOOKING_HORIZON_END ? `You can book up to 14 days ahead (until ${BOOKING_HORIZON_END}).` :
-    !range ? "Choose Morning or Afternoon." :
-    fromOptions.length === 0 ? `No ${half ? half.toLowerCase() : ""} times are left today. Choose ${half === "Morning" ? "the afternoon or " : ""}a later date.` :
-    !fromOptions.includes(from) || !toOptions.includes(to) ? "Choose a start and an end time." : "";
+    date > BOOKING_HORIZON_END ? `You can book up to 14 days ahead (until ${BOOKING_HORIZON_END}).` : "";
+  const timeError = !dateError && range && fromOptions.length === 0
+    ? `No ${half ? half.toLowerCase() : ""} times are left today. Choose ${half === "Morning" ? "the afternoon or " : ""}a later date.` : "";
+  const dateProblem = dateError || timeError;
+  const incomplete = !range || !fromOptions.includes(from) || !toOptions.includes(to);
 
   const search = async () => {
     setLoading(true);
@@ -225,7 +228,7 @@ export default function RequestPage() {
         </div>
         <label className="space-y-1">
           <span className="font-medium">Date</span>
-          <input type="date" min={firstDay} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateProblem ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); fill(range, e.target.value); }} />
+          <input type="date" min={firstDay} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateError ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); fill(range, e.target.value); }} />
           <span className="text-xs text-muted-foreground">You can book up to 14 days ahead.</span>
         </label>
         <div className="space-y-1">
@@ -269,7 +272,7 @@ export default function RequestPage() {
         </label>
         <div className="col-span-2">
           {dateProblem && <p className="mb-2 text-sm text-[var(--danger)]">{dateProblem}</p>}
-          <Button onClick={search} disabled={loading || !!dateProblem || !specialty || !from || !to}>{loading ? "Searching…" : "Find options"}</Button>
+          <Button onClick={search} disabled={loading || !!dateProblem || incomplete || !specialty}>{loading ? "Searching…" : "Find options"}</Button>
           <span className="ml-3 text-xs text-muted-foreground">
             {isPatient
               ? <>Emergency? Call the hospital at <b className="text-[var(--danger)]">{emergencyPhone || "the emergency number"}</b>; staff will send a car with a doctor.</>
