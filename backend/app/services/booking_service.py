@@ -370,6 +370,8 @@ class BookingService:
         new_slot = self._doctors.get_slot(body.slot_id)
         if new_slot is None:
             raise NotFound("Slot", body.slot_id)
+        if new_slot.starts_at <= datetime.now(UTC):
+            raise Conflict("slot_in_past", f"Slot {body.slot_id} has already started; choose a later slot.")
         self._check_setting(new_slot, home_visit)
         request = self._requests.get(row.care_request_id) if row.care_request_id is not None else None
         specialty = request.specialty_code if request is not None else row.specialty_code

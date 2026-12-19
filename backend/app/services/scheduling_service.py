@@ -397,7 +397,9 @@ class SchedulingService:
         candidates, changes = self._doctor_candidates(
             search, search_days=query.search_days, excluded_appointment_id=appointment_id,
         )
-        candidates = [candidate for candidate in candidates if candidate.slot.slot_id != appointment.slot_id]
+        now = datetime.now(UTC)
+        candidates = [candidate for candidate in candidates if candidate.slot.slot_id != appointment.slot_id
+                      and candidate.slot.starts_at > now]  # only slots that have not started yet
         options = self._rank_options(search, candidates, alternatives_only=True)
         no_match_reason = self._no_match_reason(changes)
         if is_home_visit(appointment.modality):

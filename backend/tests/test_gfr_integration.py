@@ -200,6 +200,40 @@ def test_gfr_011_reschedule_rolls_back_after_replacement_insert(stack, home_requ
     assert api.patch(f"/api/appointments/{replacement_id}", json={"status": "cancelled"}).status_code == 200
 
 
+def test_gfr_010_011_alternatives_and_reschedule_skip_started_slots(stack, home_request, monkeypatch):
+    _, _, _, api, worker = stack
+    appointment_id = book_home_visit(api, home_request)["appointment_id"]
+    drain(worker)
+    try:
+        response = api.get(f"/api/appointments/{appointment_id}/alternatives")
+        assert response.status_code == 200 and response.json()["options"], response.text
+        options = response.json()["options"]
+        first = min(options, key=lambda option: option["slot"]["starts_at"])
+        started_at = datetime.fromisoformat(first["slot"]["starts_at"])
+
+        class Clock(datetime):  # "now" is the moment the earliest alternative starts
+            @classmethod
+            def now(cls, tz=None):
+                return started_at.astimezone(tz)
+
+        from app.services import booking_service, scheduling_service
+        monkeypatch.setattr(booking_service, "datetime", Clock)
+        monkeypatch.setattr(scheduling_service, "datetime", Clock)
+
+        response = api.get(f"/api/appointments/{appointment_id}/alternatives")
+        assert response.status_code == 200, response.text
+        later = response.json()["options"]
+        assert first["slot"]["slot_id"] not in {option["slot"]["slot_id"] for option in later}
+        assert all(datetime.fromisoformat(option["slot"]["starts_at"]) > started_at for option in later)
+
+        response = api.patch(f"/api/appointments/{appointment_id}", json=selection(first))
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "slot_in_past"
+    finally:
+        monkeypatch.undo()
+        assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
+
+
 def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monkeypatch):
     _, engine, graph, api, worker = stack
     request_id, choice = home_request
