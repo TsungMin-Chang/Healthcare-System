@@ -112,10 +112,13 @@ class SchedulingService:
             [row["slot"]["slot_id"] for row in rows], request.patient_id,
             excluded_appointment_id=excluded_appointment_id,
         )
+        now = datetime.now(UTC)
         candidates = []
         for row in rows:
             candidate = DoctorCandidate(rank=len(candidates) + 1, **row)
             slot = candidate.slot
+            if slot.starts_at <= now:  # never suggest a slot that has already started
+                continue
             current = free_slots.get(slot.slot_id)
             if current is not None and (slot.doctor_id, slot.starts_at, slot.ends_at) == (
                 current.doctor_id, current.starts_at, current.ends_at,
@@ -397,9 +400,7 @@ class SchedulingService:
         candidates, changes = self._doctor_candidates(
             search, search_days=query.search_days, excluded_appointment_id=appointment_id,
         )
-        now = datetime.now(UTC)
-        candidates = [candidate for candidate in candidates if candidate.slot.slot_id != appointment.slot_id
-                      and candidate.slot.starts_at > now]  # only slots that have not started yet
+        candidates = [candidate for candidate in candidates if candidate.slot.slot_id != appointment.slot_id]
         options = self._rank_options(search, candidates, alternatives_only=True)
         no_match_reason = self._no_match_reason(changes)
         if is_home_visit(appointment.modality):
