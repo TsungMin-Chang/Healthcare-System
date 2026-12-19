@@ -112,10 +112,13 @@ class SchedulingService:
             [row["slot"]["slot_id"] for row in rows], request.patient_id,
             excluded_appointment_id=excluded_appointment_id,
         )
+        now = datetime.now(UTC)
         candidates = []
         for row in rows:
             candidate = DoctorCandidate(rank=len(candidates) + 1, **row)
             slot = candidate.slot
+            if slot.starts_at <= now:  # never suggest a slot that has already started
+                continue
             current = free_slots.get(slot.slot_id)
             if current is not None and (slot.doctor_id, slot.starts_at, slot.ends_at) == (
                 current.doctor_id, current.starts_at, current.ends_at,

@@ -119,11 +119,16 @@ psql "$env:POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/seed/seed_synthetic.sql
   demo. On the shared Supabase, agree with the team first: it replaces everyone's data. (The other seed,
   `docker compose --profile seed run --rm seed`, fills only an empty database; see "Synthetic data".)
 * The demo data follows the final requirements (`docs/functional_requirements_v4.md`): three services at one hospital,
-  **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Every doctor
-  has the same hours every day: one block at the hospital and, for nine of the twelve doctors, one block of home visits in a
-  named car (one doctor per car). Car 2, 4 and 6 have no doctor in the afternoon (standby cars). The `Overview` tab of
+  **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Doctors
+  work half-day sessions on set days (the week starts on the day the seed is loaded; demo day 12/21 is a Monday),
+  and weekends are open clinic days. Family Medicine works 5 days a week in two teams per zone with opposite
+  half-days, so a "General / not sure" visit is bookable every day; specialists work 3-5 sessions a week. A home-visit
+  session names the car the doctor rides in (a shuttle takes the doctor to the car's depot); car 2 has no doctor in
+  the afternoon (North standby car) and car 7 carries doctor 13 in the afternoon. The on-call team (doctors 16-18)
+  covers every night 17:00-09:00, and car 2 is the night car (22:30-07:30, two crews on alternate nights), so
+  emergencies are covered 24 hours. The `Overview` tab of
   `docs/demo_data_v2.xlsx` lists every demo scenario with its ids.
-* Demo logins: `admin`, `custodian`, `dr01`-`dr12`, `crew01`-`crew15`, `pt01`-`pt40`, password `demo1234`
+* Demo logins: `admin`, `custodian`, `dr01`-`dr18`, `crew01`-`crew21`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
 * People names are in English or Hanyu Pinyin (e.g. `Chen Yijun`). Street names come from OpenStreetMap:
   the English name (`name:en`) when the road has one, otherwise the Chinese name.
@@ -172,7 +177,7 @@ Optional services (Compose profiles):
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile seed run --rm seed` | Loads the synthetic demo data once (SY-005); see "Synthetic data" below. |
-| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), TDX fetch every 5 min (RT-001), the daily backup (`BACKUP_HOUR`, DM-009) and the evidence integrity check (03:00, DM-010). The unsigned-record job (DM-005) is still a placeholder that logs a warning; `GET /api/unsigned-diagnoses` lists them. |
+| `docker compose --profile workers up -d` | `outbox-worker` (PostgreSQL to Neo4j sync), `email-worker` + Mailpit (RT-008, inbox at http://localhost:8025), `gps-simulator` (RT-013) and `scheduler`: doctor slot generation (01:00), the daily backup (`BACKUP_HOUR`, DM-009) and the evidence integrity check (03:00, DM-010). The unsigned-record job (DM-005) is still a placeholder that logs a warning; `GET /api/unsigned-diagnoses` lists them. |
 | `docker compose --profile test run --rm tests` | Runs pytest against `test-db`, a throwaway PostgreSQL 17 + PostGIS + pgRouting with this branch's schema, kept in memory. The tests never see the online databases' settings. Requests run as the restricted API role (RD-009); the DM tests set up their data as the owner, and the backup test also restores a backup into a new database there. |
 | `powershell -File backend/tests/run_gfr_integration.ps1 [-Roads]` | Runs the GFR suite (booking, graph sync, dispatch, traffic, routes) on its own `test-db`, `test-neo4j` (in memory) and Mailpit, with the synthetic seed; removes them afterwards. `-Roads` also loads the road network (build it first with `python db/roads/osm_to_pgrouting.py`). |
 
@@ -260,6 +265,10 @@ As FR v4 says:
 - **Login** (SY-002): `POST /api/auth/login` with a seed account (`admin`, `dr01`, `pt01`, ... password
   `demo1234`) returns the bearer token; `GET /api/auth/me`, `POST /api/auth/logout`. Every attempt is in
   `GET /api/auth-logs`. The administrator manages accounts at `/api/users`.
+- **Create an account** (PAT-001, DM-008): a new patient reads the newest notice
+  (`GET /api/privacy-notices`), then posts the form to `POST /api/auth/sign-up` (username, password,
+  name, birth date, optional contact details and home location, and the notice version). The answer is
+  the same as a login, so the patient is signed in. Only patient accounts can be made this way.
 - **Unavailable doctor** (RT-008): the doctor posts `{"resource_type":"doctor","resource_id":<own id>,
   "starts_at":...,"ends_at":...,"reason":...}` to `/api/resource-unavailabilities`. Each affected patient
   gets a `doctor_unavailable` notification with the best alternative.
@@ -287,8 +296,14 @@ As FR v4 says:
   TDX speeds of the last 15 minutes replace the speed limits, blocked roads are left out, slow roads take
   `cost_factor` times longer. Without any live data the static costs are used.
 - **TDX** (RT-001). Put your TDX key in `.env` (`TDX_CLIENT_ID`, `TDX_CLIENT_SECRET`, from
-  https://tdx.transportdata.tw, never in git) and start the scheduler:
-  `docker compose --profile workers up -d scheduler`. Every 5 minutes it reads the vehicle detectors (VD)
+  https://tdx.transportdata.tw, never in git) wherever the backend runs (Railway variables for the live
+  site). TDX is called **on demand only**, to stay inside the free quota: when the Live map asks for
+  `GET /api/traffic-feed/status`, an admin plans a route or dispatches a car for an emergency (or presses
+  refresh), and the last refresh is older than
+  `TDX_FETCH_INTERVAL_MINUTES` (15), the backend refreshes in the background; at most
+  `TDX_MAX_REFRESHES_PER_DAY` (40) a day, and after a failed call nothing for `TDX_FAILURE_BACKOFF_MINUTES`
+  (60). Nobody watching = no TDX calls. (`TDX_SCHEDULED=true` brings back the timer; avoid it with a free
+  key: a timer every 5 minutes on several computers got our first key suspended.) A refresh reads the vehicle detectors (VD)
   of the freeways, the provincial highways and Hsinchu County (TDX has no detector feed for Hsinchu City),
   puts each detector's speed on the road segments within 40 m of it (detectors outside the road map are
   ignored), and re-plans routes that became slower. `POST /api/traffic-feed/refreshes` fetches now; `GET /api/traffic-feed/status`
@@ -474,6 +489,13 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
   the same 401. After `LOGIN_MAX_FAILURES` failures for one username within
   `LOGIN_LOCKOUT_MINUTES`, further attempts get 429. Roles are checked on every endpoint
   (`x-roles`), and administrators cannot read clinical content.
+* **Patient sign-up (PAT-001).** `POST /api/auth/sign-up` is public and makes only patient accounts;
+  the other roles are created by an administrator. In one transaction it stores the patient, the
+  `notice_ack` for the newest privacy notice (an older version gets 409 `privacy_notice_outdated`, so
+  the page shows the notice again), the optional home location, the login and its session; the sign-up
+  is logged as the first login. It asks no national ID and leaves the identity unverified: the doctor
+  checks it at the first visit (RD-004). A taken username gets 409 `username_taken`. There is no limit
+  on sign-ups per address yet.
 * **Plan change log (SY-001).** `services/plan_change_service.PlanChangeLog.record(...)` writes
   the trigger, the old and new plan (JSON) and the approver (none = automatic) in the caller's
   transaction. The real-time services call it when they change a plan. The API role cannot
@@ -564,7 +586,7 @@ client ─HTTPS─▶ api (controllers) ──▶ services ──▶ repositorie
 * **Auth:** `Authorization: Bearer <JWT>` from `POST /api/auth/login`, valid until
   `expires_at` (`JWT_EXPIRE_MINUTES`) or logout. Each operation lists its roles (`x-roles`)
   and the requirement IDs it serves (`x-requirements`) in the OpenAPI spec. Public endpoints:
-  `/health`, `POST /auth/login`, `GET /privacy-notices[/{version}]`.
+  `/health`, `POST /auth/login`, `POST /auth/sign-up`, `GET /privacy-notices[/{version}]`.
 * `day_of_week` is 0 = Sunday ... 6 = Saturday, matching PostgreSQL `EXTRACT(DOW)`.
 * **Docstring convention:** each endpoint's first docstring line ends with the requirement
   IDs it serves, e.g. `"""Get one area. (SD-001, SD-004)"""`. The table below is generated
@@ -577,7 +599,7 @@ Paths are relative to `/api`, except `/health`.
 <!-- requirements-map:start (generated by backend/scripts/requirements_map.py) -->
 | ID | Requirement | Endpoint(s) |
 | --- | --- | --- |
-| SD-001 | Store and retrieve patient locations, patrol car service area boundaries, and ... | `/areas` GET, POST<br>`/areas/{area_id}` GET, PATCH<br>`/locations` POST<br>`/locations/{location_id}` GET<br>`/patients` POST<br>`/patients/{patient_id}/locations` GET, POST<br>`/patients/{patient_id}/locations/{patient_location_id}` PATCH<br>`/patrol-cars` POST<br>`/patrol-schedules` GET, POST<br>`/patrol-schedules/{patrol_schedule_id}` GET, PATCH, DELETE |
+| SD-001 | Store and retrieve patient locations, patrol car service area boundaries, and ... | `/areas` GET, POST<br>`/areas/{area_id}` GET, PATCH<br>`/auth/sign-up` POST<br>`/locations` POST<br>`/locations/{location_id}` GET<br>`/patients` POST<br>`/patients/{patient_id}/locations` GET, POST<br>`/patients/{patient_id}/locations/{patient_location_id}` PATCH<br>`/patrol-cars` POST<br>`/patrol-schedules` GET, POST<br>`/patrol-schedules/{patrol_schedule_id}` GET, PATCH, DELETE |
 | SD-002 | Return the service areas covering the visit location and the patrol cars ... | `/coverages` GET |
 | SD-003 | Calculate a visit order and driving route using total road distance as the ... | `/routes` GET, POST<br>`/routes/{route_id}` GET |
 | SD-004 | Display coverage query results and planned routes on a map, with the relevant ... | `/areas` GET<br>`/areas/{area_id}` GET<br>`/coverage-gaps` GET<br>`/coverages` GET<br>`/patrol-car-positions` GET<br>`/routes` GET<br>`/routes/{route_id}` GET<br>`/traffic-impacts` GET |
@@ -612,7 +634,7 @@ Paths are relative to `/api`, except `/health`.
 | DM-005 | Mark a diagnosis record as unsigned until the doctor signs it, flag records not ... | `/diagnoses/{diagnosis_id}` PATCH<br>`/diagnoses/{diagnosis_id}/signatures` POST<br>`/unsigned-diagnoses` GET |
 | DM-006 | Record, for each type of sensitive data processing (clinical record, recording ... | `/patients/{patient_id}/consents` POST<br>`/processing-purposes` GET, POST |
 | DM-007 | Block recording, evidence upload, and data sharing unless the patient (or ... | `/appointments/{appointment_id}/evidence-files` POST<br>`/diagnoses` POST<br>`/diagnoses/{diagnosis_id}/evidence-files` POST<br>`/patients/{patient_id}/consent-status` GET |
-| DM-008 | Show a privacy notice (purpose, data categories, use, retention, rights) and ... | `/patients` POST<br>`/patients/{patient_id}/notice-acknowledgements` POST<br>`/privacy-notices` GET, POST<br>`/privacy-notices/{notice_version}` GET |
+| DM-008 | Show a privacy notice (purpose, data categories, use, retention, rights) and ... | `/auth/sign-up` POST<br>`/patients` POST<br>`/patients/{patient_id}/notice-acknowledgements` POST<br>`/privacy-notices` GET, POST<br>`/privacy-notices/{notice_version}` GET |
 | DM-009 | Back up the clinical database and the evidence file store daily to a separate ... | `/backups` GET, POST |
 | DM-010 | Prove that each stored evidence file is unchanged: it shall compute a SHA-256 ... | `/appointments/{appointment_id}/evidence-files` POST<br>`/diagnoses/{diagnosis_id}/evidence-files` POST<br>`/evidence-files/{evidence_id}` GET<br>`/evidence-files/{evidence_id}/content` GET<br>`/evidence-files/{evidence_id}/integrity-checks` POST |
 | DM-011 | Store evidence files encrypted at rest, outside the database, and serve them ... | `/appointments/{appointment_id}/evidence-files` POST<br>`/diagnoses/{diagnosis_id}/evidence-files` POST<br>`/evidence-files/{evidence_id}/content` GET |
@@ -630,12 +652,12 @@ Paths are relative to `/api`, except `/health`.
 | RT-011 | Notify a patient when their appointment time or the patrol car's ETA changes by ... | `/notifications` GET<br>`/notifications/{notification_id}` PATCH |
 | RT-012 | Notify a patient when their appointment cannot be kept, because the doctor ... | `/appointments/{appointment_id}` PATCH<br>`/appointments/{appointment_id}/alternatives` GET<br>`/notifications` GET<br>`/notifications/{notification_id}` PATCH |
 | RT-013 | The administrator shall be able to view each patrol car's live position and ... | `/patrol-car-positions` GET<br>`/patrol-cars/{patrol_car_id}/position` PUT |
-| PAT-001 | Register a new patient or update an existing one, with contact details ... | `/locations` POST<br>`/patients` GET, POST<br>`/patients/{patient_id}` GET, PATCH<br>`/patients/{patient_id}/locations` GET, POST |
+| PAT-001 | Register a new patient or update an existing one, with contact details ... | `/auth/sign-up` POST<br>`/locations` POST<br>`/patients` GET, POST<br>`/patients/{patient_id}` GET, PATCH<br>`/patients/{patient_id}/locations` GET, POST |
 | PAT-002 | A patient (or the administrator on their behalf) shall be able to submit a care ... | `/care-requests` GET, POST<br>`/care-requests/{request_id}` GET, PATCH |
 | ADM-001 | The administrator shall be able to review the visits of a day and the patrol ... | `/appointments` GET<br>`/appointments/{appointment_id}` GET<br>`/crew-assignments` GET |
 | ADM-002 | The administrator shall be able to manage doctors, the hospital, patrol cars ... | `/clinics` GET, POST<br>`/clinics/{clinic_id}` GET, PATCH<br>`/crew-assignments` GET, POST<br>`/crew-assignments/{assignment_id}` DELETE<br>`/crew-members` GET, POST<br>`/crew-members/{crew_member_id}` GET, PATCH<br>`/doctors` GET, POST<br>`/doctors/{doctor_id}` GET, PATCH<br>`/doctors/{doctor_id}/availabilities` GET, POST<br>`/doctors/{doctor_id}/availabilities/{availability_id}` DELETE<br>`/equipment` GET, POST<br>`/equipment/{equipment_id}` GET, PATCH<br>`/patrol-cars` GET, POST<br>`/patrol-cars/{patrol_car_id}` GET, PATCH<br>`/patrol-cars/{patrol_car_id}/equipment` GET, POST<br>`/patrol-cars/{patrol_car_id}/equipment/{car_equipment_id}` PATCH, DELETE<br>`/specialties` GET, POST |
 | SY-001 | Log every real-time plan change: the trigger, the old plan, the new plan, who ... | `/appointments/{appointment_id}` PATCH<br>`/dispatches/{dispatch_id}` PATCH<br>`/emergency-alerts/{alert_id}/doctor-assignment` POST<br>`/plan-changes` GET<br>`/plan-changes/{change_id}` GET<br>`/reassignments` POST<br>`/routes/{route_id}/recalculations` POST |
-| SY-002 | Every user shall authenticate before using the system, and access shall follow ... | `/appointments/{appointment_id}` GET<br>`/auth-logs` GET<br>`/auth/login` POST<br>`/auth/logout` POST<br>`/auth/me` GET<br>`/patients/{patient_id}/diagnoses` GET<br>`/users` GET, POST<br>`/users/{user_id}` GET, PATCH |
+| SY-002 | Every user shall authenticate before using the system, and access shall follow ... | `/appointments/{appointment_id}` GET<br>`/auth-logs` GET<br>`/auth/login` POST<br>`/auth/logout` POST<br>`/auth/me` GET<br>`/auth/sign-up` POST<br>`/patients/{patient_id}/diagnoses` GET<br>`/users` GET, POST<br>`/users/{user_id}` GET, PATCH |
 | SY-003 | All transmission of medical records, evidence files, and credentials between ... | `/evidence-files/{evidence_id}/content` GET |
 | SY-004 | All servers shall use synchronized time (NTP), and timestamps shall be stored ... | `/health` GET |
 | SY-005 | Be loaded with synthetic data only (no real patients), covering all demo ... | **none** (see below) |

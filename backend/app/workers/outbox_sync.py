@@ -399,7 +399,7 @@ class OutboxSyncWorker:
         return None
 
     def process_batch(self) -> int:
-        """Claim up to `outbox_batch_size` pending events, apply each, mark done/failed. Returns the count."""
+        """Claim up to `outbox_batch_size` events, apply each distinct key once, mark done/failed. Returns the count."""
         with self._engine.begin() as pg:
             events = pg.execute(
                 text("""
@@ -421,25 +421,69 @@ class OutboxSyncWorker:
                 },
             ).mappings().all()
 
+            if not events:
+                return 0
+
+            # Collapse repeats: the worker re-reads the *current* source row, so applying one key once
+            # covers every event for it that is visible now. Pending repeats of the same keys further down
+            # the queue are claimed too (they are committed, hence seen by the reads below).
+            event_ids: dict[tuple[str, str], list[int]] = {}
             for event in events:
-                entity = event["entity"]
+                event_ids.setdefault((event["entity"], event["entity_id"]), []).append(event["event_id"])
+            entities = [entity for entity, _ in event_ids]
+            entity_ids = [entity_id for _, entity_id in event_ids]
+            claimed = {event["event_id"] for event in events}
+            for repeat in pg.execute(
+                text("""
+                    SELECT o.event_id, o.entity, o.entity_id
+                    FROM graph_sync_outbox AS o
+                    JOIN unnest(CAST(:entities AS text[]), CAST(:entity_ids AS text[])) AS k(entity, entity_id)
+                      ON o.entity = k.entity AND o.entity_id = k.entity_id
+                    WHERE o.status = 'pending'
+                    ORDER BY o.event_id
+                    FOR UPDATE OF o SKIP LOCKED
+                """),
+                {"entities": entities, "entity_ids": entity_ids},
+            ).mappings():
+                if repeat["event_id"] not in claimed:
+                    event_ids[(repeat["entity"], repeat["entity_id"])].append(repeat["event_id"])
+
+            done: list[int] = []
+            failed: list[tuple[int, str]] = []
+            for (entity, entity_id), ids in event_ids.items():  # first-seen order = event_id order
                 try:
-                    error = self._apply_event(pg, entity, event["entity_id"])
+                    error = self._apply_event(pg, entity, entity_id)
                 except (DriverError, Neo4jError, KeyError, TypeError, ValueError) as exc:
                     error = str(exc)[:500]
-                status = "done" if error is None else "failed"
+                ids.sort()
+                if error is None:
+                    done.extend(ids)
+                else:  # the newest event carries the failure and its retry; the older ones are covered by it
+                    done.extend(ids[:-1])
+                    failed.append((ids[-1], error))
 
+            if done:
                 pg.execute(
                     text("""
                         UPDATE graph_sync_outbox
-                        SET status = :status, attempts = attempts + 1,
+                        SET status = 'done', attempts = attempts + 1,
+                            last_error = NULL, processed_at = clock_timestamp()
+                        WHERE event_id = ANY(:ids)
+                    """),
+                    {"ids": done},
+                )
+            for event_id, error in failed:
+                pg.execute(
+                    text("""
+                        UPDATE graph_sync_outbox
+                        SET status = 'failed', attempts = attempts + 1,
                             last_error = :error, processed_at = clock_timestamp()
                         WHERE event_id = :event_id
                     """),
-                    {"status": status, "error": error, "event_id": event["event_id"]},
+                    {"error": error, "event_id": event_id},
                 )
 
-            return len(events)
+            return len(done) + len(failed)
 
     def _apply_event(self, pg: Connection, entity: str, event_key: str) -> str | None:
         if entity == TREATED_PAIR_ENTITY:

@@ -200,6 +200,71 @@ def test_gfr_011_reschedule_rolls_back_after_replacement_insert(stack, home_requ
     assert api.patch(f"/api/appointments/{replacement_id}", json={"status": "cancelled"}).status_code == 200
 
 
+def test_gfr_010_011_alternatives_and_reschedule_skip_started_slots(stack, home_request, monkeypatch):
+    _, _, _, api, worker = stack
+    appointment_id = book_home_visit(api, home_request)["appointment_id"]
+    drain(worker)
+    try:
+        response = api.get(f"/api/appointments/{appointment_id}/alternatives")
+        assert response.status_code == 200 and response.json()["options"], response.text
+        options = response.json()["options"]
+        first = min(options, key=lambda option: option["slot"]["starts_at"])
+        started_at = datetime.fromisoformat(first["slot"]["starts_at"])
+
+        class Clock(datetime):  # "now" is the moment the earliest alternative starts
+            @classmethod
+            def now(cls, tz=None):
+                return started_at.astimezone(tz)
+
+        from app.services import booking_service, scheduling_service
+        monkeypatch.setattr(booking_service, "datetime", Clock)
+        monkeypatch.setattr(scheduling_service, "datetime", Clock)
+
+        response = api.get(f"/api/appointments/{appointment_id}/alternatives")
+        assert response.status_code == 200, response.text
+        later = response.json()["options"]
+        assert first["slot"]["slot_id"] not in {option["slot"]["slot_id"] for option in later}
+        assert all(datetime.fromisoformat(option["slot"]["starts_at"]) > started_at for option in later)
+
+        response = api.patch(f"/api/appointments/{appointment_id}", json=selection(first))
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "slot_in_past"
+    finally:
+        monkeypatch.undo()
+        assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_gfr_010_011_options_and_booking_skip_started_slots(stack, home_request, monkeypatch):
+    _, engine, _, api, _ = stack
+    request_id, _ = home_request
+    response = api.get(f"/api/care-requests/{request_id}/options")
+    assert response.status_code == 200 and response.json()["options"], response.text
+    first = min(response.json()["options"], key=lambda option: option["slot"]["starts_at"])
+    started_at = datetime.fromisoformat(first["slot"]["starts_at"])
+
+    class Clock(datetime):  # "now" is the moment the earliest option starts
+        @classmethod
+        def now(cls, tz=None):
+            return started_at.astimezone(tz)
+
+    from app.services import booking_service, scheduling_service
+    monkeypatch.setattr(booking_service, "datetime", Clock)
+    monkeypatch.setattr(scheduling_service, "datetime", Clock)
+
+    response = api.get(f"/api/care-requests/{request_id}/options")
+    assert response.status_code == 200, response.text
+    later = response.json()["options"]
+    assert first["slot"]["slot_id"] not in {option["slot"]["slot_id"] for option in later}
+    assert all(datetime.fromisoformat(option["slot"]["starts_at"]) > started_at for option in later)
+
+    response = api.post("/api/appointments", json={"care_request_id": request_id, **selection(first)})
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "slot_in_past"
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM appointment WHERE care_request_id = :id"),
+                            {"id": request_id}).scalar_one() == 0
+
+
 def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monkeypatch):
     _, engine, graph, api, worker = stack
     request_id, choice = home_request
@@ -236,6 +301,33 @@ def test_gfr_004_005_retry_recovers_single_projection(stack, home_request, monke
     """, id=appointment_id)
     assert records[0]["total"] == 1
     assert api.patch(f"/api/appointments/{appointment_id}", json={"status": "cancelled"}).status_code == 200
+
+
+def test_gfr_004_repeated_events_for_one_row_are_applied_once(stack, monkeypatch):
+    settings, engine, _, _, worker = stack
+    drain(worker)
+    visit = route_demo_visit(engine)
+    with engine.begin() as conn:
+        ids = [conn.execute(text("""
+            INSERT INTO graph_sync_outbox (entity, entity_id, op)
+            VALUES ('appointment', :id, 'upsert') RETURNING event_id
+        """), {"id": str(visit)}).scalar_one() for _ in range(settings.outbox_batch_size + 5)]
+    applied = []
+    apply_event = worker._apply_event
+
+    def counting(pg, entity, key):
+        applied.append((entity, key))
+        return apply_event(pg, entity, key)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_apply_event", counting)
+        drain(worker)
+    # more repeats than one batch holds, yet the row is read and projected once
+    assert applied.count(("appointment", str(visit))) == 1
+    with engine.connect() as conn:
+        statuses = conn.execute(text("SELECT DISTINCT status FROM graph_sync_outbox WHERE event_id = ANY(:ids)"),
+                                {"ids": ids}).scalars().all()
+    assert statuses == ["done"]
 
 
 def test_gfr_012_scoped_graph_and_ordered_http_paths(stack):

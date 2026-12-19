@@ -106,6 +106,64 @@
         ]
       }
     },
+    "/api/auth/sign-up": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create a patient account from the \"Create an account\" page",
+        "description": "Anyone can create a patient account. Accounts for the other roles are still created by\nan administrator (`POST /api/users`). In one transaction this stores the patient, the\nacknowledgement of the privacy notice, the optional home location (geocoded when only the\naddress is given) and the login (role `patient`, Argon2 hash).\n\n* `privacy_notice_version` must be the newest notice (the first one from\n  `GET /api/privacy-notices`); show it, with an \"I have read\" checkbox, before the form (DM-008).\n  If a newer one was published meanwhile, the answer is 409 `privacy_notice_outdated`.\n* A username already in use gives 409 `username_taken`.\n* There is no national ID field, and the identity is not verified yet: the doctor checks it at\n  the first visit or video call (RD-004).\n\nThe answer is the same as a login: the patient is signed in, and the login is written to\n`auth_log`.\n\n**Requirements:** SD-001, DM-008, PAT-001, SY-002\n\n**Access:** public",
+        "operationId": "sign_up",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatientSignUp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict with the current state (double booking, retention lock, signed record, ...).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        },
+        "x-requirements": [
+          "SD-001",
+          "DM-008",
+          "PAT-001",
+          "SY-002"
+        ]
+      }
+    },
     "/api/auth/logout": {
       "post": {
         "tags": [
@@ -23087,6 +23145,135 @@
           "updated_at"
         ],
         "title": "PatientRead"
+      },
+      "PatientSignUp": {
+        "properties": {
+          "full_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Full Name"
+          },
+          "birth_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Birth Date"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "email"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "emergency_contact_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emergency Contact Name"
+          },
+          "emergency_contact_phone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emergency Contact Phone"
+          },
+          "guardian_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guardian Name",
+            "description": "RD-006: guardian stored as attributes."
+          },
+          "guardian_phone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guardian Phone"
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 3,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "format": "password",
+            "title": "Password",
+            "writeOnly": true
+          },
+          "privacy_notice_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Privacy Notice Version",
+            "description": "DM-008: the newest privacy notice (`GET /api/privacy-notices`), which the patient read and accepted."
+          },
+          "home_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocationCreate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Creates the primary home location (SD-001)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "full_name",
+          "birth_date",
+          "username",
+          "password",
+          "privacy_notice_version"
+        ],
+        "title": "PatientSignUp",
+        "description": "The \"Create an account\" form (PAT-001): a patient's own login and registration details.\n\nNo national ID: the identity is checked in person or on the video call (RD-004), and asking for\nit here would let anyone test whether a given person is a patient."
       },
       "PatientUpdate": {
         "properties": {

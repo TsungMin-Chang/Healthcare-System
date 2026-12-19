@@ -1,5 +1,11 @@
 # v2 Supabase + Aura. Pass --env-file .env.v2 -f docker-compose.aura.yml.
-# Run neo4j-init explicitly, then start backend and outbox-worker.
+# Run neo4j-init explicitly, then start backend and the workers:
+#   docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile workers up -d
+# starts outbox-worker (graph sync), gps-simulator (RT-013) and email-worker + mailpit (RT-008 patient
+# emails, inbox at http://localhost:8025). TDX live speeds (RT-001) need no worker: the backend fetches
+# them on demand while the Live map is open. Nothing restarts by itself ("no"): stop everything with
+#   docker compose --env-file .env.v2 -f docker-compose.aura.yml --profile workers down
+# Run the workers on ONE computer only: they write to the shared online databases.
 name: adb-healthcare-v2-aura
 
 x-app-env: &app-env
@@ -16,13 +22,27 @@ x-app-env: &app-env
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?set the v2 Aura password}
   JWT_SECRET: ${JWT_SECRET:?set the backend signing secret}
   JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+  DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-20}
+  # Taiwan TDX live traffic (RT-001). Empty: routing keeps the static road costs.
+  TDX_CLIENT_ID: ${TDX_CLIENT_ID:-}
+  TDX_CLIENT_SECRET: ${TDX_CLIENT_SECRET:-}
+  # TDX runs on demand (when the Live map is open), at most every 15 minutes and 40 times a day per process.
+  TDX_FETCH_INTERVAL_MINUTES: ${TDX_FETCH_INTERVAL_MINUTES:-15}
+  TDX_MAX_REFRESHES_PER_DAY: ${TDX_MAX_REFRESHES_PER_DAY:-40}
+  TDX_SCHEDULED: ${TDX_SCHEDULED:-false}
+  # Patient emails (RT-008) go to the local Mailpit test inbox (http://localhost:8025), never to real addresses.
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+  EMAIL_FROM: ${EMAIL_FROM:-Ignis & Terra Health <no-reply@healthcare.example>}
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://healthcare-system-frontend.vercel.app}
 
 services:
   backend:
     build: ./backend
     image: adb-healthcare-v2-aura:0.1.0
     environment: *app-env
-    restart: unless-stopped
+    restart: "no"
     ports:
       - "127.0.0.1:${CLOUD_BACKEND_PORT:-8001}:8000"
     volumes:
@@ -33,14 +53,41 @@ services:
     image: adb-healthcare-v2-aura:0.1.0
     environment: *app-env
     profiles: ["workers"]
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "app.workers", "outbox"]
+
+  # RT-013: moves the patrol cars along their active routes for the live map.
+  gps-simulator:
+    image: adb-healthcare-v2-aura:0.1.0
+    environment: *app-env
+    profiles: ["workers"]
+    restart: "no"
+    command: ["python", "-m", "app.workers", "gps"]
+
+  # RT-008: sends the queued patient emails (doctor unavailable, visit moved by an emergency) to Mailpit.
+  email-worker:
+    image: adb-healthcare-v2-aura:0.1.0
+    environment: *app-env
+    profiles: ["workers"]
+    restart: "no"
+    command: ["python", "-m", "app.workers", "email"]
+    depends_on:
+      mailpit:
+        condition: service_started
+
+  # Test inbox for the emails: http://localhost:8025 on the demo computer.
+  mailpit:
+    image: axllent/mailpit:v1.29.6
+    profiles: ["workers"]
+    restart: "no"
+    ports:
+      - "127.0.0.1:${MAILPIT_HOST_PORT:-8025}:8025"
 
   slot-scheduler:
     image: adb-healthcare-v2-aura:0.1.0
     environment: *app-env
     profiles: ["slots"]
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "app.workers", "slot-scheduler"]
 
   neo4j-init:
