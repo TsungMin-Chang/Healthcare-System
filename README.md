@@ -99,6 +99,9 @@ aura`). `.env` needs:
   Diagnosis management adds `v2_dm_records.sql` (the `sign_diagnosis` and `evidence_storage`
   functions, DM-004, DM-005, DM-010), then `20_reference_data.sql` again (privacy notice v1).
   It was applied to the shared Supabase on 2026-12-15; Supabase already had notice v1.
+  The General department (`GEN`, which replaces Family Medicine, `FM`) comes with `v2_general_specialty.sql`:
+  it moves the doctors and care requests from `FM` to `GEN` and removes `FM`; Neo4j follows through the outbox.
+  It was applied to the shared Supabase on 2026-12-20.
 * **The seed loads only an empty database** and never changes existing data (see "Synthetic data").
 
 ### Road map and demo data
@@ -121,12 +124,13 @@ psql "$env:POSTGRES_URI" -v ON_ERROR_STOP=1 -f db/seed/seed_synthetic.sql
 * The demo data follows the final requirements (`docs/functional_requirements_v4.md`): three services at one hospital,
   **Ignis & Terra Health** (home visits `Offline`, `Hospital` appointments, `Remote` calls with a video link). Doctors
   work half-day sessions on set days (the week starts on the day the seed is loaded; demo day 12/21 is a Monday),
-  and weekends are open clinic days. Family Medicine works 5 days a week in two teams per zone with opposite
+  and weekends are open clinic days. General (`GEN`) works 5 days a week in two teams per zone with opposite
   half-days, so a "General / not sure" visit is bookable every day; specialists work 3-5 sessions a week. A home-visit
   session names the car the doctor rides in (a shuttle takes the doctor to the car's depot); car 2 has no doctor in
   the afternoon (North standby car) and car 7 carries doctor 13 in the afternoon. The on-call team (doctors 16-18)
   covers every night 17:00-09:00, and car 2 is the night car (22:30-07:30, two crews on alternate nights), so
-  emergencies are covered 24 hours. The `Overview` tab of
+  emergencies are covered 24 hours. Besides a record expiring within 30 days and older expired ones, three
+  diagnoses' retention ended 7, 30 and 90 days ago, for the custodian's list (DM-002, DM-003). The `Overview` tab of
   `docs/demo_data_v2.xlsx` lists every demo scenario with its ids.
 * Demo logins: `admin`, `custodian`, `dr01`-`dr18`, `crew01`-`crew21`, `pt01`-`pt40`, password `demo1234`
   (stored as an Argon2id hash, as SY-002 requires).
@@ -629,7 +633,7 @@ Paths are relative to `/api`, except `/health`.
 | RD-009 | Record every view, edit, upload, download, copy, and deletion of diagnosis ... | `/access-logs` GET<br>`/diagnoses/{diagnosis_id}` GET, PATCH<br>`/diagnoses/{diagnosis_id}/evidence-files` POST<br>`/evidence-files/{evidence_id}/content` GET<br>`/patients/{patient_id}/diagnoses` GET |
 | DM-001 | Compute and store a retention end date for each diagnosis record and evidence ... | `/diagnoses` POST<br>`/expiring-records` GET<br>`/retention-rules` GET |
 | DM-002 | List diagnosis records and evidence files whose retention period ends within ... | `/expiring-records` GET |
-| DM-003 | Block deletion of any record before its retention end date or when it has no ... | `/destruction-requests` GET, POST<br>`/destruction-requests/{request_id}` GET, PATCH |
+| DM-003 | Block deletion of any record before its retention end date or when it has no ... | `/destruction-requests` GET, POST<br>`/destruction-requests/{request_id}` GET, PATCH<br>`/expiring-records` GET |
 | DM-004 | Remove its contents and evidence files so they cannot be recovered through the ... | `/destruction-logs` GET<br>`/destruction-requests/{request_id}` PATCH |
 | DM-005 | Mark a diagnosis record as unsigned until the doctor signs it, flag records not ... | `/diagnoses/{diagnosis_id}` PATCH<br>`/diagnoses/{diagnosis_id}/signatures` POST<br>`/unsigned-diagnoses` GET |
 | DM-006 | Record, for each type of sensitive data processing (clinical record, recording ... | `/patients/{patient_id}/consents` POST<br>`/processing-purposes` GET, POST |
