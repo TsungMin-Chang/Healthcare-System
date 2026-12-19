@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import type { AppointmentRead, BookingOption, BookingOptionList, CareRequestRead, PatientRead } from "@/lib/types";
-import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
+import { BOOKING_HORIZON_END, DEMO_DATE, TODAY, addDays, ymd } from "@/mocks/data";
 import { CARE_TYPES, HOME_VISIT, HOSPITAL_ADDRESS, careLabel, isHomeVisit, isRemote } from "@/lib/modality";
 import type { Modality } from "@/lib/types";
 import { CLINIC_DAY, HALF_DAYS, type HalfDay, fmtDate, fmtTime } from "@/lib/time";
@@ -30,6 +30,11 @@ const earliestOn = (date: string, start: string) => {
   const now = toMin(fmtTime(new Date().toISOString()));
   return hm(Math.max(toMin(start), Math.ceil(now / 30) * 30));
 };
+/** First day with a bookable time left: today until the day's last start time (16:30), otherwise tomorrow. */
+const firstBookableDay = () => {
+  const lastStart = hm(toMin(CLINIC_DAY.to) - 30);
+  return fmtTime(new Date().toISOString()) <= lastStart ? TODAY : ymd(addDays(new Date(`${TODAY}T12:00:00`), 1));
+};
 // Family medicine doubles as the general check-up / "not sure" department (outpatient).
 const GENERAL = "FM";
 
@@ -44,7 +49,8 @@ export default function RequestPage() {
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [patientId, setPatientId] = useState<number>(1);
   const [modality, setModality] = useState<Modality>(HOME_VISIT);
-  const [date, setDate] = useState(DEMO_DATE);
+  const [firstDay] = useState(firstBookableDay);
+  const [date, setDate] = useState(() => (DEMO_DATE > firstDay ? DEMO_DATE : firstDay));
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [half, setHalf] = useState<HalfDay | null>(null);
@@ -82,7 +88,7 @@ export default function RequestPage() {
 
   // PAT-002: the window must be inside the next 14 days; the times must be legal for the type of care.
   const dateProblem =
-    date < TODAY ? "That date has already passed." :
+    date < firstDay ? (date < TODAY ? "That date has already passed." : "No times are left today. Choose a later date.") :
     date > BOOKING_HORIZON_END ? `You can book up to 14 days ahead (until ${BOOKING_HORIZON_END}).` :
     !range ? "Choose Morning or Afternoon." :
     fromOptions.length === 0 ? `No ${half ? half.toLowerCase() : ""} times are left today. Choose ${half === "Morning" ? "the afternoon or " : ""}a later date.` :
@@ -218,7 +224,7 @@ export default function RequestPage() {
         </div>
         <label className="space-y-1">
           <span className="font-medium">Date</span>
-          <input type="date" min={TODAY} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateProblem ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); fill(range, e.target.value); }} />
+          <input type="date" min={firstDay} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateProblem ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); fill(range, e.target.value); }} />
           <span className="text-xs text-muted-foreground">You can book up to 14 days ahead.</span>
         </label>
         <div className="space-y-1">
