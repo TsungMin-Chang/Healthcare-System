@@ -7,6 +7,8 @@ type S = components["schemas"];
 export type Role = S["Role"];
 export type UserRead = S["UserRead"];
 export type UserCreate = S["UserCreate"];
+export type DoctorCreate = S["DoctorCreate"];
+export type CrewMemberCreate = S["CrewMemberCreate"];
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number };
 
 export type Point = S["Point"];

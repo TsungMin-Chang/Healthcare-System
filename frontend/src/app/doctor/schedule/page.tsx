@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { careLabel } from "@/lib/modality";
-import { fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
+import { fmtDateTime, fmtTime, halfDayOf, tpeIso } from "@/lib/time";
 import type { AppointmentBrief, EmergencyAlertRead, PatientRead, ResourceUnavailabilityRead, SlotRead, UrgencyLevel } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, addDays, ymd } from "@/mocks/data";
 
@@ -63,8 +63,8 @@ export default function SchedulePage() {
   }
 
   const blocks = [
-    { title: "☀️ Morning", rows: slots.filter((s) => fmtTime(s.starts_at) < "12:00") },
-    { title: "🌇 Afternoon", rows: slots.filter((s) => fmtTime(s.starts_at) >= "12:00") },
+    { title: "☀️ Morning", rows: slots.filter((s) => halfDayOf(s.starts_at) === "Morning") },
+    { title: "🌇 Afternoon", rows: slots.filter((s) => halfDayOf(s.starts_at) === "Afternoon") },
   ];
 
   return (

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusBadge } from "@/components/status-badge";
 import type { BookingOption, BookingOptionList } from "@/lib/types";
-import { fmtDay, fmtTime, tpeDate } from "@/lib/time";
+import { fmtDay, fmtTime, halfDayOf, tpeDate } from "@/lib/time";
 
 export type OptionGroup = {
   key: string;
@@ -20,7 +20,7 @@ export type OptionGroup = {
   options: BookingOption[]; // that half-day's free slots, earliest first
 };
 
-const shiftOf = (iso: string) => (fmtTime(iso) < "12:00" ? "Morning" : "Afternoon");
+const shiftOf = (iso: string) => halfDayOf(iso);
 
 /** Group slot-level options into doctor + date + half-day rows. */
 export function groupOptions(options: BookingOption[], maxAlternatives = 3) {

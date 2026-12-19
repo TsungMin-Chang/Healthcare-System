@@ -2,7 +2,7 @@
 // A car's route split into a morning and an afternoon block (SD-003 v3), with booked time vs planned arrival.
 // Used by the admin map (shows patient names) and the crew page (shows addresses only, SY-002).
 import type { RouteRead } from "@/lib/types";
-import { fmtTime } from "@/lib/time";
+import { fmtTime, halfDayOf } from "@/lib/time";
 
 type Stop = RouteRead["stops"][number];
 
@@ -24,10 +24,10 @@ export function RouteBlocks({ route, trafficAppts, label, bookedAt, only }: {
   const nums = stopNumbers(route.stops);
   const rows = route.stops.map((s, i) => {
     const booked = bookedAt(s);
-    return { s, n: nums[i], booked, morning: (booked ?? (s.eta ? fmtTime(s.eta) : "00:00")) < "12:00" };
+    return { s, n: nums[i], booked, morning: halfDayOf(booked ?? (s.eta ? fmtTime(s.eta) : "00:00")) === "Morning" };
   });
   const blocks = [
-    { key: "Morning", title: "☀️ Morning", note: "visits before 12:00", rows: rows.filter((r) => r.morning) },
+    { key: "Morning", title: "☀️ Morning", note: "visits before 13:30", rows: rows.filter((r) => r.morning) },
     { key: "Afternoon", title: "🌇 Afternoon", note: "starts from the last morning stop", rows: rows.filter((r) => !r.morning) },
   ].filter((b) => !only || b.key === only);
   return (

@@ -3,7 +3,7 @@
 import { ApiError } from "@/lib/api";
 import { isHomeVisit } from "@/lib/modality";
 import type {
-  AppointmentCreate, AppointmentRead, AppointmentUpdate, Role, UserCreate, UserRead, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
+  AppointmentCreate, AppointmentRead, AppointmentUpdate, Role, UserCreate, UserRead, DoctorCreate, CrewMemberCreate, BookingOptionList, CareRequestCreate, CareRequestRead, CoverageGapReport,
   CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline, DiagnosisTimelineEntry,
   ExpiringRecord, GraphEntityType, TrafficImpactCollection, TrafficFeedStatus, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
   ConsentStatus, ConsentType, ConsentCreate, ConsentRead, EvidenceFileRead, EvidenceFileType, DestructionLogRead,
@@ -655,4 +655,16 @@ export function createUser(body: UserCreate): UserRead {
   const u: UserRead = { user_id: 100 + users.length, username: body.username, role: body.role, doctor_id: body.doctor_id ?? null, crew_member_id: body.crew_member_id ?? null, patient_id: body.patient_id ?? null, is_active: true, updated_at: now() };
   users.push(u);
   return u;
+}
+
+// ---------- New staff (ADM-002) ----------
+export function createDoctor(body: DoctorCreate): DoctorRead {
+  const doctor_id = Math.max(...doctors.map((d) => d.doctor_id)) + 1;
+  doctors.push({ doctor_id, full_name: body.full_name, specialty_code: body.specialty_code, clinic_id: body.clinic_id, practice_area_id: body.practice_area_id ?? null });
+  return { doctor_id, ...body, phone: body.phone ?? null, email: body.email ?? null, practice_area_id: body.practice_area_id ?? null, updated_at: now() } as DoctorRead;
+}
+export function createCrewMember(body: CrewMemberCreate): CrewMemberRead {
+  const m = { crew_member_id: Math.max(...crew.map((c) => c.crew_member_id)) + 1, full_name: body.full_name, role: body.role, license_no: body.license_no ?? null, phone: body.phone ?? null, status: "active", updated_at: now() } as CrewMemberRead;
+  crew.push(m);
+  return m;
 }

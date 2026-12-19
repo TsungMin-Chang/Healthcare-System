@@ -17,7 +17,7 @@ import type {
   PatrolCarPositionCollection, RouteRead, TrafficFeedStatus, TrafficImpactCollection,
 } from "@/lib/types";
 import { DEMO_DATE } from "@/mocks/data";
-import { fmtTime, tpeDate } from "@/lib/time";
+import { fmtTime, halfDayOf, tpeDate } from "@/lib/time";
 
 type Shift = "Morning" | "Afternoon";
 type Stop = RouteRead["stops"][number];
@@ -26,7 +26,7 @@ const ROUTE_POLL_MS = 10_000;
 
 /** The part of a route for one half-day: its stops, and the road line cut at the last morning stop. */
 function shiftRoute(route: RouteRead, shift: Shift, startOf: (s: Stop) => string | null): RouteRead {
-  const morning = (s: Stop) => (startOf(s) ?? (s.eta ? fmtTime(s.eta) : "00:00")) < "12:00";
+  const morning = (s: Stop) => halfDayOf(startOf(s) ?? (s.eta ? fmtTime(s.eta) : "00:00")) === "Morning";
   const stops = route.stops.filter((s) => (shift === "Morning" ? morning(s) : !morning(s)));
   const coords = (route.geometry?.coordinates ?? []) as number[][];
   const lastMorning = [...route.stops].reverse().find((s) => morning(s) && !isDepot(s));
@@ -62,7 +62,7 @@ export default function AdminMapPage() {
   const [date, setDate] = useState(DEMO_DATE);
   const [live, setLive] = useState(true);
   const [carId, setCarId] = useState<number | null>(null);
-  const [shift, setShift] = useState<Shift>(() => (fmtTime(new Date().toISOString()) < "12:00" ? "Morning" : "Afternoon"));
+  const [shift, setShift] = useState<Shift>(() => halfDayOf(new Date().toISOString()));
   const [planning, setPlanning] = useState(false);
 
   const [patientId, setPatientId] = useState(1);

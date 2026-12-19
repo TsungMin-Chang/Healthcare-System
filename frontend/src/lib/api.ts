@@ -7,7 +7,7 @@ import * as rt from "@/mocks/realtime";
 import * as setup from "@/mocks/setup";
 import { readSession, type Session } from "./session";
 import type {
-  AppointmentCreate, AppointmentUpdate, LocationRead, UserCreate, UserRead, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
+  AppointmentCreate, AppointmentUpdate, LocationRead, UserCreate, UserRead, DoctorCreate, CrewMemberCreate, AppointmentRead, AreaRead, BookingOptionList, CareRequestCreate, CareRequestRead,
   CoverageGapReport, CoverageResult, DestructionRequestRead, DiagnosisCreate, DiagnosisRead, DiagnosisTimeline,
   ExpiringRecord, GraphEntityType, GraphNeighborhood, Page, PatientRead, PatrolCarPositionCollection, Role,
   RouteRead, RouteSummary, StatusChangeRead, SignatureRead, AccessLogRead, IntegrityCheckRead, Modality, DiagnosisStatus,
@@ -204,6 +204,9 @@ export const decideDestruction = (request_id: number, status: "approved" | "reje
 export const listUsers = (role?: Role) => call<Page<UserRead>>("/users", { query: { role, limit: 500 }, mock: () => mock.listUsers(role) });
 /** Password goes to the backend only (hashed there); never stored in the frontend. */
 export const createUser = (body: UserCreate) => call<UserRead>("/users", { method: "POST", body, mock: () => mock.createUser(body) });
+/** New staff (ADM-002): the person first, then their login with createUser. */
+export const createDoctor = (body: DoctorCreate) => call<DoctorRead>("/doctors", { method: "POST", body, mock: () => mock.createDoctor(body) });
+export const createCrewMember = (body: CrewMemberCreate) => call<CrewMemberRead>("/crew-members", { method: "POST", body, mock: () => mock.createCrewMember(body) });
 
 // ---------- Appointments ----------
 export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; limit?: number }) =>

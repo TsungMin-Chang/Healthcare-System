@@ -21,3 +21,11 @@ export const tpeDate = (iso: string) => fmtDate(iso);
 /** "Mon 21 Dec" */
 export const fmtDay = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }) : "–";
+
+/** Half-day sessions (Tria's staff schedule): morning sessions end by 13:30, afternoon ones start at 13:30. */
+export const HALF_DAYS = { Morning: { from: "08:30", to: "13:30" }, Afternoon: { from: "13:30", to: "17:00" } } as const;
+export type HalfDay = keyof typeof HALF_DAYS;
+/** Remote (video) visits can be booked across the whole clinic day. */
+export const CLINIC_DAY = { from: "08:30", to: "17:00" } as const;
+/** "Morning" or "Afternoon" for a time ("09:40") or an ISO time. */
+export const halfDayOf = (t: string): HalfDay => ((t.includes("T") ? fmtTime(t) : t) < HALF_DAYS.Afternoon.from ? "Morning" : "Afternoon");
