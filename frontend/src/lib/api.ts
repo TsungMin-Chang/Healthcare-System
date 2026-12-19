@@ -101,6 +101,9 @@ export const getCoverageGaps = (date: string) =>
 
 export const getTrafficImpacts = () => call<TrafficImpactCollection>("/traffic-impacts", { mock: mock.getTrafficImpacts });
 export const getTrafficFeedStatus = () => call<TrafficFeedStatus>("/traffic-feed/status", { mock: mock.getTrafficFeedStatus });
+/** Ask the backend to fetch TDX traffic now (runs in the background, ~1 min). Railway has no 5-minute TDX worker, so the Live map calls this. */
+export const refreshTrafficFeed = () =>
+  call<{ accepted_at: string }>("/traffic-feed/refreshes", { method: "POST", mock: () => ({ accepted_at: new Date().toISOString() }) });
 export type Clinic = { clinic_id: number; name: string; phone?: string | null; location_id: number };
 export const listClinics = () => call<Page<Clinic> | Clinic[]>("/clinics", { query: { limit: 50 }, mock: mock.listClinics });
 export const getLocation = (location_id: number) => call<LocationRead>(`/locations/${location_id}`, { mock: () => mock.getLocation(location_id) });

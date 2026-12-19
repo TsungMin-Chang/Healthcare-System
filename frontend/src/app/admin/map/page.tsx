@@ -103,13 +103,20 @@ export default function AdminMapPage() {
   // Live: car positions every 5 s, routes (ETAs, re-plans) every 10 s, visits every 30 s, TDX status every minute.
   useEffect(() => {
     const feedNow = () => api.getTrafficFeedStatus().then(setFeed).catch(() => {});
-    feedNow();
+    // Railway runs no 5-minute TDX job, so while this page is open we ask for a fetch ourselves:
+    // right away if the feed is out of date, then every 5 minutes. The status is re-read every minute.
+    const fetchTdx = () => api.refreshTrafficFeed().catch(() => {});
+    api.getTrafficFeedStatus().then((f) => {
+      setFeed(f);
+      if (f.source === "tdx" && f.is_stale) fetchTdx().then(() => setTimeout(feedNow, 45_000));
+    }).catch(() => {});
     const tf = setInterval(feedNow, 60_000);
-    if (!live) return () => clearInterval(tf);
+    const tr = setInterval(fetchTdx, 5 * 60_000);
+    if (!live) return () => { clearInterval(tf); clearInterval(tr); };
     const t1 = setInterval(() => { api.getCarPositions().then(setCars).catch(() => {}); }, 5_000);
     const t2 = setInterval(() => { loadRoutes(date).catch(() => {}); reloadTraffic(); }, ROUTE_POLL_MS);
     const t3 = setInterval(() => { api.listAppointments({ date, limit: 500 }).then((p) => setAppts(p.items)).catch(() => {}); }, 30_000);
-    return () => { clearInterval(tf); clearInterval(t1); clearInterval(t2); clearInterval(t3); };
+    return () => { clearInterval(tf); clearInterval(tr); clearInterval(t1); clearInterval(t2); clearInterval(t3); };
   }, [live, date, loadRoutes, reloadTraffic]);
 
   // ---------- per-car facts ----------
@@ -173,7 +180,7 @@ export default function AdminMapPage() {
           onChange={(e) => { if (e.target.value) { setDate(e.target.value); setGaps(null); setCoverage(null); } }} />
         <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${tdxLive ? "bg-[var(--success-bg)] text-[var(--success)]" : "bg-[#EFEDE8] text-[#5C564D]"}`}
           title={feed ? `Road speeds refresh every ${feed.interval_minutes} min · ${feed.edges_with_live_speed} roads with live speed` : "Loading traffic status"}>
-          {tdxLive ? "🟢" : "⚪"} Live traffic: TDX · {tdxLive ? `live, updated ${time(feed?.last_observed_at)}` : "normal road speeds"}
+          {tdxLive ? "🟢" : "⚪"} Live traffic: TDX · {tdxLive ? `live, updated ${time(feed?.last_observed_at)}` : feed?.source === "tdx" ? "normal road speeds (fetching live data…)" : "normal road speeds"}
         </span>
         <label className="flex items-center gap-1 text-xs text-muted-foreground"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live updates (cars every 5 s, routes every 10 s)</label>
         <span className="ml-auto"><RoadReport onSaved={reloadTraffic} /></span>
