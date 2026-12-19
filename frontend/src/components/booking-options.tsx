@@ -25,7 +25,9 @@ const shiftOf = (iso: string) => halfDayOf(iso);
 /** Group slot-level options into doctor + date + half-day rows. */
 export function groupOptions(options: BookingOption[], maxAlternatives = 3) {
   const groups = new Map<string, OptionGroup>();
-  for (const o of options) {
+  const now = Date.now();
+  // Only times that haven't started yet (the backend's alternatives can include past slots).
+  for (const o of options.filter((x) => new Date(x.slot.starts_at).getTime() > now)) {
     const date = tpeDate(o.slot.starts_at);
     const shift = shiftOf(o.slot.starts_at);
     const key = `${o.doctor.doctor_id}|${date}|${shift}`;
@@ -96,7 +98,7 @@ export function BookingOptionsList({
     );
   };
 
-  const free = result.options.length;
+  const free = [...best, ...others].reduce((n, g) => n + g.options.length, 0);
   return (
     <div className="space-y-2 text-sm">
       {result.no_match_reason && <p className="text-[var(--danger)]">{result.no_match_reason}</p>}

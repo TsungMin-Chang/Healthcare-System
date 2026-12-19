@@ -196,16 +196,15 @@ export default function RequestPage() {
 
       {/* ---------- step 1: form ---------- */}
       <section className="grid max-w-3xl grid-cols-2 gap-4 rounded-lg border p-4 text-sm">
-        <label className="space-y-1">
-          <span className="font-medium">Patient</span>
-          {isPatient ? (
-            <div className="rounded-md border bg-[var(--muted)] px-2 py-1.5">#{myPatientId} (you)</div>
-          ) : (
+        {/* Staff choose the patient; a patient always books for themselves, so no field for them. */}
+        {!isPatient && (
+          <label className="space-y-1">
+            <span className="font-medium">Patient</span>
             <select className="w-full rounded-md border px-2 py-1.5" value={patientId} onChange={(e) => setPatientId(Number(e.target.value))}>
               {patients.map((p) => <option key={p.patient_id} value={p.patient_id}>#{p.patient_id} {p.full_name}</option>)}
             </select>
-          )}
-        </label>
+          </label>
+        )}
         <div className="space-y-1">
           <span className="font-medium">Type of care</span>
           <div className="flex flex-wrap gap-2">
