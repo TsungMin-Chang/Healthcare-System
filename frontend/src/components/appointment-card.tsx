@@ -6,6 +6,10 @@ import type { AppointmentRead } from "@/lib/types";
 import { fmtDay, fmtTime } from "@/lib/time";
 
 export const isActive = (a: AppointmentRead) => a.status === "confirmed" || a.status === "requested";
+/** Bookings are stored as "requested" and nobody confirms them, so both show as "confirmed". */
+export const apptStatus = (s: string) => (s === "requested" ? "confirmed" : s);
+/** "Dr. Wang" / "Wang" -> "Wang" (the card adds "Doctor" itself). */
+export const plainName = (n: string) => n.replace(/^Dr\.?\s+/i, "");
 
 export function AppointmentCard({
   a, who, showDate = false, children,
@@ -22,7 +26,7 @@ export function AppointmentCard({
         <span className="text-base font-semibold">
           {showDate && <>{fmtDay(a.scheduled_start)} · </>}{fmtTime(a.scheduled_start)}–{fmtTime(a.scheduled_end)}
         </span>
-        <StatusBadge value={a.status} />
+        <StatusBadge value={apptStatus(a.status)} />
         <span className="text-muted-foreground">#{a.appointment_id}</span>
       </div>
       <div className="mt-2 grid gap-1 sm:grid-cols-2">

@@ -40,7 +40,7 @@ export default function DoctorHome() {
       {appts === null ? <p className="text-sm text-muted-foreground">Loading…</p>
         : appts.length === 0 ? <p className="text-sm text-muted-foreground">No appointments today.</p>
         : appts.map((a) => (
-          <AppointmentCard key={a.appointment_id} a={a} who={names[a.patient_id] ?? `Patient #${a.patient_id}`}>
+          <AppointmentCard key={a.appointment_id} a={a} who={`Patient ${names[a.patient_id] ?? `#${a.patient_id}`}`}>
             <Button size="sm" variant="outline" render={<Link href="/doctor/patients" />} nativeButton={false}>Open records</Button>
             <Button size="sm" variant="outline" render={<Link href="/doctor/diagnose" />} nativeButton={false}>New diagnosis</Button>
           </AppointmentCard>

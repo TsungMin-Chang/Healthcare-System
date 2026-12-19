@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
+import { apptStatus, isActive } from "@/components/appointment-card";
 import * as api from "@/lib/api";
 import { CARE_TYPES, careLabel, isHomeVisit } from "@/lib/modality";
 import type { AppointmentRead, AreaRead, Modality, PatientRead } from "@/lib/types";
@@ -75,12 +76,17 @@ export default function DayVisitsPage() {
           {shown.map((r) => (
             <tr key={r.appointment_id} className="border-b align-top">
               <td className="py-2 font-medium">{hhmm(r.scheduled_start)}–{hhmm(r.scheduled_end)}</td>
-              <td>{careLabel(r.modality)}</td>
+              <td>
+                {careLabel(r.modality)}
+                {r.modality === "Remote" && r.video_link && isActive(r) && (
+                  <a href={r.video_link} target="_blank" rel="noreferrer" className="block text-xs font-medium text-[var(--brand-primary)] underline">📹 Join video call</a>
+                )}
+              </td>
               <td>{name(r.patient_id)} <span className="text-xs text-muted-foreground">#{r.patient_id}</span></td>
               <td>{r.doctor.full_name} <span className="text-xs text-muted-foreground">{r.doctor.specialty_code}</span></td>
               <td>{r.patrol_car ? <>{r.patrol_car.plate_number} <StatusBadge value={r.patrol_car.status} /></> : <span className="text-muted-foreground">–</span>}</td>
               <td>{r.crew?.length ? r.crew.map((c) => <div key={c.crew_member_id}>{c.full_name} <span className="text-xs text-muted-foreground">{c.role}</span></div>) : <span className="text-muted-foreground">–</span>}</td>
-              <td><StatusBadge value={r.status} /></td>
+              <td><StatusBadge value={apptStatus(r.status)} /></td>
             </tr>
           ))}
         </tbody>

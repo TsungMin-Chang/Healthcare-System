@@ -77,6 +77,11 @@ export async function login(username: string, password: string): Promise<Session
   return { token: r.access_token, ...r.user };
 }
 export const logout = () => call<void>("/auth/logout", { method: "POST", mock: () => undefined });
+export type Me = { user_id: number; username: string; role: Role; patient_id?: number | null; doctor_id?: number | null; crew_member_id?: number | null };
+export const getMe = () => call<Me>("/auth/me", { mock: () => mock.getMe() });
+export const getDoctor = (doctor_id: number) => call<DoctorRead>(`/doctors/${doctor_id}`, { mock: () => mock.getDoctor(doctor_id) });
+/** Admin only on the backend: a crew member's own login gets 403 (the top bar then shows the username). */
+export const getCrewMember = (crew_member_id: number) => call<CrewMemberRead>(`/crew-members/${crew_member_id}`, { mock: () => mock.getCrewMember(crew_member_id) });
 
 // ---------- Reference data ----------
 export type Specialty = { specialty_code: string; name: string };

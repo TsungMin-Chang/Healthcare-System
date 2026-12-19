@@ -668,3 +668,20 @@ export function createCrewMember(body: CrewMemberCreate): CrewMemberRead {
   crew.push(m);
   return m;
 }
+
+// ---------- Who is signed in (top bar) ----------
+export function getMe() {
+  const s = typeof window === "undefined" ? null : JSON.parse(localStorage.getItem("session") ?? "null");
+  const u = users.find((x) => x.username === s?.username);
+  return { user_id: u?.user_id ?? 1, username: s?.username ?? "admin", role: s?.role ?? "admin", patient_id: s?.patient_id ?? null, doctor_id: s?.doctor_id ?? null, crew_member_id: s?.crew_member_id ?? null };
+}
+export function getDoctor(id: number): DoctorRead {
+  const d = listDoctors().items.find((x) => x.doctor_id === id);
+  if (!d) throw new ApiError(404, "not_found", "Doctor not found");
+  return d;
+}
+export function getCrewMember(id: number): CrewMemberRead {
+  const c = listCrewMembers().items.find((x) => x.crew_member_id === id);
+  if (!c) throw new ApiError(404, "not_found", "Crew member not found");
+  return c;
+}

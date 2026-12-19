@@ -8,6 +8,7 @@ import { ShowGraph } from "@/components/graph/show-graph";
 import { useAuth } from "@/components/layout/role-provider";
 import { StatusBadge } from "@/components/status-badge";
 import { BookingOptionsList } from "@/components/booking-options";
+import { apptStatus } from "@/components/appointment-card";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
@@ -175,7 +176,7 @@ export default function RequestPage() {
       <div className="max-w-xl space-y-4">
         <h1 className="text-2xl font-semibold">Appointment booked ✅</h1>
         <div className="space-y-1 rounded-lg border p-4 text-sm">
-          <div><b>Appointment</b> #{booked.appointment_id} · <StatusBadge value={booked.status} /></div>
+          <div><b>Appointment</b> #{booked.appointment_id} · <StatusBadge value={apptStatus(booked.status)} /></div>
           <div><b>Doctor</b> {booked.doctor.full_name}</div>
           <div><b>When</b> {fmtDate(booked.scheduled_start)} {hhmm(booked.scheduled_start)}–{hhmm(booked.scheduled_end)}</div>
           <div><b>Type</b> {careLabel(booked.modality)}</div>

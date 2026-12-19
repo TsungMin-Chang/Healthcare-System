@@ -17,6 +17,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const onLogin = pathname === "/login";
   const [unread, setUnread] = useState(0);
+  // Top bar: the signed-in person's name, id and role.
+  const [who, setWho] = useState<{ name: string; id: string } | null>(null);
+  useEffect(() => {
+    if (!user) return;
+    const fallback = { name: user.username, id: "" };
+    const load = async () => {
+      try {
+        if (user.role === "patient" && user.patient_id) return { name: (await api.getPatient(user.patient_id)).full_name, id: `Patient #${user.patient_id}` };
+        if (user.role === "doctor" && user.doctor_id) return { name: (await api.getDoctor(user.doctor_id)).full_name, id: `Doctor #${user.doctor_id}` };
+        if (user.role === "crew" && user.crew_member_id) {
+          const name = await api.getCrewMember(user.crew_member_id).then((c) => c.full_name).catch(() => user.username);
+          return { name, id: `Crew #${user.crew_member_id}` };
+        }
+        const me = await api.getMe();
+        return { name: user.username, id: `User #${me.user_id}` };
+      } catch { return fallback; }
+    };
+    let live = true;
+    load().then((w) => { if (live) setWho(w); });
+    return () => { live = false; };
+  }, [user]);
   const hasInbox = !!user && user.role !== "admin" && user.role !== "custodian";
 
   // Unread notifications next to the menu item: on every page change and every 30 s.
@@ -47,8 +68,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </Link>
         {USE_MOCK && <span className="rounded bg-[var(--warning-bg)] px-2 py-0.5 text-xs text-[var(--warning)]">mock data</span>}
         <div className="ml-auto flex items-center gap-3 text-sm">
-          <span>
-            <b>{user.username}</b> <span className="text-muted-foreground">· {roleLabel}</span>
+          <span className="text-right leading-tight">
+            <b>{who?.name ?? user.username}</b>
+            <span className="block text-xs text-muted-foreground">{roleLabel}{who?.id ? ` · ${who.id}` : ""} · {user.username}</span>
           </span>
           <Button size="sm" variant="outline" onClick={() => { logout(); router.replace("/login"); }}>Log out</Button>
         </div>

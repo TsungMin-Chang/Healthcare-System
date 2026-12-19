@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AppointmentCard, isActive } from "@/components/appointment-card";
+import { AppointmentCard, isActive, plainName } from "@/components/appointment-card";
 import { BookingOptionsList } from "@/components/booking-options";
 import { useAuth } from "@/components/layout/role-provider";
 import { Button } from "@/components/ui/button";
@@ -74,7 +74,7 @@ export default function PatientHome() {
   const today = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) === DEMO_DATE);
   const later = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) > DEMO_DATE);
   const card = (a: AppointmentRead, showDate: boolean) => (
-    <AppointmentCard key={a.appointment_id} a={a} who={a.doctor.full_name} showDate={showDate}>
+    <AppointmentCard key={a.appointment_id} a={a} who={`Doctor ${plainName(a.doctor.full_name)}`} showDate={showDate}>
       {isActive(a) && new Date(a.scheduled_start) > new Date() && (
         <>
           <Button size="sm" variant="outline" onClick={() => openReschedule(a)}>🔁 Reschedule</Button>

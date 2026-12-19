@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
 import { careLabel } from "@/lib/modality";
 import { fmtDateTime, fmtTime, halfDayOf, tpeIso } from "@/lib/time";
-import type { AppointmentBrief, EmergencyAlertRead, PatientRead, ResourceUnavailabilityRead, SlotRead, UrgencyLevel } from "@/lib/types";
+import type { AppointmentBrief, AppointmentRead, EmergencyAlertRead, PatientRead, ResourceUnavailabilityRead, SlotRead, UrgencyLevel } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, addDays, ymd } from "@/mocks/data";
 
 const input = "w-full rounded-md border px-2 py-1.5 text-sm";
@@ -31,11 +31,19 @@ export default function SchedulePage() {
   const [affected, setAffected] = useState<AppointmentBrief[] | null>(null);
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [busy, setBusy] = useState(false);
+  // Booked slots: which visit and patient they hold.
+  const [visits, setVisits] = useState<AppointmentRead[]>([]);
+  const [names, setNames] = useState<Record<number, string>>({});
 
   const load = useCallback(async () => {
     try {
       setSlots(await api.listDoctorSlots(doctorId, tpeIso(date, "00:00"), tpeIso(nextDay(date), "00:00")));
       setWindows((await api.listUnavailabilities({ resource_type: "doctor", resource_id: doctorId })).items);
+      const v = (await api.listAppointments({ date, doctor_id: doctorId, limit: 200 })).items.filter((a) => a.status === "requested" || a.status === "confirmed");
+      setVisits(v);
+      const ids = [...new Set(v.map((a) => a.patient_id))];
+      const got = await Promise.all(ids.map((id) => api.getPatient(id).then((p) => [id, p.full_name] as const).catch(() => [id, ""] as const)));
+      setNames(Object.fromEntries(got));
     } catch (e) { err(e); }
   }, [doctorId, date]);
   // eslint-disable-next-line react-hooks/set-state-in-effect -- reload when the date changes
@@ -43,6 +51,7 @@ export default function SchedulePage() {
   useEffect(() => { api.listPatients().then((p) => setPatients(p.items)).catch(() => {}); }, []);
   const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
 
+  const visitOf = (s: SlotRead) => visits.find((a) => a.slot_id === s.slot_id) ?? visits.find((a) => ms(a.scheduled_start) < ms(s.ends_at) && ms(s.starts_at) < ms(a.scheduled_end));
   const windowOf = (s: SlotRead) => windows.find((w) => ms(w.starts_at) < ms(s.ends_at) && ms(s.starts_at) < ms(w.ends_at));
 
   async function markOff(starts_at: string, ends_at: string) {
@@ -98,7 +107,16 @@ export default function SchedulePage() {
                       <span className="text-xs text-muted-foreground">{s.setting === "home_visit" ? `🚑 home visits${s.patrol_car_id ? ` · car #${s.patrol_car_id}` : ""}` : "🏥 hospital / video"}</span>
                       <div className="text-xs">
                         {w ? <span className="font-medium text-[var(--danger)]">⛔ Unavailable · {w.reason}</span>
-                          : s.is_free ? <span className="text-[var(--success)]">✓ free</span> : <span className="font-medium">📅 booked</span>}
+                          : s.is_free ? <span className="text-[var(--success)]">✓ free</span>
+                          : (() => {
+                            const v = visitOf(s);
+                            return v
+                              ? (() => {
+                                const n = names[v.patient_id] || patients.find((p) => p.patient_id === v.patient_id)?.full_name;
+                                return <span className="font-medium">📅 Patient {n ? `${n} · ` : ""}patient #{v.patient_id} · appt #{v.appointment_id}</span>;
+                              })()
+                              : <span className="font-medium">📅 booked</span>;
+                          })()}
                       </div>
                     </div>
                     {ms(s.ends_at) <= Date.now() ? (
