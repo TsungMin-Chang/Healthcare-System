@@ -101,7 +101,9 @@ export default function SchedulePage() {
                           : s.is_free ? <span className="text-[var(--success)]">✓ free</span> : <span className="font-medium">📅 booked</span>}
                       </div>
                     </div>
-                    {w ? (
+                    {ms(s.ends_at) <= Date.now() ? (
+                      <span className="text-xs text-muted-foreground">past</span>
+                    ) : w ? (
                       <Button size="sm" disabled={busy} onClick={() => markOn(w, s)}>✓ Available</Button>
                     ) : (
                       <Button size="sm" variant="outline" className="border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger-bg)]" disabled={busy} onClick={() => markOff(s.starts_at, s.ends_at)}>⛔ Unavailable</Button>

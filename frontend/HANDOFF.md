@@ -60,6 +60,15 @@ No placeholders left. Real-Time mocks: `src/mocks/realtime.ts` (demo clock = dem
 ### 12/15 afternoon: Real-Time pages
 Checked: tsc + eslint clean, `next build` OK, headless click-through of the whole emergency → doctor → crew → patient flow (22/24 checks, the 2 misses were wrong test expectations). Files: `src/mocks/realtime.ts`, `src/lib/{api,types,time,roles}.ts`, `src/mocks/handlers.ts` (listRoutes honours active_only), `src/app/admin/dispatch`, `src/app/doctor/schedule`, `src/app/{patient,doctor,crew}/notifications`, `src/components/{realtime-bits,notifications-list}.tsx`, admin map + crew route (emergency stop label), TEST_CHECKLIST (Batch 5), this file.
 
+## 19 Dec: team feedback round (Tria's 7 changes + members 1 and 2)
+- Booking (admin + patient): no pre-filled times (Morning / Afternoon / All day buttons), "General check-up / not sure" = Family medicine; compact list (doctor once per date + half-day, best matches, max 3 "Other times", ✅/🕒 symbols, grey count); **Book** opens a pop-up with that half-day's 30-min slots. `components/booking-options.tsx`.
+- Dashboards: patient **My visits** (`/patient/home`, today + upcoming, Cancel with confirm, Reschedule pop-up from `/appointments/{id}/alternatives` → PATCH), doctor **Today** (`/doctor/home`), admin **Dashboard** (renamed Day visits). Landing pages changed in `lib/roles.ts`; admin menu in Tria's order + **Accounts**.
+- Privacy notice: full text from the DB, Accept only after scrolling to the end (Register patient), and a first-login pop-up for patients (`components/privacy-notice.tsx`). No GET for acknowledgements exists, so the pop-up is remembered per browser; a repeat POST returns 409, treated as OK.
+- Required fields: all patient details on Register and My details (guardian for minors).
+- Live map rebuilt as a car control screen (crew on shift, doctor on board, next stop + ETA, Morning/Afternoon route, visit time + ETA, 5 s / 10 s polling, TDX badge, hospital marker, coverage checks below).
+- Doctor schedule: unavailable slots stay (red) with **✓ Available** to undo; reasons start empty and are required (also car breakdown on Dispatch).
+- New **Accounts** page (admin): logins for doctors, crew, patients (`POST /api/users`). Self sign-up needs a public backend endpoint; asked the team.
+
 ## Status (17 Dec, night)
 - **Real-data testing done** for rounds 1, 3–7 (admin map/visits/setup, doctor, patient, crew, dispatch, custodian). All fixes committed and pushed (`69911a9`, `9750660`). Round 2 (booking + graph) and other graph features are blocked: see `GRAPH_ISSUES.md`.
 - 107-item `TEST_CHECKLIST.md` not re-run on real data; the rounds above covered the same pages.
