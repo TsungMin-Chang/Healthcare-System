@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from pydantic import AwareDatetime, EmailStr, Field, SecretStr
+from pydantic import AwareDatetime, EmailStr, Field, SecretStr, field_validator
 
 from app.schemas.common import ApiModel, ApiRequest, Id, PageQuery
 from app.schemas.spatial import LocationCreate, LocationRead
@@ -37,6 +37,27 @@ class PatientCreate(PatientBase):
     )
     home_location: LocationCreate | None = Field(default=None, description="Creates the primary home location.")
     account: NewAccount | None = None
+
+
+class PatientSignUp(NewAccount, PatientBase):
+    """The "Create an account" form (PAT-001): a patient's own login and registration details.
+
+    No national ID: the identity is checked in person or on the video call (RD-004), and asking for
+    it here would let anyone test whether a given person is a patient.
+    """
+
+    privacy_notice_version: int = Field(
+        ge=1,
+        description="DM-008: the newest privacy notice (`GET /api/privacy-notices`), which the patient read and accepted.",
+    )
+    home_location: LocationCreate | None = Field(default=None, description="Creates the primary home location (SD-001).")
+
+    @field_validator("birth_date")
+    @classmethod
+    def _born_already(cls, value: date) -> date:
+        if value > date.today():
+            raise ValueError("the birth date is in the future")
+        return value
 
 
 class PatientUpdate(ApiRequest):

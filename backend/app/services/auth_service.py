@@ -1,7 +1,7 @@
-"""Login, logout and the current user (SY-002).
+"""Login, logout, the current user (SY-002) and the patient's own sign-up (PAT-001).
 
 * Every attempt is written to `auth_log` (login, login_failed, logout) and committed, also when
-  the attempt is refused.
+  the attempt is refused. A sign-up signs the new patient in, so it is logged as their first login.
 * Unknown username, wrong password and deactivated account give the same 401, and take about
   the same time, so the response does not reveal which accounts exist.
 * After `login_max_failures` failed attempts for one username within `login_lockout_minutes`,
@@ -12,7 +12,8 @@
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import ApiError, NotFound
+from app.core.db_errors import database_errors
+from app.core.errors import ApiError, Conflict, NotFound
 from app.core.security import (
     IssuedToken,
     Principal,
@@ -22,9 +23,12 @@ from app.core.security import (
     password_needs_rehash,
     verify_password,
 )
+from app.repositories.postgres.privacy_repository import PrivacyRepository
 from app.repositories.postgres.user_repository import UserRepository
 from app.schemas.auth import CurrentUserRead, LoginRequest, TokenResponse
 from app.schemas.enums import AuthEvent, Role
+from app.schemas.patients import PatientSignUp
+from app.services.patient_service import PatientService
 
 
 def principal_for(user) -> Principal:  # noqa: ANN001 - a Row with the app_user columns
@@ -78,6 +82,41 @@ class AuthService:
         issued = start_session(self._session, principal, self._settings, ip_address)
         self._users.log_auth_event(user.username, user.user_id, AuthEvent.login.value, ip_address)
         self._session.commit()
+        return TokenResponse(access_token=issued.token, expires_at=issued.expires_at, user=self._read(principal))
+
+    def sign_up(self, body: PatientSignUp, ip_address: str | None) -> TokenResponse:
+        """A patient creates their own account (PAT-001) and is signed in.
+
+        One transaction: the patient, the acknowledgement of the newest privacy notice (DM-008),
+        the optional home location, the login (role patient) and its session.
+        """
+        if self._users.username_taken(body.username):
+            raise Conflict("username_taken", f"The username {body.username!r} is already in use.")
+        newest = PrivacyRepository(self._session).latest_version()
+        if newest is None:
+            raise Conflict("no_privacy_notice", "No privacy notice is published yet, so no data can be collected (DM-008).")
+        if body.privacy_notice_version != newest:
+            raise Conflict(
+                "privacy_notice_outdated",
+                f"Privacy notice version {newest} is the current one: show it and accept it before signing up.",
+            )
+        password_hash = hash_password(body.password.get_secret_value())
+        with database_errors(self._session):
+            patient_id = PatientService(self._session, self._settings).add_patient(
+                body, body.privacy_notice_version, body.home_location
+            )
+            user = self._users.create(
+                username=body.username,
+                password_hash=password_hash,
+                role=Role.patient.value,
+                doctor_id=None,
+                crew_member_id=None,
+                patient_id=patient_id,
+            )
+            principal = principal_for(user)
+            issued = start_session(self._session, principal, self._settings, ip_address)
+            self._users.log_auth_event(user.username, user.user_id, AuthEvent.login.value, ip_address)
+            self._session.commit()
         return TokenResponse(access_token=issued.token, expires_at=issued.expires_at, user=self._read(principal))
 
     def logout(self, principal: Principal, ip_address: str | None) -> None:

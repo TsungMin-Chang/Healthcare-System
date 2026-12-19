@@ -23,6 +23,10 @@ class PrivacyRepository(PostgresRepository):
             ).all()
         )
 
+    def latest_version(self) -> int | None:
+        """The newest notice version (the first one `list_notices` returns), or None if there is none."""
+        return self.session.execute(text("SELECT max(notice_version) FROM privacy_notice")).scalar_one()
+
     def get_notice(self, notice_version: int) -> Row | None:
         """One notice version, or None if it does not exist."""
         return self.session.execute(

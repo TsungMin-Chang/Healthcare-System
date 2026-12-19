@@ -21,6 +21,7 @@ from app.repositories.postgres.patient_repository import PatientRepository
 from app.schemas.common import Page
 from app.schemas.enums import Role
 from app.schemas.patients import (
+    PatientBase,
     PatientCreate,
     PatientFilter,
     PatientLocationCreate,
@@ -29,7 +30,7 @@ from app.schemas.patients import (
     PatientRead,
     PatientUpdate,
 )
-from app.schemas.spatial import LocationRead
+from app.schemas.spatial import LocationCreate, LocationRead
 from app.services.paging import to_page
 from app.services.spatial_service import save_location
 
@@ -128,21 +129,35 @@ class PatientService:
 
     def register(self, body: PatientCreate, principal: Principal) -> PatientRead:
         """One transaction: patient (hashed national ID), notice_ack, home location, optional login."""
-        values = body.model_dump(include=PATIENT_FIELDS, mode="json")
-        if body.national_id:
-            values["national_id_hash"] = self._hash_national_id(body.national_id)
         with database_errors(self._session):
-            patient = self._patients.create(values)
-            self._patients.acknowledge_notice(patient.patient_id, body.privacy_notice_version)
-            if body.home_location is not None:
-                location = save_location(self._locations, body.home_location)
-                self._patients.add_location(patient.patient_id, location.location_id, "home", is_primary=True)
+            patient_id = self.add_patient(body, body.privacy_notice_version, body.home_location, body.national_id)
             if body.account is not None:
                 self._patients.create_login(
-                    patient.patient_id, body.account.username, hash_password(body.account.password.get_secret_value())
+                    patient_id, body.account.username, hash_password(body.account.password.get_secret_value())
                 )
             self._session.commit()
-        return self._read(patient.patient_id)
+        return self._read(patient_id)
+
+    def add_patient(
+        self,
+        body: PatientBase,
+        notice_version: int,
+        home_location: LocationCreate | None,
+        national_id: str | None = None,
+    ) -> int:
+        """Insert the patient, its notice_ack (DM-008) and the optional home location (SD-001).
+
+        Used by the administrator's registration and by the patient's own sign-up. Does not commit.
+        """
+        values = body.model_dump(include=PATIENT_FIELDS, mode="json")
+        if national_id:
+            values["national_id_hash"] = self._hash_national_id(national_id)
+        patient_id = self._patients.create(values).patient_id
+        self._patients.acknowledge_notice(patient_id, notice_version)
+        if home_location is not None:
+            location = save_location(self._locations, home_location)
+            self._patients.add_location(patient_id, location.location_id, "home", is_primary=True)
+        return patient_id
 
     def update(self, patient_id: int, body: PatientUpdate, principal: Principal) -> PatientRead:
         self._check_access(patient_id, principal, write=True)
