@@ -338,7 +338,7 @@ export const listReassignmentProposals = (q: { patrol_car_id?: number; route_id?
 export const reassignVisit = (appointment_id: number, to_patrol_car_id: number) =>
   call<ReassignmentRead>("/reassignments", { method: "POST", body: { appointment_id, to_patrol_car_id }, mock: () => rt.reassignVisit(appointment_id, to_patrol_car_id) });
 export const listDoctorSlots = (doctor_id: number, starts_from: string, starts_before: string) =>
-  call<SlotRead[]>(`/doctors/${doctor_id}/slots`, { query: { starts_from, starts_before }, mock: () => rt.listDoctorSlots(doctor_id, { starts_from, starts_before }) });
+  call<SlotRead[]>(`/doctors/${doctor_id}/slots`, { query: { starts_from, starts_before, free_only: false }, mock: () => rt.listDoctorSlots(doctor_id, { starts_from, starts_before }) });
 
 // Notifications (RT-011, RT-012) and the plan change log (SY-001)
 export const listNotifications = (unread_only = false) =>
