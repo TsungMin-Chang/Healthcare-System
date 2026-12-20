@@ -29,15 +29,17 @@ export default function PatientTimelinePage() {
   const [searchBy, setSearchBy] = useState<"record" | "patient">("record");
   const [query, setQuery] = useState("");
   const [onlyRecord, setOnlyRecord] = useState<number | null>(null);
+  const [fromAppt, setFromAppt] = useState<number | null>(null); // the visit a link came from (Today)
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
     // Links from Today / New diagnosis: /doctor/patients?patient=14&record=60
     const q = new URLSearchParams(window.location.search);
-    const pid = Number(q.get("patient")), rid = Number(q.get("record"));
+    const pid = Number(q.get("patient")), rid = Number(q.get("record")), aid = Number(q.get("appointment"));
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read the link once, after mount
     if (pid > 0) setPatientId(pid);
     if (rid > 0) setOnlyRecord(rid);
+    if (aid > 0) setFromAppt(aid);
   }, []);
 
   const load = useCallback(() => {
@@ -103,7 +105,7 @@ export default function PatientTimelinePage() {
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="space-y-1">
           <div className="font-medium">Patient</div>
-          <select className="rounded-md border px-2 py-1.5" value={patientId ?? ""} onChange={(e) => { setOnlyRecord(null); setData(null); setPatientId(e.target.value ? Number(e.target.value) : null); }}>
+          <select className="rounded-md border px-2 py-1.5" value={patientId ?? ""} onChange={(e) => { setOnlyRecord(null); setFromAppt(null); setData(null); setPatientId(e.target.value ? Number(e.target.value) : null); }}>
             <option value="">Choose a patient…</option>
             {patients.map((x) => <option key={x.patient_id} value={x.patient_id}>#{x.patient_id} {x.full_name}</option>)}
           </select>
@@ -137,10 +139,16 @@ export default function PatientTimelinePage() {
 
       <p className="text-xs text-muted-foreground">🔒 Opening these records is recorded in the access log, as the electronic medical records rules require.</p>
 
+      {fromAppt && !onlyRecord && data && (
+        <div className="rounded-md bg-[var(--muted)] px-3 py-2 text-sm">
+          📝 <b>Appt #{fromAppt}</b> has no medical record yet.{" "}
+          {shown.length ? "Below are this patient's earlier medical records." : "This patient has no medical records yet."}
+        </div>
+      )}
       {onlyRecord && (
         <div className="flex items-center gap-3 rounded-md bg-[var(--info-bg)] px-3 py-2 text-sm text-[var(--info)]">
-          Showing medical record #{onlyRecord} only.
-          <button className="font-medium underline" onClick={() => setOnlyRecord(null)}>Show all of this patient&apos;s records</button>
+          Showing medical record #{onlyRecord}{fromAppt ? ` (for Appt #${fromAppt})` : ""} only.
+          <button className="font-medium underline" onClick={() => { setOnlyRecord(null); setFromAppt(null); }}>Show all of this patient&apos;s records</button>
         </div>
       )}
 

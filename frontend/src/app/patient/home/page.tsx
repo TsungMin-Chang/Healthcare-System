@@ -78,7 +78,7 @@ export default function PatientHome() {
   const today = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) === DEMO_DATE);
   const later = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) > DEMO_DATE);
   const card = (a: AppointmentRead, showDate: boolean) => (
-    <AppointmentCard key={a.appointment_id} a={a} who={`Doctor ${plainName(a.doctor.full_name)}`} showDate={showDate} department={dept(a.doctor.specialty_code)} diagnosis={diag[a.appointment_id]}>
+    <AppointmentCard key={a.appointment_id} a={a} who={`Doctor ${plainName(a.doctor.full_name)}`} showDate={showDate} department={dept(a.doctor.specialty_code)} diagnosis={diag[a.appointment_id]} showRecordStatus>
       {isActive(a) && new Date(a.scheduled_start) > new Date() && (
         <>
           <Button size="sm" variant="outline" onClick={() => openReschedule(a)}>🔁 Reschedule</Button>

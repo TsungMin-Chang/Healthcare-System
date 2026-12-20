@@ -82,7 +82,7 @@ export default function NewDiagnosisPage() {
       const want = Number(new URLSearchParams(window.location.search).get("appointment"));
       const a = rows.find((x) => x.appointment_id === want);
       if (a && !w[a.appointment_id]) pickAppointment(a);
-      else if (want && a) toast.info(`Appointment #${want} already has diagnosis #${w[want].diagnosis_id}.`);
+      else if (want && a) toast.info(`Appt #${want} already has medical record #${w[want].diagnosis_id}.`);
     }).catch((e) => toast.error((e as Error).message));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per doctor; pickAppointment only resets this page's state
   }, [doctorId]);
@@ -120,7 +120,7 @@ export default function NewDiagnosisPage() {
         medications: meds, is_human_trial: form.is_human_trial, purpose_code: "clinical_record",
       });
       setDiagnosis(d);
-      toast.success(`Diagnosis #${d.diagnosis_id} saved`);
+      toast.success(`Medical record #${d.diagnosis_id} saved`);
       setStep(4);
     } catch (e) {
       toast.error((e as Error).message);
@@ -197,12 +197,12 @@ export default function NewDiagnosisPage() {
             return done ? (
               <div key={a.appointment_id} className="flex w-full items-center justify-between rounded-lg border bg-[var(--muted)] p-4 text-sm text-muted-foreground">
                 {label}
-                <span>Diagnosis #{done.diagnosis_id} already written {done.is_signed ? "· ✓ signed" : "· not signed yet"} · <a href={`/doctor/patients?patient=${a.patient_id}&record=${done.diagnosis_id}`} className="underline">open in Medical records</a></span>
+                <span>{done.is_signed ? "✅" : "✍️"} Medical record #{done.diagnosis_id} already written · {done.is_signed ? "signed" : "not signed yet"} · <a href={`/doctor/patients?patient=${a.patient_id}&appointment=${a.appointment_id}&record=${done.diagnosis_id}`} className="underline">open in Medical records</a></span>
               </div>
             ) : (
               <button key={a.appointment_id} onClick={() => pickAppointment(a)} className="flex w-full items-center justify-between rounded-lg border p-4 text-left text-sm hover:bg-neutral-50">
                 {label}
-                <span className="text-muted-foreground">Appointment #{a.appointment_id} →</span>
+                <span className="text-muted-foreground">Appt #{a.appointment_id} →</span>
               </button>
             );
           })}
@@ -338,7 +338,7 @@ export default function NewDiagnosisPage() {
       {/* 6. done */}
       {step === 5 && diagnosis && (
         <section className="space-y-4 rounded-lg border p-4 text-sm">
-          <h2 className="text-lg font-semibold">Diagnosis #{diagnosis.diagnosis_id} saved ✅</h2>
+          <h2 className="text-lg font-semibold">Medical record #{diagnosis.diagnosis_id} saved ✅</h2>
           <p>
             {form.disease_name}{form.icd10_code && ` (${form.icd10_code.toUpperCase()})`} · {uploads.length} evidence file(s) ·{" "}
             {signedAt ? (

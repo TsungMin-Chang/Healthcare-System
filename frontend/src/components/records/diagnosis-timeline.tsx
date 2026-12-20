@@ -2,6 +2,7 @@
 // A patient's diagnoses in time order with doctor, treatment, evidence files and who viewed each file.
 // RD-001 (doctor view), RD-007 (patient's own view), RD-005 (status history), RD-009 (access log),
 // DM-001 (retention date), DM-005 (unsigned / overdue), DM-010 (integrity).
+import { useSpecialtyName } from "@/lib/visit-extras";
 import { useState } from "react";
 import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
@@ -24,7 +25,7 @@ export function DiagnosisTimelineView({
   patientName?: string; // shown on every card so a record can be identified (and confirmed before deletion)
   expandId?: number | null; // open this record's details straight away (e.g. after a search)
 }) {
-  if (!diagnoses.length) return <p className="text-sm text-muted-foreground">No diagnoses match these filters.</p>;
+  if (!diagnoses.length) return <p className="text-sm text-muted-foreground">No medical records match these filters.</p>;
   return (
     <ol className="relative space-y-6 border-l-2 border-neutral-200 pl-6">
       {/* Newest first (the backend sends them oldest first). */}
@@ -42,6 +43,7 @@ function DiagnosisCard({ d, mode, onChanged, patientName, startOpen }: {
   d: DiagnosisTimelineEntry; mode: "doctor" | "patient"; onChanged: () => void; patientName?: string; startOpen?: boolean;
 }) {
   const [open, setOpen] = useState(!!startOpen);
+  const dept = useSpecialtyName();
   const [tab, setTab] = useState<"none" | "history" | "access">("none");
   const [history, setHistory] = useState<StatusChangeRead[]>([]);
   const [logs, setLogs] = useState<AccessLogRead[]>([]);
@@ -72,7 +74,9 @@ function DiagnosisCard({ d, mode, onChanged, patientName, startOpen }: {
     <div className="space-y-3 rounded-lg border bg-white p-4">
       {/* identity row: record ID, patient ID and name (used to find and confirm records) */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Record #{d.diagnosis_id}</span>
+        <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Medical record #{d.diagnosis_id}</span>
+        {d.appointment_id && <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Appt #{d.appointment_id}</span>}
+        <span className={d.is_signed ? "text-[var(--success)]" : "text-[var(--warning)]"}>{d.is_signed ? "✅ signed" : "✍️ not signed yet"}</span>
         <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono">Patient #{d.patient_id}</span>
         {patientName && <span className="font-medium">{patientName}</span>}
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
@@ -100,7 +104,7 @@ function DiagnosisCard({ d, mode, onChanged, patientName, startOpen }: {
         <div className="text-lg font-semibold">
           {d.disease_name} {d.icd10_code && <span className="font-mono text-sm text-muted-foreground">{d.icd10_code}</span>}
         </div>
-        <div className="text-sm text-muted-foreground">{d.doctor.full_name} · {d.doctor.specialty_code} · identity: {d.identity_check_method}</div>
+        <div className="text-sm text-muted-foreground">{d.doctor.full_name} · {dept(d.doctor.specialty_code)} · identity: {d.identity_check_method}</div>
       </div>
       {open && (<>
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">

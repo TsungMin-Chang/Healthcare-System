@@ -13,13 +13,14 @@ export const apptStatus = (s: string) => (s === "requested" ? "confirmed" : s);
 export const plainName = (n: string) => n.replace(/^Dr\.?\s+/i, "");
 
 export function AppointmentCard({
-  a, who, showDate = false, department, diagnosis, children,
+  a, who, showDate = false, department, diagnosis, showRecordStatus = false, children,
 }: {
   a: AppointmentRead;
   who: string; // "Doctor …" for a patient, "Patient …" for a doctor
   showDate?: boolean;
   department?: string; // the doctor's department name, e.g. "General"
-  diagnosis?: VisitDiagnosis; // the diagnosis written for this visit, if any
+  diagnosis?: VisitDiagnosis; // the medical record written for this visit, if any
+  showRecordStatus?: boolean; // also say "No medical record yet" when there is none
   children?: React.ReactNode; // buttons
 }) {
   const place = isRemote(a.modality) ? null : a.modality === "Hospital" ? HOSPITAL_ADDRESS : a.location?.address;
@@ -30,7 +31,7 @@ export function AppointmentCard({
           {showDate && <>{fmtDay(a.scheduled_start)} · </>}{fmtTime(a.scheduled_start)}–{fmtTime(a.scheduled_end)}
         </span>
         <StatusBadge value={apptStatus(a.status)} />
-        <span className="text-muted-foreground">#{a.appointment_id}</span>
+        <span className="text-muted-foreground">Appt #{a.appointment_id}</span>
       </div>
       <div className="mt-2 grid gap-1 sm:grid-cols-2">
         <div><b>With</b> {who}</div>
@@ -49,11 +50,16 @@ export function AppointmentCard({
           </div>
         )}
       </div>
-      {diagnosis && (
+      {/* The visit's medical record: none yet / written but not signed / signed. */}
+      {diagnosis ? (
         <div className={`mt-3 rounded-md px-3 py-1.5 ${diagnosis.is_signed ? "bg-[var(--success-bg)] text-[var(--success)]" : "bg-[var(--warning-bg)] text-[var(--warning)]"}`}>
-          🩺 Diagnosis #{diagnosis.diagnosis_id} · {diagnosis.is_signed ? `✓ signed${diagnosis.signed_at ? ` ${fmtDateTime(diagnosis.signed_at)}` : ""}` : "written, not signed yet"}
+          {diagnosis.is_signed
+            ? <>✅ Medical record #{diagnosis.diagnosis_id} · signed{diagnosis.signed_at ? ` ${fmtDateTime(diagnosis.signed_at)}` : ""}</>
+            : <>✍️ Medical record #{diagnosis.diagnosis_id} · not signed yet</>}
         </div>
-      )}
+      ) : showRecordStatus && a.status !== "cancelled" && a.status !== "rescheduled" ? (
+        <div className="mt-3 rounded-md bg-[var(--muted)] px-3 py-1.5 text-muted-foreground">📝 No medical record yet</div>
+      ) : null}
       {children && <div className="mt-3 flex flex-wrap gap-2">{children}</div>}
     </div>
   );
