@@ -45,10 +45,10 @@ export default function DoctorHome() {
         : appts.length === 0 ? <p className="text-sm text-muted-foreground">No appointments today.</p>
         : appts.map((a) => (
           <AppointmentCard key={a.appointment_id} a={a} who={`Patient ${names[a.patient_id] ?? `#${a.patient_id}`}`} department={dept(a.doctor.specialty_code)} diagnosis={diag[a.appointment_id]}>
-            <Button size="sm" variant="outline" render={<Link href="/doctor/patients" />} nativeButton={false}>Open records</Button>
+            <Button size="sm" variant="outline" render={<Link href={`/doctor/patients?patient=${a.patient_id}${diag[a.appointment_id] ? `&record=${diag[a.appointment_id].diagnosis_id}` : ""}`} />} nativeButton={false}>Open records</Button>
             {/* One diagnosis per visit: once written, there is nothing new to start. */}
             {!diag[a.appointment_id] && (a.status === "confirmed" || a.status === "requested") && (
-              <Button size="sm" variant="outline" render={<Link href="/doctor/diagnose" />} nativeButton={false}>New diagnosis</Button>
+              <Button size="sm" variant="outline" render={<Link href={`/doctor/diagnose?appointment=${a.appointment_id}`} />} nativeButton={false}>New diagnosis</Button>
             )}
           </AppointmentCard>
         ))}

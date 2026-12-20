@@ -54,16 +54,6 @@ export default function NewDiagnosisPage() {
   const [uploads, setUploads] = useState<EvidenceFileRead[]>([]);
   const [uploading, setUploading] = useState(false);
 
-  useEffect(() => {
-    api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
-    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200 }).then(async (p) => {
-      // Cancelled and rescheduled visits get no diagnosis.
-      const rows = p.items.filter((a) => a.status !== "cancelled" && a.status !== "rescheduled")
-        .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start));
-      setAppts(rows);
-      setWritten(await diagnosesByAppointment(rows.map((a) => a.patient_id)));
-    }).catch((e) => toast.error((e as Error).message));
-  }, [doctorId]);
 
   const loadConsent = async (a: AppointmentRead) => {
     const types: ConsentType[] = ["diagnosis", "recording", "sharing"];
@@ -78,6 +68,24 @@ export default function NewDiagnosisPage() {
     await loadConsent(a);
     setStep(1);
   };
+
+  useEffect(() => {
+    api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
+    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200 }).then(async (p) => {
+      // Cancelled and rescheduled visits get no diagnosis.
+      const rows = p.items.filter((a) => a.status !== "cancelled" && a.status !== "rescheduled")
+        .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start));
+      setAppts(rows);
+      const w = await diagnosesByAppointment(rows.map((a) => a.patient_id));
+      setWritten(w);
+      // From Today's "New diagnosis": /doctor/diagnose?appointment=42 starts that visit straight away.
+      const want = Number(new URLSearchParams(window.location.search).get("appointment"));
+      const a = rows.find((x) => x.appointment_id === want);
+      if (a && !w[a.appointment_id]) pickAppointment(a);
+      else if (want && a) toast.info(`Appointment #${want} already has diagnosis #${w[want].diagnosis_id}.`);
+    }).catch((e) => toast.error((e as Error).message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per doctor; pickAppointment only resets this page's state
+  }, [doctorId]);
 
   const recordConsent = async (type: ConsentType, given_by_name: string, relationship: "self" | "guardian" | "agent", method: "e_signature" | "checkbox" | "verbal_recorded" | "paper_scanned", proof: string) => {
     if (!appt) return;
@@ -189,7 +197,7 @@ export default function NewDiagnosisPage() {
             return done ? (
               <div key={a.appointment_id} className="flex w-full items-center justify-between rounded-lg border bg-[var(--muted)] p-4 text-sm text-muted-foreground">
                 {label}
-                <span>Diagnosis #{done.diagnosis_id} already written {done.is_signed ? "· ✓ signed" : "· not signed yet"} · <a href="/doctor/patients" className="underline">open in Medical records</a></span>
+                <span>Diagnosis #{done.diagnosis_id} already written {done.is_signed ? "· ✓ signed" : "· not signed yet"} · <a href={`/doctor/patients?patient=${a.patient_id}&record=${done.diagnosis_id}`} className="underline">open in Medical records</a></span>
               </div>
             ) : (
               <button key={a.appointment_id} onClick={() => pickAppointment(a)} className="flex w-full items-center justify-between rounded-lg border p-4 text-left text-sm hover:bg-neutral-50">

@@ -9,6 +9,7 @@ import { ShowGraph } from "@/components/graph/show-graph";
 import { DiagnosisTimelineView } from "@/components/records/diagnosis-timeline";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { CARE_TYPES } from "@/lib/modality";
 import type { DiagnosisStatus, DiagnosisTimeline, Modality, PatientRead } from "@/lib/types";
 import { fmtDate } from "@/lib/time";
@@ -19,7 +20,7 @@ export default function PatientTimelinePage() {
   const { user } = useAuth();
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [changes, setChanges] = useState(0); // bumps after a sign / status change, to refresh the unsigned list
-  const [patientId, setPatientId] = useState(1);
+  const [patientId, setPatientId] = useState<number | null>(null); // nothing until the doctor picks or a link says who
   const [modality, setModality] = useState<Modality | "">("");
   const [status, setStatus] = useState<DiagnosisStatus | "">("");
   const [data, setData] = useState<DiagnosisTimeline | null>(null);
@@ -31,13 +32,24 @@ export default function PatientTimelinePage() {
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
+    // Links from Today / New diagnosis: /doctor/patients?patient=14&record=60
+    const q = new URLSearchParams(window.location.search);
+    const pid = Number(q.get("patient")), rid = Number(q.get("record"));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read the link once, after mount
+    if (pid > 0) setPatientId(pid);
+    if (rid > 0) setOnlyRecord(rid);
   }, []);
 
   const load = useCallback(() => {
+    if (!patientId) return; // cleared in the patient picker
     api
       .getDiagnosisTimeline(patientId, { modality: modality || undefined, status: status || undefined })
       .then(setData)
-      .catch((e) => toast.error(e.message));
+      .catch((e) => {
+        setData(null);
+        // RD-009: a doctor sees only the records of patients they treat.
+        toast.error(e instanceof ApiError && e.status === 403 ? `You can only open records of patients you treat (patient #${patientId} isn't one).` : e.message);
+      });
   }, [patientId, modality, status]);
 
   useEffect(() => {
@@ -91,7 +103,8 @@ export default function PatientTimelinePage() {
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="space-y-1">
           <div className="font-medium">Patient</div>
-          <select className="rounded-md border px-2 py-1.5" value={patientId} onChange={(e) => { setOnlyRecord(null); setPatientId(Number(e.target.value)); }}>
+          <select className="rounded-md border px-2 py-1.5" value={patientId ?? ""} onChange={(e) => { setOnlyRecord(null); setData(null); setPatientId(e.target.value ? Number(e.target.value) : null); }}>
+            <option value="">Choose a patient…</option>
             {patients.map((x) => <option key={x.patient_id} value={x.patient_id}>#{x.patient_id} {x.full_name}</option>)}
           </select>
         </label>
