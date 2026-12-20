@@ -161,7 +161,7 @@ export default function NewDiagnosisPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">New diagnosis</h1>
+      <h1 className="text-2xl font-semibold">New medical record</h1>
 
       {/* stepper */}
       <ol className="flex flex-wrap gap-2 text-xs">
@@ -349,7 +349,7 @@ export default function NewDiagnosisPage() {
           </p>
           <div className="flex gap-2">
             {!signedAt && <Button onClick={sign} disabled={signing}>{signing ? "Signing…" : "✍️ Sign now"}</Button>}
-            <Button variant="outline" nativeButton={false} render={<Link href="/doctor/patients" />}>Open patient timeline</Button>
+            <Button variant="outline" nativeButton={false} render={<Link href={`/doctor/patients?patient=${diagnosis.patient_id}&appointment=${diagnosis.appointment_id ?? ""}&record=${diagnosis.diagnosis_id}`} />}>Open patient records</Button>
             <Button variant="ghost" onClick={() => setStep(0)}>Start another</Button>
           </div>
         </section>

@@ -28,7 +28,7 @@ export const NAV: Record<Role, NavItem[]> = {
   doctor: [
     { href: "/doctor/home", label: "Today" },
     { href: "/doctor/patients", label: "Medical records" },
-    { href: "/doctor/diagnose", label: "New diagnosis" },
+    { href: "/doctor/diagnose", label: "New medical record" },
     { href: "/doctor/schedule", label: "My schedule" },
     { href: "/doctor/notifications", label: "Notifications" },
   ],

@@ -48,7 +48,7 @@ export default function DoctorHome() {
             <Button size="sm" variant="outline" render={<Link href={`/doctor/patients?patient=${a.patient_id}&appointment=${a.appointment_id}${diag[a.appointment_id] ? `&record=${diag[a.appointment_id].diagnosis_id}` : ""}`} />} nativeButton={false}>Open records</Button>
             {/* One diagnosis per visit: once written, there is nothing new to start. */}
             {!diag[a.appointment_id] && (a.status === "confirmed" || a.status === "requested") && (
-              <Button size="sm" variant="outline" render={<Link href={`/doctor/diagnose?appointment=${a.appointment_id}`} />} nativeButton={false}>New diagnosis</Button>
+              <Button size="sm" variant="outline" render={<Link href={`/doctor/diagnose?appointment=${a.appointment_id}`} />} nativeButton={false}>New medical record</Button>
             )}
           </AppointmentCard>
         ))}
