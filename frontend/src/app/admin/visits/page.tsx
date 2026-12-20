@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import { apptStatus, isActive } from "@/components/appointment-card";
+import { useSpecialtyName } from "@/lib/visit-extras";
 import * as api from "@/lib/api";
 import { CARE_TYPES, careLabel, isHomeVisit } from "@/lib/modality";
 import type { AppointmentRead, AreaRead, Modality, PatientRead } from "@/lib/types";
@@ -19,6 +20,7 @@ export default function DayVisitsPage() {
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [areas, setAreas] = useState<AreaRead[]>([]);
   const [area, setArea] = useState<number | "">("");
+  const dept = useSpecialtyName();
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch(() => {});
@@ -83,7 +85,7 @@ export default function DayVisitsPage() {
                 )}
               </td>
               <td>{name(r.patient_id)} <span className="text-xs text-muted-foreground">#{r.patient_id}</span></td>
-              <td>{r.doctor.full_name} <span className="text-xs text-muted-foreground">{r.doctor.specialty_code}</span></td>
+              <td>{r.doctor.full_name} <span className="text-xs text-muted-foreground">{dept(r.doctor.specialty_code)}</span></td>
               <td>{r.patrol_car ? <>{r.patrol_car.plate_number} <StatusBadge value={r.patrol_car.status} /></> : <span className="text-muted-foreground">–</span>}</td>
               <td>{r.crew?.length ? r.crew.map((c) => <div key={c.crew_member_id}>{c.full_name} <span className="text-xs text-muted-foreground">{c.role}</span></div>) : <span className="text-muted-foreground">–</span>}</td>
               <td><StatusBadge value={apptStatus(r.status)} /></td>

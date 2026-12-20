@@ -13,6 +13,7 @@ import { DEMO_DATE } from "@/mocks/data";
 import { useAuth } from "@/components/layout/role-provider";
 import { careLabel, isRemote } from "@/lib/modality";
 import { CONSENT_TEXTS } from "@/lib/consents";
+import { diagnosesByAppointment, type VisitDiagnosis } from "@/lib/visit-extras";
 import type { AppointmentRead, ConsentType, DiagnosisRead, EvidenceFileRead, MedicationIn, PatientRead } from "@/lib/types";
 import { fmtTime } from "@/lib/time";
 
@@ -34,6 +35,7 @@ export default function NewDiagnosisPage() {
   const [patients, setPatients] = useState<PatientRead[]>([]);
   const [appts, setAppts] = useState<AppointmentRead[]>([]);
   const [appt, setAppt] = useState<AppointmentRead | null>(null);
+  const [written, setWritten] = useState<Record<number, VisitDiagnosis>>({}); // visits that already have their diagnosis
   const patient = patients.find((p) => p.patient_id === appt?.patient_id);
 
   // step 2
@@ -54,7 +56,13 @@ export default function NewDiagnosisPage() {
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
-    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId }).then((p) => setAppts(p.items)).catch((e) => toast.error((e as Error).message));
+    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200 }).then(async (p) => {
+      // Cancelled and rescheduled visits get no diagnosis.
+      const rows = p.items.filter((a) => a.status !== "cancelled" && a.status !== "rescheduled")
+        .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start));
+      setAppts(rows);
+      setWritten(await diagnosesByAppointment(rows.map((a) => a.patient_id)));
+    }).catch((e) => toast.error((e as Error).message));
   }, [doctorId]);
 
   const loadConsent = async (a: AppointmentRead) => {
@@ -173,11 +181,19 @@ export default function NewDiagnosisPage() {
       {step === 0 && (
         <section className="space-y-3">
           <p className="text-sm text-muted-foreground">Your appointments on {DEMO_DATE}. Pick the one you are starting.</p>
+          {appts.length === 0 && <p className="text-sm text-muted-foreground">No appointments today.</p>}
           {appts.map((a) => {
             const p = patients.find((x) => x.patient_id === a.patient_id);
-            return (
+            const done = written[a.appointment_id]; // one diagnosis per visit: can't start another
+            const label = <span><b>{hhmm(a.scheduled_start)}</b> · {careLabel(a.modality)} · #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>;
+            return done ? (
+              <div key={a.appointment_id} className="flex w-full items-center justify-between rounded-lg border bg-[var(--muted)] p-4 text-sm text-muted-foreground">
+                {label}
+                <span>Diagnosis #{done.diagnosis_id} already written {done.is_signed ? "· ✓ signed" : "· not signed yet"} · <a href="/doctor/patients" className="underline">open in Medical records</a></span>
+              </div>
+            ) : (
               <button key={a.appointment_id} onClick={() => pickAppointment(a)} className="flex w-full items-center justify-between rounded-lg border p-4 text-left text-sm hover:bg-neutral-50">
-                <span><b>{hhmm(a.scheduled_start)}</b> · {careLabel(a.modality)} · #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>
+                {label}
                 <span className="text-muted-foreground">Appointment #{a.appointment_id} →</span>
               </button>
             );

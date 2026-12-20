@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AppointmentCard } from "@/components/appointment-card";
+import { diagnosesByAppointment, useSpecialtyName, type VisitDiagnosis } from "@/lib/visit-extras";
 import { useAuth } from "@/components/layout/role-provider";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
@@ -16,6 +17,8 @@ export default function DoctorHome() {
   const doctorId = user?.doctor_id ?? 1;
   const [appts, setAppts] = useState<AppointmentRead[] | null>(null);
   const [names, setNames] = useState<Record<number, string>>({});
+  const [diag, setDiag] = useState<Record<number, VisitDiagnosis>>({});
+  const dept = useSpecialtyName();
 
   useEffect(() => {
     api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200 })
@@ -25,6 +28,7 @@ export default function DoctorHome() {
         const ids = [...new Set(rows.map((a) => a.patient_id))];
         const got = await Promise.all(ids.map((id) => api.getPatient(id).then((pt) => [id, pt.full_name] as const).catch(() => [id, `Patient #${id}`] as const)));
         setNames(Object.fromEntries(got));
+        setDiag(await diagnosesByAppointment(ids));
       })
       .catch((e) => { setAppts([]); toast.error(`Couldn't load today's visits: ${(e as Error).message}`); });
   }, [doctorId]);
@@ -40,9 +44,12 @@ export default function DoctorHome() {
       {appts === null ? <p className="text-sm text-muted-foreground">Loading…</p>
         : appts.length === 0 ? <p className="text-sm text-muted-foreground">No appointments today.</p>
         : appts.map((a) => (
-          <AppointmentCard key={a.appointment_id} a={a} who={`Patient ${names[a.patient_id] ?? `#${a.patient_id}`}`}>
+          <AppointmentCard key={a.appointment_id} a={a} who={`Patient ${names[a.patient_id] ?? `#${a.patient_id}`}`} department={dept(a.doctor.specialty_code)} diagnosis={diag[a.appointment_id]}>
             <Button size="sm" variant="outline" render={<Link href="/doctor/patients" />} nativeButton={false}>Open records</Button>
-            <Button size="sm" variant="outline" render={<Link href="/doctor/diagnose" />} nativeButton={false}>New diagnosis</Button>
+            {/* One diagnosis per visit: once written, there is nothing new to start. */}
+            {!diag[a.appointment_id] && (a.status === "confirmed" || a.status === "requested") && (
+              <Button size="sm" variant="outline" render={<Link href="/doctor/diagnose" />} nativeButton={false}>New diagnosis</Button>
+            )}
           </AppointmentCard>
         ))}
     </div>

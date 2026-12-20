@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AppointmentCard, isActive, plainName } from "@/components/appointment-card";
+import { diagnosesByAppointment, useSpecialtyName, type VisitDiagnosis } from "@/lib/visit-extras";
 import { BookingOptionsList } from "@/components/booking-options";
 import { useAuth } from "@/components/layout/role-provider";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,9 @@ export default function PatientHome() {
   const [alts, setAlts] = useState<BookingOptionList | null>(null);
   const [taken, setTaken] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const dept = useSpecialtyName();
+  const [diag, setDiag] = useState<Record<number, VisitDiagnosis>>({});
+  useEffect(() => { diagnosesByAppointment([patientId]).then(setDiag).catch(() => {}); }, [patientId]);
 
   const load = useCallback(() => {
     api.listAppointments({ patient_id: patientId, limit: 200 })
@@ -74,7 +78,7 @@ export default function PatientHome() {
   const today = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) === DEMO_DATE);
   const later = (appts ?? []).filter((a) => tpeDate(a.scheduled_start) > DEMO_DATE);
   const card = (a: AppointmentRead, showDate: boolean) => (
-    <AppointmentCard key={a.appointment_id} a={a} who={`Doctor ${plainName(a.doctor.full_name)}`} showDate={showDate}>
+    <AppointmentCard key={a.appointment_id} a={a} who={`Doctor ${plainName(a.doctor.full_name)}`} showDate={showDate} department={dept(a.doctor.specialty_code)} diagnosis={diag[a.appointment_id]}>
       {isActive(a) && new Date(a.scheduled_start) > new Date() && (
         <>
           <Button size="sm" variant="outline" onClick={() => openReschedule(a)}>🔁 Reschedule</Button>

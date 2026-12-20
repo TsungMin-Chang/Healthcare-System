@@ -1,6 +1,7 @@
 "use client";
 // Request care → see every feasible option → book one.
 // PAT-002 (request), GFR-007..GFR-010 (graph search for options + alternatives), GFR-011 (booking, re-checked in PostgreSQL).
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { GraphLegend, GraphView, type GLink, type GNode } from "@/components/graph";
@@ -45,6 +46,13 @@ export default function RequestPage() {
   const { user } = useAuth();
   const isPatient = user?.role === "patient";
   const myPatientId = user?.patient_id ?? 1;
+  // A patient may book video visits only with the "Remote diagnosis" consent (RD-006).
+  const [remoteConsent, setRemoteConsent] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isPatient) return;
+    api.getConsentStatus(myPatientId, "diagnosis").then((c) => setRemoteConsent(c.active)).catch(() => setRemoteConsent(false));
+  }, [isPatient, myPatientId]);
+  const remoteLocked = isPatient && remoteConsent !== true;
 
   // ---- step 1: the request form
   const [patients, setPatients] = useState<PatientRead[]>([]);
@@ -219,11 +227,19 @@ export default function RequestPage() {
           <span className="font-medium">Type of care</span>
           <div className="flex flex-wrap gap-2">
             {CARE_TYPES.map((t) => (
-              <Button key={t.value} size="sm" variant={modality === t.value ? "default" : "outline"} onClick={() => { setModality(t.value); setHalf(null); fill(isRemote(t.value) ? CLINIC_DAY : null, date); }}>
+              <Button key={t.value} size="sm" variant={modality === t.value ? "default" : "outline"}
+                disabled={isRemote(t.value) && remoteLocked}
+                onClick={() => { setModality(t.value); setHalf(null); fill(isRemote(t.value) ? CLINIC_DAY : null, date); }}>
                 {t.icon} {t.label}
               </Button>
             ))}
           </div>
+          {remoteLocked && remoteConsent === false && (
+            <p className="text-xs">
+              📹 Video visits need your <b>Remote diagnosis</b> consent first.{" "}
+              <Link href="/patient/records?tab=consents" className="font-medium text-[var(--brand-primary)] underline">Give it in My consents →</Link>
+            </p>
+          )}
           <span className="text-xs text-muted-foreground">{CARE_TYPES.find((t) => t.value === modality)?.patientHint}</span>
         </div>
         <label className="space-y-1">

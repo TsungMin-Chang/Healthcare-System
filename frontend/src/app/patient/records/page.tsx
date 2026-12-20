@@ -29,6 +29,12 @@ export default function MyRecordsPage() {
   const { user } = useAuth();
   const patientId = user?.patient_id ?? 1;
   const [tab, setTab] = useState<Tab>("records");
+  // Links can open a tab directly, e.g. /patient/records?tab=consents (from Book a visit).
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read the URL once, after mount
+    if (t && TABS.some((x) => x.id === t)) setTab(t as Tab);
+  }, []);
   const [data, setData] = useState<DiagnosisTimeline | null>(null);
   const [consents, setConsents] = useState<ConsentRead[]>([]);
 
