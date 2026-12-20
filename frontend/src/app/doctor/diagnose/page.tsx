@@ -15,7 +15,7 @@ import { careLabel, isRemote } from "@/lib/modality";
 import { CONSENT_TEXTS } from "@/lib/consents";
 import { diagnosesByAppointment, type VisitDiagnosis } from "@/lib/visit-extras";
 import type { AppointmentRead, ConsentType, DiagnosisRead, EvidenceFileRead, MedicationIn, PatientRead } from "@/lib/types";
-import { fmtTime } from "@/lib/time";
+import { fmtTime, windowLabel } from "@/lib/time";
 
 const STEPS = ["Appointment", "Identity", "Consent", "Diagnosis", "Evidence", "Done"];
 const ID_METHODS_VIDEO = ["NHI card shown on video", "National ID card shown on video", "Known patient, confirmed by guardian on video", "Other (describe in summary)"];
@@ -71,7 +71,7 @@ export default function NewDiagnosisPage() {
 
   useEffect(() => {
     api.listPatients().then((p) => setPatients(p.items)).catch((e) => toast.error((e as Error).message));
-    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200 }).then(async (p) => {
+    api.listAppointments({ date: DEMO_DATE, doctor_id: doctorId, limit: 200, hide_cancelled: true }).then(async (p) => {
       // Cancelled and rescheduled visits get no diagnosis.
       const rows = p.items.filter((a) => a.status !== "cancelled" && a.status !== "rescheduled")
         .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start));
@@ -81,7 +81,7 @@ export default function NewDiagnosisPage() {
       // From Today's "New diagnosis": /doctor/diagnose?appointment=42 starts that visit straight away.
       const want = Number(new URLSearchParams(window.location.search).get("appointment"));
       const a = rows.find((x) => x.appointment_id === want);
-      if (a && !w[a.appointment_id]) pickAppointment(a);
+      if (a && !w[a.appointment_id] && !a.has_diagnosis) pickAppointment(a);
       else if (want && a) toast.info(`Appt #${want} already has medical record #${w[want].diagnosis_id}.`);
     }).catch((e) => toast.error((e as Error).message));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per doctor; pickAppointment only resets this page's state
@@ -192,12 +192,12 @@ export default function NewDiagnosisPage() {
           {appts.length === 0 && <p className="text-sm text-muted-foreground">No appointments today.</p>}
           {appts.map((a) => {
             const p = patients.find((x) => x.patient_id === a.patient_id);
-            const done = written[a.appointment_id]; // one diagnosis per visit: can't start another
-            const label = <span><b>{hhmm(a.scheduled_start)}</b> · {careLabel(a.modality)} · #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>;
+            const done = written[a.appointment_id] ?? (a.has_diagnosis ? { diagnosis_id: 0, is_signed: false } : undefined); // one medical record per visit
+            const label = <span><b>{a.time_window ? `${windowLabel(a.time_window)}${a.queue_number ? ` · #${a.queue_number}` : ""}` : hhmm(a.scheduled_start)}</b> · {careLabel(a.modality)} · #{a.patient_id} {p?.full_name}{p && age(p.birth_date) < 18 && " (minor)"}</span>;
             return done ? (
               <div key={a.appointment_id} className="flex w-full items-center justify-between rounded-lg border bg-[var(--muted)] p-4 text-sm text-muted-foreground">
                 {label}
-                <span>{done.is_signed ? "✅" : "✍️"} Medical record #{done.diagnosis_id} already written · {done.is_signed ? "signed" : "not signed yet"} · <a href={`/doctor/patients?patient=${a.patient_id}&appointment=${a.appointment_id}&record=${done.diagnosis_id}`} className="underline">open in Medical records</a></span>
+                <span>{done.is_signed ? "✅" : "✍️"} Medical record{done.diagnosis_id ? ` #${done.diagnosis_id}` : ""} already written · {done.is_signed ? "signed" : "not signed yet"} · <a href={`/doctor/patients?patient=${a.patient_id}&appointment=${a.appointment_id}&record=${done.diagnosis_id}`} className="underline">open in Medical records</a></span>
               </div>
             ) : (
               <button key={a.appointment_id} onClick={() => pickAppointment(a)} className="flex w-full items-center justify-between rounded-lg border p-4 text-left text-sm hover:bg-neutral-50">

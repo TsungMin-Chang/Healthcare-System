@@ -17,26 +17,18 @@ import type { AppointmentRead, BookingOption, BookingOptionList, CareRequestRead
 import { BOOKING_HORIZON_END, DEMO_DATE, TODAY, addDays, ymd } from "@/mocks/data";
 import { CARE_TYPES, HOME_VISIT, HOSPITAL_ADDRESS, careLabel, isHomeVisit, isRemote } from "@/lib/modality";
 import type { Modality } from "@/lib/types";
-import { CLINIC_DAY, HALF_DAYS, type HalfDay, fmtDate, fmtTime } from "@/lib/time";
+import { HALF_DAYS, type HalfDay, fmtDate, fmtTime, windowLabel } from "@/lib/time";
 
 const hhmm = (iso: string) => fmtTime(iso);
-// Time window rules: Hospital and Home visit pick a half-day (Morning 08:30–13:30, Afternoon 13:30–17:00)
-// and may narrow it inside that half-day; Remote picks any time 08:30–17:00. Half-hour steps, at least
-// 30 minutes, and never in the past. Times come from drop-downs, so only legal times can be chosen.
-const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const halfHours = (a: string, b: string) => { const out: string[] = []; for (let m = toMin(a); m <= toMin(b); m += 30) out.push(hm(m)); return out; };
-/** Earliest start on `date`: the range's start, or the next half hour from now when the date is today. */
-const earliestOn = (date: string, start: string) => {
-  if (date !== TODAY) return start;
-  const now = toMin(fmtTime(new Date().toISOString()));
-  return hm(Math.max(toMin(start), Math.ceil(now / 30) * 30));
-};
-/** First day with a bookable time left: today until the day's last start time (16:30), otherwise tomorrow. */
-const firstBookableDay = () => {
-  const lastStart = hm(toMin(CLINIC_DAY.to) - 30);
-  return fmtTime(new Date().toISOString()) <= lastStart ? TODAY : ymd(addDays(new Date(`${TODAY}T12:00:00`), 1));
-};
+// Time windows (team update 20 Dec): every type of care books a whole window, morning 08:30–12:00 or
+// afternoon 13:30–17:00, the same for every doctor. Today, a home visit can't book a window that has
+// started; hospital and video visits can until the window ends (backend: window_started / window_full).
+const nowHHMM = () => fmtTime(new Date().toISOString());
+/** Can this window still be booked on `date` for this type of care? */
+const windowOpen = (h: HalfDay, date: string, home: boolean) =>
+  date !== TODAY || nowHHMM() < (home ? HALF_DAYS[h].from : HALF_DAYS[h].to);
+/** First day with a bookable window left: today until the afternoon window ends, otherwise tomorrow. */
+const firstBookableDay = () => (nowHHMM() < HALF_DAYS.Afternoon.to ? TODAY : ymd(addDays(new Date(`${TODAY}T12:00:00`), 1)));
 // The General department (GEN) is the general check-up / "not sure" department (outpatient).
 const GENERAL = "GEN";
 
@@ -62,8 +54,6 @@ export default function RequestPage() {
   const [modality, setModality] = useState<Modality>(HOME_VISIT);
   const [firstDay] = useState(firstBookableDay);
   const [date, setDate] = useState(() => (DEMO_DATE > firstDay ? DEMO_DATE : firstDay));
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
   const [half, setHalf] = useState<HalfDay | null>(null);
   const [specialty, setSpecialty] = useState("");
   const [specialties, setSpecialties] = useState<api.Specialty[]>([]);
@@ -86,27 +76,17 @@ export default function RequestPage() {
     api.getEmergencyContact().then((c) => setEmergencyPhone(c.phone)).catch(() => {});
   }, []);
 
-  // The allowed range for this type of care, and the legal start / end times in it.
-  const range = isRemote(modality) ? CLINIC_DAY : half ? HALF_DAYS[half] : null;
-  const fromOptions = range ? halfHours(earliestOn(date, range.from), range.to).slice(0, -1) : [];
-  const toOptions = range && from ? halfHours(from, range.to).slice(1) : [];
-  /** Fill the whole allowed range (or clear it if nothing is left today). */
-  const fill = (r: { from: string; to: string } | null, d: string) => {
-    const start = r ? earliestOn(d, r.from) : "";
-    if (!r || toMin(start) + 30 > toMin(r.to)) { setFrom(""); setTo(""); return; }
-    setFrom(start); setTo(r.to);
-  };
+  const home = isHomeVisit(modality);
+  const range = half ? HALF_DAYS[half] : null;
+  const anyOpen = (Object.keys(HALF_DAYS) as HalfDay[]).some((h) => windowOpen(h, date, home));
 
-  // PAT-002: the window must be inside the next 14 days; the times must be legal for the type of care.
-  // Red only for something wrong the user did (a date outside the allowed days, no times left in the
-  // chosen half-day). Not picked yet is not an error: Find options just stays grey until it's complete.
+  // PAT-002: the date must be inside the next 14 days. Red only for something wrong the user did (a date
+  // outside the allowed days); not picked yet is not an error: Find options just stays grey until complete.
   const dateError =
-    date < firstDay ? (date < TODAY ? "That date has already passed." : "No times are left today. Choose a later date.") :
+    date < firstDay ? (date < TODAY ? "That date has already passed." : "No windows are left today. Choose a later date.") :
     date > BOOKING_HORIZON_END ? `You can book up to 14 days ahead (until ${BOOKING_HORIZON_END}).` : "";
-  const timeError = !dateError && range && fromOptions.length === 0
-    ? `No ${half ? half.toLowerCase() : ""} times are left today. Choose ${half === "Morning" ? "the afternoon or " : ""}a later date.` : "";
-  const dateProblem = dateError || timeError;
-  const incomplete = !range || !fromOptions.includes(from) || !toOptions.includes(to);
+  const dateProblem = dateError;
+  const incomplete = !half || !windowOpen(half, date, home);
 
   const search = async () => {
     setLoading(true);
@@ -114,8 +94,8 @@ export default function RequestPage() {
       const req = await api.createCareRequest({
         patient_id: isPatient ? myPatientId : patientId,
         modality,
-        window_start: `${date}T${from}:00+08:00`,
-        window_end: `${date}T${to}:00+08:00`,
+        window_start: `${date}T${range!.from}:00+08:00`,   // the whole window (backend books windows)
+        window_end: `${date}T${range!.to}:00+08:00`,
         specialty_code: specialty || null,
         notes: notes || null,
       });
@@ -191,7 +171,8 @@ export default function RequestPage() {
         <div className="space-y-1 rounded-lg border p-4 text-sm">
           <div><b>Appointment</b> #{booked.appointment_id} · <StatusBadge value={apptStatus(booked.status)} /></div>
           <div><b>Doctor</b> {booked.doctor.full_name}</div>
-          <div><b>When</b> {fmtDate(booked.scheduled_start)} {hhmm(booked.scheduled_start)}–{hhmm(booked.scheduled_end)}</div>
+          <div><b>When</b> {fmtDate(booked.scheduled_start)} {booked.time_window ? windowLabel(booked.time_window) : `${hhmm(booked.scheduled_start)}–${hhmm(booked.scheduled_end)}`}
+            {booked.queue_number ? <> · queue <b>#{booked.queue_number}</b></> : isHomeVisit(booked.modality) ? <span className="text-muted-foreground"> · arrival time once the route is planned</span> : null}</div>
           <div><b>Type</b> {careLabel(booked.modality)}</div>
           {booked.patrol_car && !isPatient && <div><b>Patrol car</b> {booked.patrol_car.plate_number}</div>}
           {!isRemote(booked.modality) && <div><b>Where</b> {booked.modality === "Hospital" ? HOSPITAL_ADDRESS : booked.location.address}</div>}
@@ -231,7 +212,7 @@ export default function RequestPage() {
             {CARE_TYPES.map((t) => (
               <Button key={t.value} size="sm" variant={modality === t.value ? "default" : "outline"}
                 disabled={isRemote(t.value) && remoteLocked}
-                onClick={() => { setModality(t.value); setHalf(null); fill(isRemote(t.value) ? CLINIC_DAY : null, date); }}>
+                onClick={() => { setModality(t.value); if (half && !windowOpen(half, date, isHomeVisit(t.value))) setHalf(null); }}>
                 {t.icon} {t.label}
               </Button>
             ))}
@@ -252,33 +233,25 @@ export default function RequestPage() {
         </div>
         <label className="space-y-1">
           <span className="font-medium">Date</span>
-          <input type="date" min={firstDay} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateError ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); fill(range, e.target.value); }} />
+          <input type="date" min={firstDay} max={BOOKING_HORIZON_END} className={`w-full rounded-md border px-2 py-1.5 ${dateError ? "border-[var(--danger)]" : ""}`} value={date} onChange={(e) => { setDate(e.target.value); if (half && !windowOpen(half, e.target.value, home)) setHalf(null); }} />
           <span className="text-xs text-muted-foreground">You can book up to 14 days ahead.</span>
         </label>
         <div className="space-y-1">
           <span className="font-medium">Time window *</span>
-          {!isRemote(modality) && (
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(HALF_DAYS) as HalfDay[]).map((h) => (
-                <Button key={h} size="sm" variant={half === h ? "default" : "outline"} onClick={() => { setHalf(h); fill(HALF_DAYS[h], date); }}>
+          <div className="flex flex-wrap gap-2">
+            {(Object.keys(HALF_DAYS) as HalfDay[]).map((h) => {
+              const open = windowOpen(h, date, home);
+              return (
+                <Button key={h} size="sm" variant={half === h ? "default" : "outline"} disabled={!open} onClick={() => setHalf(h)}
+                  title={open ? undefined : home ? "Already started: home visits can't be booked for it" : "Already over"}>
                   {h === "Morning" ? "☀️" : "🌇"} {h} {HALF_DAYS[h].from}–{HALF_DAYS[h].to}
                 </Button>
-              ))}
-            </div>
-          )}
-          <div className="flex items-center gap-2">
-            <select className="rounded-md border px-2 py-1.5" value={from} disabled={!range} onChange={(e) => { setFrom(e.target.value); if (to <= e.target.value) setTo(hm(toMin(e.target.value) + 30)); }}>
-              <option value="">From…</option>
-              {fromOptions.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-            to
-            <select className="rounded-md border px-2 py-1.5" value={to} disabled={!range || !from} onChange={(e) => setTo(e.target.value)}>
-              <option value="">To…</option>
-              {toOptions.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
+              );
+            })}
           </div>
           <span className="text-xs text-muted-foreground">
-            {isRemote(modality) ? `Video visits: any time ${CLINIC_DAY.from}–${CLINIC_DAY.to}.` : "Choose a half-day, then narrow the times if you like (they stay inside that half-day)."}
+            {!anyOpen && !dateError ? (home ? "No windows left today for home visits. Choose a later date." : "No windows left today. Choose a later date.")
+              : "You book a window, not an exact time. You'll get a queue number; for home visits the doctor's arrival time comes once the car's route is planned."}
           </span>
         </div>
         <label className="space-y-1">

@@ -29,10 +29,21 @@ export type CoverageGapReport = S["CoverageGapReport"];
 
 export type CareRequestCreate = S["CareRequestCreate"];
 export type CareRequestRead = S["CareRequestRead"];
-export type BookingOptionList = S["BookingOptionList"];
-export type BookingOption = S["BookingOption"];
+// Time windows (team update 20 Dec, backend branch time-windows): fields added by hand until
+// docs/openapi.json is regenerated. All optional, so the current backend still type-checks.
+export type TimeWindow = "morning" | "afternoon";
+type DoctorBriefTW = S["DoctorBrief"] & { specialty_name?: string | null };
+export type BookingOption = Omit<S["BookingOption"], "doctor" | "slot"> & { doctor: DoctorBriefTW; slot: SlotRead };
+export type BookingOptionList = Omit<S["BookingOptionList"], "options"> & { options: BookingOption[] };
 export type AppointmentCreate = S["AppointmentCreate"];
-export type AppointmentRead = S["AppointmentRead"];
+export type AppointmentRead = Omit<S["AppointmentRead"], "doctor"> & {
+  doctor: DoctorBriefTW;
+  time_window?: TimeWindow | null;   // the booked window; null only for an urgent visit
+  queue_number?: number | null;      // place in the doctor's window queue; null = home visit not routed yet, or cancelled
+  now_serving?: number | null;       // lowest number still waiting in the same doctor's window
+  eta?: string | null;               // home visits: planned arrival on the car's active route
+  has_diagnosis?: boolean;           // a medical record exists for this visit
+};
 export type AppointmentUpdate = S["AppointmentUpdate"];
 export type GraphNeighborhood = S["GraphNeighborhood"];
 export type GraphEntityType = S["GraphEntityType"];
@@ -98,7 +109,7 @@ export type NotificationRead = S["NotificationRead"];
 export type NotificationUpdate = S["NotificationUpdate"];
 export type NotificationResponse = S["NotificationResponse"];
 export type PlanChangeRead = S["PlanChangeRead"];
-export type SlotRead = S["SlotRead"];
+export type SlotRead = S["SlotRead"] & { time_window?: TimeWindow | null; capacity?: number | null; booked?: number | null };
 
 // Setup forms, patient details, unsigned records, road reports (ADM-002, SD-001, PAT-001, DM-005, RT-002)
 export type PatientUpdate = S["PatientUpdate"];

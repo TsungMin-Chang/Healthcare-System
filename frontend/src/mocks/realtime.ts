@@ -514,9 +514,12 @@ export function getAppointmentAlternatives(appointment_id: number): BookingOptio
   const time = v ? hhmm(v.scheduled_start) : "10:00";
   const home = isHomeVisit(v?.modality);
   const nextDay = tpe(ms(at("00:00", day)) + 86_400_000).slice(0, 10);
-  const slot = (slot_id: number, doctor_id: number, starts_at: string): SlotRead => ({
-    slot_id, doctor_id, starts_at, ends_at: addMin(starts_at, 30), slot_type: "regular", setting: home ? "home_visit" : "hospital", patrol_car_id: home ? 2 : null, is_free: true,
-  });
+  // Time windows: alternatives are whole-window slots too.
+  const slot = (slot_id: number, doctor_id: number, starts_at: string): SlotRead => {
+    const d = starts_at.slice(0, 10), w = starts_at.slice(11, 16) < "13:30" ? "morning" as const : "afternoon" as const;
+    const [a, b] = w === "morning" ? ["08:30", "12:00"] : ["13:30", "17:00"];
+    return { slot_id, doctor_id, starts_at: `${d}T${a}:00+08:00`, ends_at: `${d}T${b}:00+08:00`, slot_type: "regular", setting: home ? "home_visit" : "hospital", patrol_car_id: home ? 2 : null, is_free: true, time_window: w };
+  };
   const keep = v?.doctor_id ?? 1;
   const other = keep === 3 ? 1 : 3;
   const options: BookingOption[] = [

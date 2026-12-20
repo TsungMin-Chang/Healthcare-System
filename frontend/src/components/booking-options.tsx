@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StatusBadge } from "@/components/status-badge";
 import type { BookingOption, BookingOptionList } from "@/lib/types";
-import { fmtDay, fmtTime, halfDayOf, tpeDate } from "@/lib/time";
+import { fmtDay, fmtTime, halfDayOf, tpeDate, windowLabel } from "@/lib/time";
 
 export type OptionGroup = {
   key: string;
@@ -21,13 +21,19 @@ export type OptionGroup = {
 };
 
 const shiftOf = (iso: string) => halfDayOf(iso);
+const isHomeSlot = (o: BookingOption) => o.slot.setting === "home_visit" || !!o.patrol_car;
+/** A whole-window slot (time windows): one per doctor and window, no exact times to pick. */
+const isWindowSlot = (o: BookingOption) =>
+  !!o.slot.time_window || new Date(o.slot.ends_at).getTime() - new Date(o.slot.starts_at).getTime() > 60 * 60 * 1000;
 
 /** Group slot-level options into doctor + date + half-day rows. */
 export function groupOptions(options: BookingOption[], maxAlternatives = 3) {
   const groups = new Map<string, OptionGroup>();
   const now = Date.now();
-  // Only times that haven't started yet (the backend's alternatives can include past slots).
-  for (const o of options.filter((x) => new Date(x.slot.starts_at).getTime() > now)) {
+  // Only what can still be booked: home visits before their window starts, hospital and video until it ends.
+  const bookable = (x: BookingOption) =>
+    new Date(isHomeSlot(x) ? x.slot.starts_at : x.slot.ends_at).getTime() > now;
+  for (const o of options.filter(bookable)) {
     const date = tpeDate(o.slot.starts_at);
     const shift = shiftOf(o.slot.starts_at);
     const key = `${o.doctor.doctor_id}|${date}|${shift}`;
@@ -45,7 +51,9 @@ export function groupOptions(options: BookingOption[], maxAlternatives = 3) {
   return { best, others };
 }
 
-const range = (g: OptionGroup) => `${fmtTime(g.options[0].slot.starts_at)}–${fmtTime(g.options[g.options.length - 1].slot.ends_at)}`;
+const range = (g: OptionGroup) => isWindowSlot(g.options[0])
+  ? windowLabel(g.options[0].slot.time_window ?? (g.shift === "Morning" ? "morning" : "afternoon"))
+  : `${fmtTime(g.options[0].slot.starts_at)}–${fmtTime(g.options[g.options.length - 1].slot.ends_at)}`;
 
 export function BookingOptionsList({
   result, onBook, taken = [], busy = false, showCar = false, onHover, confirmLabel = "Book", maxAlternatives = 3,
@@ -89,7 +97,7 @@ export function BookingOptionsList({
           <span className="block text-xs text-muted-foreground">{g.doctor.specialty_code}{g.previousDoctor && " · ⭐ seen you before"}</span>
         </span>
         <span className="min-w-28">{fmtDay(`${g.date}T12:00:00+08:00`)}</span>
-        <span className="min-w-40">{g.shift === "Morning" ? "☀️" : "🌇"} {g.shift} {range(g)}</span>
+        <span className="min-w-48">{g.shift === "Morning" ? "☀️" : "🌇"} {isWindowSlot(g.options[0]) ? range(g) : `${g.shift} ${range(g)}`}</span>
         <span className="ml-auto">
           {allTaken ? <span className="text-xs text-[var(--danger)]">Just taken</span>
             : <Button size="sm" disabled={busy} onClick={() => openGroup(g)}>{confirmLabel}</Button>}
@@ -98,7 +106,6 @@ export function BookingOptionsList({
     );
   };
 
-  const free = [...best, ...others].reduce((n, g) => n + g.options.length, 0);
   return (
     <div className="space-y-2 text-sm">
       {result.no_match_reason && <p className="text-[var(--danger)]">{result.no_match_reason}</p>}
@@ -111,7 +118,7 @@ export function BookingOptionsList({
       )}
       {best.length + others.length === 0 && !result.no_match_reason && <p className="text-muted-foreground">No free times found. Try another date or time.</p>}
       <p className="text-xs text-muted-foreground">
-        {best.length + others.length} choices ({free} free 30-minute slots) · ✅ as requested · 🕒 other time
+        {best.length + others.length} choices · ✅ as requested · 🕒 other time
         {result.graph_may_be_stale && <> · <StatusBadge value="stale" label="graph may be out of date" /></>}
       </p>
 
@@ -121,8 +128,16 @@ export function BookingOptionsList({
             <>
               <DialogHeader>
                 <DialogTitle>{open.doctor.full_name}</DialogTitle>
-                <DialogDescription>{fmtDay(`${open.date}T12:00:00+08:00`)} · {open.shift} · pick a 30-minute time</DialogDescription>
+                <DialogDescription>{fmtDay(`${open.date}T12:00:00+08:00`)} · {isWindowSlot(open.options[0]) ? "confirm this time window" : `${open.shift} · pick a 30-minute time`}</DialogDescription>
               </DialogHeader>
+              {isWindowSlot(open.options[0]) ? (
+                <div className="space-y-1 rounded-md border bg-[var(--muted)] p-3">
+                  <div className="font-semibold">{open.shift === "Morning" ? "☀️" : "🌇"} {range(open)}</div>
+                  {open.doctor.specialty_name && <div className="text-muted-foreground">{open.doctor.specialty_name}</div>}
+                  {showCar && open.options[0].patrol_car && <div className="text-xs text-muted-foreground">🚑 {open.options[0].patrol_car.plate_number}</div>}
+                  <div className="text-xs text-muted-foreground">You get a queue number when you book.{isHomeSlot(open.options[0]) ? " The doctor's arrival time follows once the car's route is planned." : ""}</div>
+                </div>
+              ) : (
               <div className="grid grid-cols-2 gap-2">
                 {open.options.map((o) => {
                   const isTaken = taken.includes(o.option_id);
@@ -140,9 +155,10 @@ export function BookingOptionsList({
                   );
                 })}
               </div>
+              )}
               <DialogFooter>
                 <Button variant="outline" onClick={() => setOpen(null)}>Close</Button>
-                <Button disabled={!pick || busy} onClick={confirm}>{busy ? "Saving…" : `Confirm ${pick ? fmtTime(open.options.find((o) => o.option_id === pick)!.slot.starts_at) : ""}`}</Button>
+                <Button disabled={!pick || busy} onClick={confirm}>{busy ? "Saving…" : isWindowSlot(open.options[0]) ? `Confirm ${open.shift.toLowerCase()}` : `Confirm ${pick ? fmtTime(open.options.find((o) => o.option_id === pick)!.slot.starts_at) : ""}`}</Button>
               </DialogFooter>
             </>
           )}

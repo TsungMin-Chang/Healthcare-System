@@ -118,10 +118,15 @@ export function getBookingOptions(request_id: number): BookingOptionList {
 function buildOptions(request_id: number): BookingOptionList {
   const visit = isHomeVisit(lastRequest?.modality ?? "Offline"); // only home visits need a car
   const day = lastRequest?.window_start.slice(0, 10) ?? DEMO_DATE;
-  const slot = (slot_id: number, doctor_id: number, hhmm: string) => ({
-    slot_id, doctor_id, starts_at: `${day}T${hhmm}:00+08:00`,
-    ends_at: `${day}T${hhmm.slice(0, 2)}:30:00+08:00`, slot_type: "regular" as const, is_free: true,
-  });
+  // Time windows: one slot per doctor and window (morning 08:30–12:00, afternoon 13:30–17:00).
+  const slot = (slot_id: number, doctor_id: number, hhmm: string) => {
+    const w = hhmm < "13:30" ? "morning" as const : "afternoon" as const;
+    const [a, b] = w === "morning" ? ["08:30", "12:00"] : ["13:30", "17:00"];
+    return {
+      slot_id, doctor_id, starts_at: `${day}T${a}:00+08:00`, ends_at: `${day}T${b}:00+08:00`, slot_type: "regular" as const, is_free: true,
+      setting: visit ? "home_visit" as const : "hospital" as const, time_window: w, capacity: visit ? 5 : 10, booked: 2,
+    };
+  };
   return {
     graph_may_be_stale: false, stale_entities: [], request_id, appointment_id: null, no_match_reason: null,
     options: [
@@ -144,6 +149,7 @@ export function bookAppointment(body: AppointmentCreate): AppointmentRead {
     location: locById(req?.location_id ?? 1), slot_id: body.slot_id, care_request_id: body.care_request_id,
     modality: req?.modality ?? "Offline", scheduled_start: slot?.starts_at ?? `${DEMO_DATE}T10:00:00+08:00`, scheduled_end: slot?.ends_at ?? `${DEMO_DATE}T10:30:00+08:00`,
     triage_level: null, status: "confirmed", updated_at: now(),
+    time_window: slot?.time_window ?? null, queue_number: isHomeVisit(req?.modality ?? "Offline") ? null : 3, now_serving: 1, eta: null, has_diagnosis: false,
     // v3: remote appointments get a video-call link from the hospital system (PAT-002)
     video_link: (req?.modality ?? "Offline") === "Remote" ? fakeMeetLink() : null,
   } as AppointmentRead;
@@ -363,7 +369,34 @@ export function decideDestruction(request_id: number, status: "approved" | "reje
 export const listDestructionLogs = (): Page<DestructionLogRead> => page(destructionLogs);
 
 // ---------- Appointments ----------
-export function listAppointments(q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality }): Page<AppointmentRead> {
+/** Like the time-windows backend: each visit gets its window (scheduled_* = the window's bounds), a queue
+ *  number per doctor and window (home visits: route order = the original visit time), now_serving and,
+ *  for home visits, the ETA (the original visit time). Queue order: morning first, then by number. */
+function withWindows(rows: AppointmentRead[]): AppointmentRead[] {
+  const out = rows.map((a) => {
+    if (a.time_window) return a;
+    const start = a.scheduled_start.slice(11, 16), day = a.scheduled_start.slice(0, 10);
+    const w = start < "13:30" ? "morning" as const : "afternoon" as const;
+    const [s, e] = w === "morning" ? ["08:30", "12:00"] : ["13:30", "17:00"];
+    return { ...a, time_window: w, scheduled_start: `${day}T${s}:00+08:00`, scheduled_end: `${day}T${e}:00+08:00`,
+      eta: isHomeVisit(a.modality) ? a.scheduled_start : null, has_diagnosis: false, _t: a.scheduled_start } as AppointmentRead & { _t: string };
+  });
+  const live = (a: AppointmentRead) => a.status === "requested" || a.status === "confirmed" || a.status === "done";
+  const key = (a: AppointmentRead) => `${a.doctor.doctor_id}|${a.scheduled_start}`;
+  const groups = new Map<string, (AppointmentRead & { _t?: string })[]>();
+  for (const a of out) if (live(a)) groups.set(key(a), [...(groups.get(key(a)) ?? []), a]);
+  for (const g of groups.values()) {
+    g.sort((x, y) => (x._t ?? "").localeCompare(y._t ?? ""));
+    g.forEach((a, i) => { a.queue_number = i + 1; });
+    const waiting = g.filter((a) => a.status !== "done").map((a) => a.queue_number!);
+    g.forEach((a) => { a.now_serving = waiting.length ? Math.min(...waiting) : null; });
+  }
+  for (const a of out) if (!live(a)) { a.queue_number = null; a.now_serving = null; }
+  return out.map(({ _t, ...a }: AppointmentRead & { _t?: string }) => { void _t; return a as AppointmentRead; })
+    .sort((x, y) => x.scheduled_start.localeCompare(y.scheduled_start) || (x.queue_number ?? 99) - (y.queue_number ?? 99));
+}
+
+export function listAppointments(q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; hide_cancelled?: boolean }): Page<AppointmentRead> {
   const appt = (appointment_id: number, patient_id: number, start: string, end: string, modality: Modality = "Remote"): AppointmentRead => ({
     appointment_id, patient_id, doctor: doctorBrief(1), patrol_car: null, crew: [],
     location: patients.find((p) => p.patient_id === patient_id)!.primary_location!.location,
@@ -385,9 +418,10 @@ export function listAppointments(q: { date?: string; doctor_id?: number; patient
     appt(114, 4, "10:30", "11:00", "Offline"),
     appt(110, 1, "15:30", "16:00"), appt(111, 2, "16:00", "16:30"), appt(112, 3, "16:30", "17:00"), // after his 15:00 home visit
   ];
-  return page([...all, ...extraAppts]
+  return page(withWindows([...all, ...extraAppts]
     .map((a) => ({ ...a, ...(apptChanges.get(a.appointment_id) ?? {}) }) as AppointmentRead)
-    .filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id)));
+    .filter((a) => (!q.modality || a.modality === q.modality) && (!q.patient_id || a.patient_id === q.patient_id))
+    .filter((a) => !q.hide_cancelled || (a.status !== "cancelled" && a.status !== "rescheduled"))));
 }
 
 // Cancel / reschedule (story 23): remembered for this browser session.

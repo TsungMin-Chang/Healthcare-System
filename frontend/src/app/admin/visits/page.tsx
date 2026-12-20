@@ -9,7 +9,7 @@ import * as api from "@/lib/api";
 import { CARE_TYPES, careLabel, isHomeVisit } from "@/lib/modality";
 import type { AppointmentRead, AreaRead, Modality, PatientRead } from "@/lib/types";
 import { BOOKING_HORIZON_END, DEMO_DATE, TODAY } from "@/mocks/data";
-import { fmtTime } from "@/lib/time";
+import { fmtTime, windowLabel } from "@/lib/time";
 
 const hhmm = (iso: string) => fmtTime(iso);
 
@@ -77,7 +77,7 @@ export default function DayVisitsPage() {
           {shown.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-muted-foreground">No visits.</td></tr>}
           {shown.map((r) => (
             <tr key={r.appointment_id} className="border-b align-top">
-              <td className="py-2 font-medium">{hhmm(r.scheduled_start)}–{hhmm(r.scheduled_end)}</td>
+              <td className="py-2 font-medium">{r.time_window ? <>{windowLabel(r.time_window)}{r.queue_number ? ` · #${r.queue_number}` : ""}</> : `${hhmm(r.scheduled_start)}–${hhmm(r.scheduled_end)}`}</td>
               <td>
                 {careLabel(r.modality)}
                 {r.modality === "Remote" && r.video_link && isActive(r) && (

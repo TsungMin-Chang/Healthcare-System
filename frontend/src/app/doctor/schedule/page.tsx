@@ -52,7 +52,13 @@ export default function SchedulePage() {
   useEffect(() => { api.listPatients().then((p) => setPatients(p.items)).catch(() => {}); }, []);
   const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
 
-  const visitOf = (s: SlotRead) => visits.find((a) => a.slot_id === s.slot_id) ?? visits.find((a) => ms(a.scheduled_start) < ms(s.ends_at) && ms(s.starts_at) < ms(a.scheduled_end));
+  // A window slot holds several patients (time windows); an old 30-minute slot holds one.
+  const visitsIn = (s: SlotRead) => {
+    const bySlot = visits.filter((a) => a.slot_id === s.slot_id);
+    const list = bySlot.length ? bySlot : visits.filter((a) => ms(a.scheduled_start) < ms(s.ends_at) && ms(s.starts_at) < ms(a.scheduled_end));
+    return [...list].sort((x, y) => (x.queue_number ?? 99) - (y.queue_number ?? 99));
+  };
+  const who = (a: AppointmentRead) => names[a.patient_id] || patients.find((p) => p.patient_id === a.patient_id)?.full_name;
   const windowOf = (s: SlotRead) => windows.find((w) => ms(w.starts_at) < ms(s.ends_at) && ms(s.starts_at) < ms(w.ends_at));
 
   async function markOff(starts_at: string, ends_at: string) {
@@ -108,16 +114,18 @@ export default function SchedulePage() {
                       <span className="text-xs text-muted-foreground">{s.setting === "home_visit" ? `🚑 home visits${s.patrol_car_id ? ` · car #${s.patrol_car_id}` : ""}` : "🏥 hospital / video"}</span>
                       <div className="text-xs">
                         {w ? <span className="font-medium text-[var(--danger)]">⛔ Unavailable · {w.reason}</span>
-                          : s.is_free ? <span className="text-[var(--success)]">✓ free</span>
-                          : (() => {
-                            const v = visitOf(s);
-                            return v
-                              ? (() => {
-                                const n = names[v.patient_id] || patients.find((p) => p.patient_id === v.patient_id)?.full_name;
-                                return <span className="font-medium">📅 Patient {n ? `${n} · ` : ""}patient #{v.patient_id} · appt #{v.appointment_id}</span>;
-                              })()
-                              : <span className="font-medium">📅 booked</span>;
-                          })()}
+                          : s.is_free && visitsIn(s).length === 0 ? <span className="text-[var(--success)]">✓ free</span>
+                          : visitsIn(s).length === 0 ? <span className="font-medium">📅 booked</span>
+                          : (
+                            <ul className="space-y-0.5">
+                              {visitsIn(s).map((v) => (
+                                <li key={v.appointment_id} className="font-medium">
+                                  📅 {v.queue_number ? `#${v.queue_number} · ` : ""}Patient {who(v) ? `${who(v)} · ` : ""}patient #{v.patient_id} · appt #{v.appointment_id}
+                                </li>
+                              ))}
+                              {!s.is_free && <li className="text-muted-foreground">window full</li>}
+                            </ul>
+                          )}
                       </div>
                     </div>
                     {ms(s.ends_at) <= Date.now() ? (

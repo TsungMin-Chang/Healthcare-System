@@ -22,8 +22,12 @@ export const tpeDate = (iso: string) => fmtDate(iso);
 export const fmtDay = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }) : "–";
 
-/** Half-day sessions (Tria's staff schedule): morning sessions end by 13:30, afternoon ones start at 13:30. */
-export const HALF_DAYS = { Morning: { from: "08:30", to: "13:30" }, Afternoon: { from: "13:30", to: "17:00" } } as const;
+/** Booking time windows (team update 20 Dec): the same for every doctor. A slot or visit belongs to the
+ *  afternoon when it starts at 13:30 or later (backend `window_of_start`). */
+export const HALF_DAYS = { Morning: { from: "08:30", to: "12:00" }, Afternoon: { from: "13:30", to: "17:00" } } as const;
+/** "Morning (08:30–12:00)" for the backend's "morning" / "afternoon". */
+export const windowLabel = (w?: string | null) =>
+  w === "morning" ? `Morning (${HALF_DAYS.Morning.from}–${HALF_DAYS.Morning.to})` : w === "afternoon" ? `Afternoon (${HALF_DAYS.Afternoon.from}–${HALF_DAYS.Afternoon.to})` : "";
 export type HalfDay = keyof typeof HALF_DAYS;
 /** Remote (video) visits can be booked across the whole clinic day. */
 export const CLINIC_DAY = { from: "08:30", to: "17:00" } as const;

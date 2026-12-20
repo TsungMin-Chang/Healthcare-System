@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/api";
-import { fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
+import { ApiError } from "@/lib/api";
+import { HALF_DAYS, fmtDateTime, fmtTime, tpeIso } from "@/lib/time";
 import type {
   AreaRead, CarEquipmentRead, CrewAssignmentRead, CrewMemberRead, DoctorAvailabilityRead, DoctorRead, EquipmentRead,
   PatientRead, PatrolCarRead, PatrolScheduleRead, UnsignedDiagnosis,
@@ -28,7 +29,8 @@ export function DoctorsSetup() {
   const [cars, setCars] = useState<PatrolCarRead[]>([]);
   const [sel, setSel] = useState<number | null>(null);
   const [hours, setHours] = useState<DoctorAvailabilityRead[]>([]);
-  const [f, setF] = useState({ day: 1, start: "09:00", end: "12:00", setting: "hospital" as "hospital" | "home_visit", car: "" as number | "" });
+  // Normal hours are whole booking windows (team update 20 Dec); free times only for on-call hours.
+  const [f, setF] = useState({ day: 1, kind: "morning" as "morning" | "afternoon" | "oncall", start: "17:00", end: "23:59", setting: "hospital" as "hospital" | "home_visit", car: "" as number | "" });
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -40,15 +42,37 @@ export function DoctorsSetup() {
   useEffect(() => { load(); }, [load]);
   const plate = (id?: number | null) => cars.find((c) => c.patrol_car_id === id)?.plate_number ?? `car #${id}`;
 
-  const missing = f.end <= f.start ? "The end must be after the start." : f.setting === "home_visit" && !f.car ? "Home-visit hours need the car the doctor rides in." : null;
+  const onCall = f.kind === "oncall";
+  const win = onCall ? null : HALF_DAYS[f.kind === "morning" ? "Morning" : "Afternoon"];
+  const setting = onCall ? "hospital" : f.setting; // on-call doctors are at the hospital
+  const missing = onCall && f.end <= f.start ? "The end must be after the start." : setting === "home_visit" && !f.car ? "Home-visit hours need the car the doctor rides in." : null;
   async function add() {
     setBusy(true);
     try {
-      await api.addAvailability(sel!, { day_of_week: f.day, start_time: `${f.start}:00`, end_time: `${f.end}:00`, slot_type: "regular", setting: f.setting, patrol_car_id: f.setting === "home_visit" ? Number(f.car) : null });
-      toast.success("Hours added. Free slots for the next 14 days follow from them.");
+      await api.addAvailability(sel!, {
+        day_of_week: f.day,
+        start_time: `${win ? win.from : f.start}:00`, end_time: `${win ? win.to : f.end}:00`,
+        slot_type: onCall ? "emergency" : "regular", setting, patrol_car_id: setting === "home_visit" ? Number(f.car) : null,
+      });
+      toast.success("Hours added. Slots for the next 14 days follow from them.");
       await load();
-    } catch (e) { err(e); } finally { setBusy(false); }
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : undefined;
+      toast.error(
+        code === "invalid_value" ? "Normal hours must be a whole window: morning 08:30–12:00 or afternoon 13:30–17:00."
+        : code === "availability_overlap" ? "These hours overlap this doctor's other hours on that day."
+        : (e as Error).message,
+      );
+    } finally { setBusy(false); }
   }
+  /** "Morning", "Afternoon" or "On call 17:00–23:59" for a weekly-hours row. */
+  const hoursLabel = (h: DoctorAvailabilityRead) => {
+    const a = hm(h.start_time), b = hm(h.end_time);
+    if (h.slot_type === "emergency") return `On call ${a}–${b}`;
+    if (a === HALF_DAYS.Morning.from && b === HALF_DAYS.Morning.to) return `Morning (${a}–${b})`;
+    if (a === HALF_DAYS.Afternoon.from && b === HALF_DAYS.Afternoon.to) return `Afternoon (${a}–${b})`;
+    return `${a}–${b}`;
+  };
   async function remove(h: DoctorAvailabilityRead) {
     if (!window.confirm(`Remove ${DAYS[h.day_of_week]} ${hm(h.start_time)}–${hm(h.end_time)}? Future free slots are regenerated; booked visits stay.`)) return;
     try { await api.deleteAvailability(h.doctor_id, h.availability_id); toast.success("Removed"); await load(); } catch (e) { err(e); }
@@ -71,7 +95,7 @@ export function DoctorsSetup() {
           {hours.length === 0 && <p className="text-muted-foreground">No weekly hours yet.</p>}
           {hours.map((h) => (
             <div key={h.availability_id} className="flex items-center justify-between border-b py-1">
-              <span><b className="inline-block w-10">{DAYS[h.day_of_week]}</b> {hm(h.start_time)}–{hm(h.end_time)} · {h.setting === "home_visit" ? `🚑 home visits in ${plate(h.patrol_car_id)}` : "🏥 hospital / video"}</span>
+              <span><b className="inline-block w-10">{DAYS[h.day_of_week]}</b> {hoursLabel(h)} · {h.slot_type === "emergency" ? "🚨 emergencies only (not bookable)" : h.setting === "home_visit" ? `🚑 home visits in ${plate(h.patrol_car_id)}` : "🏥 hospital / video"}</span>
               <Button size="sm" variant="ghost" onClick={() => remove(h)}>Remove</Button>
             </div>
           ))}
@@ -79,13 +103,24 @@ export function DoctorsSetup() {
             <div className="font-medium">Add hours</div>
             <div className="flex flex-wrap items-end gap-2">
               <select className={input} value={f.day} onChange={(e) => setF({ ...f, day: Number(e.target.value) })}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
-              <input type="time" className={input} value={f.start} onChange={(e) => setF({ ...f, start: e.target.value })} />
-              <span className="pb-2">–</span>
-              <input type="time" className={input} value={f.end} onChange={(e) => setF({ ...f, end: e.target.value })} />
-              <select className={input} value={f.setting} onChange={(e) => setF({ ...f, setting: e.target.value as typeof f.setting, car: "" })}>
-                <option value="hospital">🏥 Hospital / video</option><option value="home_visit">🚑 Home visits</option>
+              <select className={input} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as typeof f.kind, car: "" })}>
+                <option value="morning">☀️ Morning {HALF_DAYS.Morning.from}–{HALF_DAYS.Morning.to}</option>
+                <option value="afternoon">🌇 Afternoon {HALF_DAYS.Afternoon.from}–{HALF_DAYS.Afternoon.to}</option>
+                <option value="oncall">🚨 On call (emergencies)</option>
               </select>
-              {f.setting === "home_visit" && (
+              {onCall && (
+                <>
+                  <input type="time" className={input} value={f.start} onChange={(e) => setF({ ...f, start: e.target.value })} />
+                  <span className="pb-2">–</span>
+                  <input type="time" className={input} value={f.end} onChange={(e) => setF({ ...f, end: e.target.value })} />
+                </>
+              )}
+              {!onCall && (
+                <select className={input} value={f.setting} onChange={(e) => setF({ ...f, setting: e.target.value as typeof f.setting, car: "" })}>
+                  <option value="hospital">🏥 Hospital / video</option><option value="home_visit">🚑 Home visits</option>
+                </select>
+              )}
+              {setting === "home_visit" && (
                 <select className={input} value={f.car} onChange={(e) => setF({ ...f, car: e.target.value ? Number(e.target.value) : "" })}>
                   <option value="">Rides in car…</option>
                   {cars.map((c) => <option key={c.patrol_car_id} value={c.patrol_car_id}>{c.plate_number}</option>)}
@@ -94,7 +129,7 @@ export function DoctorsSetup() {
             </div>
             {missing && <p className="text-xs text-[var(--warning)]">{missing}</p>}
             <Button size="sm" disabled={busy || !!missing} onClick={add}>Add hours</Button>
-            <p className="text-xs text-muted-foreground">A car carries one doctor at a time; a clash is refused.</p>
+            <p className="text-xs text-muted-foreground">Normal hours are a whole window. On-call hours are for emergencies only (patients can&apos;t book them) and are at the hospital. A car carries one doctor at a time; a clash is refused.</p>
           </div>
         </section>
       )}

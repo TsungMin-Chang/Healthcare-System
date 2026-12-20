@@ -25,6 +25,12 @@ import type {
 
 export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK !== "false";
 
+/** Plain-language messages for backend error codes the user can run into while booking. */
+const FRIENDLY: Record<string, string> = {
+  window_full: "This time window is full. Please choose another one.",
+  window_started: "Home visits for this window can no longer be booked. Please choose a later window.",
+};
+
 /** Error in the backend's RFC 9457 "problem details" format. */
 export class ApiError extends Error {
   constructor(public status: number, public code: string | undefined, detail: string) {
@@ -65,7 +71,7 @@ async function call<T>(
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- not a component, no router here
       window.location.href = "/login";
     }
-    throw new ApiError(res.status, p.code, p.detail ?? p.title ?? `HTTP ${res.status}`);
+    throw new ApiError(res.status, p.code, FRIENDLY[p.code as string] ?? p.detail ?? p.title ?? `HTTP ${res.status}`);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -225,7 +231,7 @@ export const createDoctor = (body: DoctorCreate) => call<DoctorRead>("/doctors",
 export const createCrewMember = (body: CrewMemberCreate) => call<CrewMemberRead>("/crew-members", { method: "POST", body, mock: () => mock.createCrewMember(body) });
 
 // ---------- Appointments ----------
-export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; limit?: number }) =>
+export const listAppointments = (q: { date?: string; doctor_id?: number; patient_id?: number; patrol_car_id?: number; modality?: Modality; limit?: number; hide_cancelled?: boolean }) =>
   call<Page<AppointmentRead>>("/appointments", { query: q, mock: () => mock.listAppointments(q) });
 /** Cancel ({status: "cancelled"}) or reschedule ({slot_id, doctor_id, patrol_car_id} from an alternative). Reschedule returns the new appointment. */
 export const updateAppointment = (appointment_id: number, body: AppointmentUpdate) =>
