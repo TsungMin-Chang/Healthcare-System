@@ -294,9 +294,9 @@ export function UnsignedList({ doctorId, compact = false, reloadKey = 0, onOpen 
   const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
   const doctor = (id: number) => doctors.find((d) => d.doctor_id === id)?.full_name ?? `Doctor #${id}`;
   const overdue = rows.filter((r) => r.overdue).length;
-  if (compact && rows.length === 0 && !overdueOnly) return null;
+  // Always shown (also when empty), so the doctor sees there is nothing to sign and can use "overdue only".
   return (
-    <section className={`space-y-2 rounded-lg border p-3 text-sm ${overdue ? "border-[var(--danger)]" : ""}`}>
+    <section className={`space-y-2 rounded-lg border text-sm ${compact ? "p-2" : "p-3"} ${overdue ? "border-[var(--danger)]" : ""}`}>
       <div className="flex flex-wrap items-center gap-2">
         <b>✍️ Not signed yet: {rows.length}</b>
         {overdue > 0 && <StatusBadge value="mismatch" label={`${overdue} over 24 h`} />}
