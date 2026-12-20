@@ -83,7 +83,8 @@ export default function PatientTimelinePage() {
   return (
     <div className="max-w-4xl space-y-5">
       <h1 className="text-2xl font-semibold">Medical records</h1>
-      <UnsignedList doctorId={user?.doctor_id ?? 1} compact reloadKey={changes} />
+      <UnsignedList doctorId={user?.doctor_id ?? 1} compact reloadKey={changes}
+        onOpen={(pid, rid) => { setFromAppt(null); setModality(""); setStatus(""); setPatientId(pid); setOnlyRecord(rid); }} />
 
       {/* search */}
       <form className="flex flex-wrap items-end gap-2 rounded-lg border bg-[var(--muted)] p-3 text-sm" onSubmit={(e) => { e.preventDefault(); search(); }}>
@@ -125,6 +126,7 @@ export default function PatientTimelinePage() {
             <option value="past">Past</option>
           </select>
         </label>
+        <Button variant="outline" disabled={!patientId} onClick={() => { setOnlyRecord(null); load(); }}>Search</Button>
       </div>
 
       {p && (

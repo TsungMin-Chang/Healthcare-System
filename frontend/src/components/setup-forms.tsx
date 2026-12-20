@@ -277,7 +277,10 @@ export function CrewSetup() {
 // =====================================================================================
 // DM-005: records not signed yet (doctor: their own; admin: everyone's)
 // =====================================================================================
-export function UnsignedList({ doctorId, compact = false, reloadKey = 0 }: { doctorId?: number; compact?: boolean; reloadKey?: number }) {
+export function UnsignedList({ doctorId, compact = false, reloadKey = 0, onOpen }: {
+  doctorId?: number; compact?: boolean; reloadKey?: number;
+  onOpen?: (patient_id: number, diagnosis_id: number) => void; // doctor: open the record to sign it
+}) {
   const [rows, setRows] = useState<UnsignedDiagnosis[]>([]);
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [patients, setPatients] = useState<PatientRead[]>([]);
@@ -291,7 +294,7 @@ export function UnsignedList({ doctorId, compact = false, reloadKey = 0 }: { doc
   const name = (id: number) => patients.find((p) => p.patient_id === id)?.full_name ?? `Patient #${id}`;
   const doctor = (id: number) => doctors.find((d) => d.doctor_id === id)?.full_name ?? `Doctor #${id}`;
   const overdue = rows.filter((r) => r.overdue).length;
-  if (compact && rows.length === 0) return null;
+  if (compact && rows.length === 0 && !overdueOnly) return null;
   return (
     <section className={`space-y-2 rounded-lg border p-3 text-sm ${overdue ? "border-[var(--danger)]" : ""}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -299,22 +302,23 @@ export function UnsignedList({ doctorId, compact = false, reloadKey = 0 }: { doc
         {overdue > 0 && <StatusBadge value="mismatch" label={`${overdue} over 24 h`} />}
         <label className="ml-auto flex items-center gap-1 text-xs"><input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} /> overdue only</label>
       </div>
-      {rows.length === 0 ? <p className="text-muted-foreground">Nothing to sign. ✅</p> : (
+      {rows.length === 0 ? <p className="text-muted-foreground">{overdueOnly ? "No overdue records. ✅" : "Nothing to sign. ✅"}</p> : (
       <table className="w-full">
         <thead className="border-b text-left text-xs text-muted-foreground">
-          <tr><th className="py-1">Record</th><th>Patient</th>{!doctorId && <th>Doctor</th>}<th>Created</th><th>Status</th></tr>
+          <tr><th className="py-1">Medical record</th><th>Patient</th>{!doctorId && <th>Doctor</th>}<th>Created</th><th>Status</th>{onOpen && <th />}</tr>
         </thead>
         <tbody>{rows.map((r) => (
           <tr key={r.diagnosis_id} className="border-b">
-            <td className="py-1">Record #{r.diagnosis_id}</td><td>{name(r.patient_id)}</td>
+            <td className="py-1">Medical record #{r.diagnosis_id}</td><td>{name(r.patient_id)} <span className="text-xs text-muted-foreground">#{r.patient_id}</span></td>
             {!doctorId && <td>{doctor(r.doctor_id)}</td>}
             <td>{Math.round(r.hours_unsigned)} h ago</td>
             <td>{r.overdue ? <StatusBadge value="mismatch" label="overdue" /> : <StatusBadge value="unsigned" />}{r.signature_type === "institutional" && <span className="ml-1 text-xs text-muted-foreground">(temporary institutional signature)</span>}</td>
+            {onOpen && <td className="text-right"><Button size="xs" onClick={() => onOpen(r.patient_id, r.diagnosis_id)}>✍️ Sign / Open</Button></td>}
           </tr>
         ))}</tbody>
       </table>
       )}
-      {doctorId && <p className="text-xs text-muted-foreground">Sign from the record card below (search by record ID).</p>}
+      {doctorId && onOpen && rows.length > 0 && <p className="text-xs text-muted-foreground">✍️ Sign / Open shows that record below; sign it there.</p>}
     </section>
   );
 }

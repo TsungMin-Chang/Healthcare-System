@@ -48,9 +48,11 @@ export default function RequestPage() {
   const myPatientId = user?.patient_id ?? 1;
   // A patient may book video visits only with the "Remote diagnosis" consent (RD-006).
   const [remoteConsent, setRemoteConsent] = useState<boolean | null>(null);
+  const [recordingConsent, setRecordingConsent] = useState<boolean | null>(null); // photos/video during the call
   useEffect(() => {
     if (!isPatient) return;
     api.getConsentStatus(myPatientId, "diagnosis").then((c) => setRemoteConsent(c.active)).catch(() => setRemoteConsent(false));
+    api.getConsentStatus(myPatientId, "recording").then((c) => setRecordingConsent(c.active)).catch(() => setRecordingConsent(false));
   }, [isPatient, myPatientId]);
   const remoteLocked = isPatient && remoteConsent !== true;
 
@@ -234,6 +236,12 @@ export default function RequestPage() {
               </Button>
             ))}
           </div>
+          {isPatient && isRemote(modality) && recordingConsent === false && (
+            <div className="space-y-1 rounded-md border border-[var(--warning)] bg-[var(--warning-bg)] p-2 text-xs">
+              <div>📹 During a video visit the doctor may need to save photos or short clips. Please also give your <b>Recording</b> consent before the call.</div>
+              <Button size="xs" variant="outline" render={<Link href="/patient/records?tab=consents" />} nativeButton={false}>Open My consents</Button>
+            </div>
+          )}
           {remoteLocked && remoteConsent === false && (
             <p className="text-xs">
               📹 Video visits need your <b>Remote diagnosis</b> consent first.{" "}

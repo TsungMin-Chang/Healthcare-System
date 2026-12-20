@@ -37,14 +37,13 @@ export function RouteBlocks({ route, trafficAppts, label, bookedAt, only }: {
         <div key={b.title}>
           <div className="mb-1 text-xs font-semibold">{b.title} <span className="font-normal text-muted-foreground">· {b.note}</span></div>
           <ol className="space-y-1.5">
-            {b.rows.map(({ s, n, booked }) => {
+            {b.rows.map(({ s, n }) => {
               const i = route.stops.indexOf(s);
               const eta = fmtTime(s.eta);
-              const late = (s.delay_minutes ?? 0) > 0;
-              const early = !late && booked && eta < booked;
+              // Routes return to the depot at the end of each window, so depot stops can sit mid-route too.
               if (isDepot(s)) return (
                 <li key={s.route_stop_id} className="flex justify-between gap-2 rounded-md bg-neutral-50 px-2 py-1 text-xs text-muted-foreground">
-                  <span>🏠 Depot{i === 0 ? " · start" : " · back"}</span>
+                  <span>🏠 Depot</span>
                   <span>{i === 0 ? "leaves" : "back"} {eta}</span>
                 </li>
               );
@@ -52,17 +51,8 @@ export function RouteBlocks({ route, trafficAppts, label, bookedAt, only }: {
                 <li key={s.route_stop_id} className={`rounded-md border px-2 py-1.5 ${s.arrived_at ? "opacity-50" : ""}`}>
                   <div className="flex justify-between gap-2">
                     <span><b>{n}.</b> {label(s)}</span>
-                    <span>{s.arrived_at ? "✓ done" : <>ETA <b>{eta}</b></>}</span>
-                  </div>
-                  <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-                    <span>visit {booked ?? "–"}</span>
-                    {late ? (
-                      <span className="text-[var(--warning)]">+{s.delay_minutes} min{s.appointment_id && trafficAppts.includes(s.appointment_id) ? " · traffic" : ""}</span>
-                    ) : early ? (
-                      <span className="text-[var(--info)]">early: no waiting in a block</span>
-                    ) : (
-                      <span className="text-[var(--success)]">on time</span>
-                    )}
+                    {/* ETA only (team update 20 Dec); 🐢 when a slow or blocked road is on the way. */}
+                    <span>{s.arrived_at ? "✓ done" : <>ETA <b>{eta}</b>{s.appointment_id && trafficAppts.includes(s.appointment_id) ? " 🐢" : ""}</>}</span>
                   </div>
                   {!s.reachable && <div className="text-xs text-[var(--danger)]">Cannot be reached by road</div>}
                 </li>

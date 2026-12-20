@@ -22,7 +22,8 @@ import { fmtTime, halfDayOf, tpeDate } from "@/lib/time";
 type Shift = "Morning" | "Afternoon";
 type Stop = RouteRead["stops"][number];
 const time = (iso: string | null | undefined) => fmtTime(iso);
-const ROUTE_POLL_MS = 10_000;
+const CAR_POLL_MS = 15_000;   // car positions
+const ROUTE_POLL_MS = 30_000; // routes and ETAs
 
 /** The part of a route for one half-day: its stops, and the road line cut at the last morning stop. */
 function shiftRoute(route: RouteRead, shift: Shift, startOf: (s: Stop) => string | null): RouteRead {
@@ -64,6 +65,8 @@ export default function AdminMapPage() {
   const [carId, setCarId] = useState<number | null>(null);
   const [shift, setShift] = useState<Shift>(() => halfDayOf(new Date().toISOString()));
   const [planning, setPlanning] = useState(false);
+  const [waitedLong, setWaitedLong] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setWaitedLong(true), 120_000); return () => clearTimeout(t); }, []);
 
   const [patientId, setPatientId] = useState(1);
   const [at, setAt] = useState("10:00");
@@ -100,7 +103,7 @@ export default function AdminMapPage() {
   // eslint-disable-next-line react-hooks/set-state-in-effect -- load the day's data when the day changes
   useEffect(() => { loadDay(date); }, [date, loadDay]);
 
-  // Live: car positions every 5 s, routes (ETAs, re-plans) every 10 s, visits every 30 s, TDX status every minute.
+  // Live: car positions every 15 s, routes (ETAs, re-plans) every 30 s, visits every 30 s, TDX status every minute.
   useEffect(() => {
     // Reading the status is enough: the backend fetches TDX itself when the speeds are older than
     // 15 minutes (at most 40 times a day), so the page never asks for a refresh.
@@ -108,7 +111,7 @@ export default function AdminMapPage() {
     feedNow();
     const tf = setInterval(feedNow, 60_000);
     if (!live) return () => clearInterval(tf);
-    const t1 = setInterval(() => { api.getCarPositions().then(setCars).catch(() => {}); }, 5_000);
+    const t1 = setInterval(() => { api.getCarPositions().then(setCars).catch(() => {}); }, CAR_POLL_MS);
     const t2 = setInterval(() => { loadRoutes(date).catch(() => {}); reloadTraffic(); }, ROUTE_POLL_MS);
     const t3 = setInterval(() => { api.listAppointments({ date, limit: 500 }).then((p) => setAppts(p.items)).catch(() => {}); }, 30_000);
     return () => { clearInterval(tf); clearInterval(t1); clearInterval(t2); clearInterval(t3); };
@@ -175,9 +178,9 @@ export default function AdminMapPage() {
           onChange={(e) => { if (e.target.value) { setDate(e.target.value); setGaps(null); setCoverage(null); } }} />
         <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${tdxLive ? "bg-[var(--success-bg)] text-[var(--success)]" : "bg-[#EFEDE8] text-[#5C564D]"}`}
           title={feed ? `Road speeds refresh every ${feed.interval_minutes} min · ${feed.edges_with_live_speed} roads with live speed` : "Loading traffic status"}>
-          {tdxLive ? "🟢" : "⚪"} Live traffic: TDX · {tdxLive ? `live, updated ${time(feed?.last_observed_at)}` : feed?.source === "tdx" ? "normal road speeds (fetching live data…)" : "normal road speeds"}
+          {tdxLive ? "🟢" : "⚪"} Live traffic: TDX · {tdxLive ? `live, updated ${time(feed?.last_observed_at)}` : feed?.source === "tdx" && !waitedLong ? "normal road speeds (fetching live data…)" : "live data unavailable · normal road speeds"}
         </span>
-        <label className="flex items-center gap-1 text-xs text-muted-foreground"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live updates (cars every 5 s, routes every 10 s)</label>
+        <label className="flex items-center gap-1 text-xs text-muted-foreground"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live updates (cars every 15 s, routes every 30 s)</label>
         <span className="ml-auto"><RoadReport onSaved={reloadTraffic} /></span>
       </div>
 
@@ -242,7 +245,7 @@ export default function AdminMapPage() {
           height={720}
           stopLabel={(s, n) => {
             if (s.alert_id) return `${n}. 🚨 Emergency (alert #${s.alert_id}) · ETA ${time(s.eta)}`;
-            return `${n}. ${stopLabel(s)} · visit ${visitTime(s) ?? "–"} · ${s.arrived_at ? "✓ done" : `ETA ${time(s.eta)}`}`;
+            return `${n}. ${stopLabel(s)} · ${s.arrived_at ? "✓ done" : `ETA ${time(s.eta)}`}`;
           }}
         />
       </div>
